@@ -126,12 +126,31 @@ write_logs(const char *klog, uint64_t klog_len)
 	int same = 0;
 
 	/*
+	 * The last kernel log goes to a fixed offset first: the loader writes its own log from block 0 again on the next
+	 * run, so a panic's text saved just before a reset would otherwise be overwritten. The panic log is small (well
+	 * under KERNEL_LOG_MAX), so it fits between that offset and the partition's end.
+	 */
+	if (klog != NULL && klog_len != 0 && bs != 0 && KERNEL_LOG_OFFSET % bs == 0) {
+		uint64_t klen = klog_len < KERNEL_LOG_MAX ? klog_len : KERNEL_LOG_MAX;
+		uint64_t kblocks = (klen + bs - 1) / bs;
+		uint64_t kbytes = kblocks * bs;
+
+		if (KERNEL_LOG_OFFSET + kbytes <= (bio->media->last_block + 1) * bs) {
+			memcpy(block_buffer, klog, klen);
+			memset(block_buffer + klen, 0, kbytes - klen);
+			if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, KERNEL_LOG_OFFSET / bs, kbytes, block_buffer))) {
+				bio->flush_blocks(bio);
+			}
+		}
+	}
+
+	/*
 	 * Nothing past the partition's end: the log is written from its first block, and a logdump smaller than the
 	 * log (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
 	 */
 	if (bs == 0 || bio->media->last_block >= ~0ULL / bs ||
 	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs) {
-		print("log: NOT WRITTEN to logdump: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
+		print("log: NOT WRITTEN to the log partition: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
 		    bio->media->last_block + 1, bs);
 		compose_logs(klog, klog_len);
 		return;
@@ -140,7 +159,7 @@ write_logs(const char *klog, uint64_t klog_len)
 	if (!hc_list_is_uefis()) {
 		if (hc_log_skips++ < 2) {
 			hc_print_state("log not written");
-			print("log: NOT WRITTEN to logdump: UEFI's transfer list is not the one in the controller\n");
+			print("log: NOT WRITTEN to the log partition: UEFI's transfer list is not the one in the controller\n");
 		}
 		compose_logs(klog, klog_len);
 		return;
@@ -165,7 +184,7 @@ write_logs(const char *klog, uint64_t klog_len)
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
 		}
 	}
-	print("log: %d bytes written to logdump (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
+	print("log: %d bytes written to the log partition (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
 	    EFI_ERROR(ws) ? "not tried" : EFI_ERROR(fs) ? "not tried: the flush FAILED" : same ? "the same" : "DIFFERENT", rs);
 	compose_logs(klog, klog_len);
 }

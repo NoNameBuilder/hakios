@@ -25,7 +25,15 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
 #define RESIDENT_RD_RESERVE 0x30000000ULL         /* RAM that must remain for the kernel itself */
 #define PAGE_SIZE_MAX       0x4000ULL
 
+/* Where the loader keeps its log for the host to read: a device without a "logdump" partition can name another at
+ * build time (-DLOG_PARTITION='u"logfs"'). */
+#ifndef LOG_PARTITION
 #define LOG_PARTITION       u"logdump"
+#endif
+/* The last kernel log, kept at a fixed offset of the log partition: a loader run that resets the phone writes its own
+ * log from the start of the partition again, which would overwrite the panic text a reset was hiding. */
+#define KERNEL_LOG_OFFSET   0x200000ULL
+#define KERNEL_LOG_MAX      0x100000u
 #define CHECKPOINT_SELFTEST 999
 #define PANIC_LOG_SIZE      0x80000u
 #define NVRAM_BANK_SIZE     0x2000u

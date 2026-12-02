@@ -331,6 +331,32 @@ diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
  
  	exception_info_t info = {
  		/*
+diff --git a/osfmk/kern/recount.c b/osfmk/kern/recount.c
+--- a/osfmk/kern/recount.c
++++ b/osfmk/kern/recount.c
+@@ -1532,8 +1532,10 @@ struct recount_track *
+ recount_tracks_create(recount_plan_t plan)
+ {
+ 	assert(_topo_allocates[plan->rpl_topo]);
++	/* Z_NOZZC: a thread's last accounting update can land after the track is freed and reused; the
++	 * zeros check panics on the stale counters (recount_track_cpu_kind), and they are only counters. */
+ 	return zalloc_flags(_recount_track_zones[plan->rpl_topo],
+-	           Z_VM_TAG(Z_WAITOK | Z_ZERO | Z_NOFAIL, VM_KERN_MEMORY_RECOUNT));
++	           Z_VM_TAG(Z_WAITOK | Z_ZERO | Z_NOFAIL | Z_NOZZC, VM_KERN_MEMORY_RECOUNT));
+ }
+ 
+ static void
+@@ -1623,8 +1625,9 @@ struct recount_usage *
+ recount_usage_alloc(recount_topo_t topo)
+ {
+ 	assert(_topo_allocates[topo]);
++	/* Z_NOZZC: same late-update race as recount_tracks_create; usage is counters only. */
+ 	return zalloc_flags(_recount_usage_zones[topo],
+-	           Z_VM_TAG(Z_WAITOK | Z_ZERO | Z_NOFAIL, VM_KERN_MEMORY_RECOUNT));
++	           Z_VM_TAG(Z_WAITOK | Z_ZERO | Z_NOFAIL | Z_NOZZC, VM_KERN_MEMORY_RECOUNT));
+ }
+ 
+ void
 diff --git a/osfmk/kern/sched.h b/osfmk/kern/sched.h
 --- a/osfmk/kern/sched.h
 +++ b/osfmk/kern/sched.h
