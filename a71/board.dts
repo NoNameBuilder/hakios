@@ -1,0 +1,42 @@
+/dts-v1/;
+
+// Samsung Galaxy A71. Started by tools/boards.py new from stock-boot.dts.
+// Every value here is to be checked against the device before it is relied on (Documentation/porting.md).
+/ {
+	name = "a71";                           // what the loader puts in /chosen/darwin-board
+	description = "Samsung Galaxy A71";
+	soc = "sm7150";
+
+	// Nothing yet: a feature is listed once its driver has been seen to work on this board
+	// (Documentation/porting.md goes through them in the order to try).
+	features = <>;
+
+	backlight {
+		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
+		panel-mode = "command";         // qcom,mdss-dsi-panel-type = "dsi_cmd_mode"
+		min = <0x01>;                   // qcom,mdss-dsi-bl-min-level
+		max = <0x1a9>;                  // qcom,mdss-dsi-bl-max-level
+		bytes = <2>;                    // max is above 255
+		byte-order = "lsb-first";       // no qcom,mdss-dsi-bl-inverted-dbv in the panel's node
+	};
+
+	// The PMIC's real-time clock, read once at boot (rtc=0 leaves it alone): SPMI slave << 8 | the high byte
+	// of its RTC_RW block's registers.
+	rtc {
+		peripheral = <0x060>;
+		name = "the PM6150's RTC";
+	};
+
+	// Our UEFI's GOP framebuffer (sec_log: FrameBufferBase:0x9C000000). The loader tells boards apart by it.
+	loader {
+		fb-base = <0x9C000000>;
+	};
+
+	// The audio DSP, for the feature "adsp": its reserved memory is from the tree; the directory with
+	// this phone's adsp.mdt and its parts is yours to name (arch/arm64/boot/dts/_template/board.dts).
+	// adsp {
+		// firmware = "fw-audio-a71";
+		// memory = <0x95700000>;
+		// memory-size = <0x01e00000>;
+	// };
+};
