@@ -34,9 +34,12 @@
 
 	// The audio DSP, for the feature "adsp": its reserved memory is from the tree; the directory with
 	// this phone's adsp.mdt and its parts is yours to name (arch/arm64/boot/dts/_template/board.dts).
+	// The stock boot tree says 0x95700000+0x1e00000, but the bootloader relocates the region: the live
+	// tree (LineageOS 4.14.336, /sys/firmware/fdt) has 0x97f00000+0x2800000. Do not enable without
+	// checking the live tree on the phone first.
 	// adsp {
 		// firmware = "fw-audio-a71";
-		// memory = <0x95700000>;
-		// memory-size = <0x01e00000>;
+		// memory = <0x97f00000>;
+		// memory-size = <0x02800000>;
 	// };
 };
