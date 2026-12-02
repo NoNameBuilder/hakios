@@ -62,6 +62,8 @@ without one.
   test firmware with the driver enabled is built in `UniXNU-a71` (`ufsdxe-test`) and not flashed.
 - Do not use the microSD slot for the Darwin root: the phone's UFS is the plan, and the slot is
   slower.
-- Touch, audio, cameras, Wi-Fi, GPU and thermal are left alone on purpose. The live tree has two
-  enabled touch nodes (`st,fts` and `sec,sec_ts`); that conflict is not resolved yet, and HakiOS
-  has neither driver.
+- Touch, audio, cameras, Wi-Fi, GPU and thermal are left alone on purpose. The touch controller
+  is `sec,sec_ts` at i2c `0x48` (fw `y771_a71_1l.bin`, dmesg `sec_ts 1-0048:`); the other
+  `touchscreen` nodes in the live tree (`st,fts`, `synaptics`, `melfas`) never probe because
+  their drivers are not built, so there is no conflict to resolve. HakiOS has no `sec_ts`
+  driver, which is the real gap.
