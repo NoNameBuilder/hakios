@@ -270,10 +270,13 @@ the_log_goes_into_logdump(void)
 	phone();
 	kernel_said();
 	write_logs(klog, 100 * 1024);
-	CHECK(parts[LOGDUMP].writes == 1 && parts[LOGDUMP].lba == 0 && parts[LOGDUMP].size % 4096 == 0, "one write from block 0: %u at %llu",
-	    parts[LOGDUMP].writes, (unsigned long long)parts[LOGDUMP].lba);
+	CHECK(parts[LOGDUMP].writes >= 1 && parts[LOGDUMP].lba == 0 && parts[LOGDUMP].size % 4096 == 0,
+	    "the log written from block 0: %u writes, the last at %llu", parts[LOGDUMP].writes, (unsigned long long)parts[LOGDUMP].lba);
+	CHECK(parts[LOGDUMP].bytes[KERNEL_LOG_OFFSET] == 'a', "the kernel log kept at its offset first: %#x",
+	    parts[LOGDUMP].bytes[KERNEL_LOG_OFFSET]);
 	CHECK(only_logdump_written(), "only logdump: %u %u, %u past its end", parts[0].writes, parts[2].writes, parts[LOGDUMP].past_end);
-	CHECK(parts[LOGDUMP].flushes == 1, "flushed: %u", parts[LOGDUMP].flushes);
+	CHECK(parts[LOGDUMP].flushes == parts[LOGDUMP].writes, "each write flushed: %u of %u", parts[LOGDUMP].flushes,
+	    parts[LOGDUMP].writes);
 	CHECK(holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "== KERNEL LOG ==") && holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "XNULOADER run"),
 	    "the loader's log and the kernel's");
 	CHECK(strstr(said, "read back the same") != NULL, "and that is said: %s", said);
@@ -391,15 +394,34 @@ flush_that_fails(void)
 	CHECK(parts[LOGDUMP].reads == 0, "and nothing read back from the cache: %u reads", parts[LOGDUMP].reads);
 }
 
-/* the kernel's own transfer list in the controller: nothing is written (and that is said) */
+/* the kernel's own transfer list in the controller: nothing is written (and that is said) -- not the log, and not the
+ * panic log at its fixed offset either, which used to be written before this check */
 static void
 only_through_uefis_list(void)
 {
 	phone();
 	kernels_list_in = true;
-	write_logs(NULL, 0);
+	kernel_said();
+	write_logs(klog, 1000);
 	CHECK(parts[0].writes == 0 && parts[LOGDUMP].writes == 0 && parts[2].writes == 0, "nothing written");
 	CHECK(strstr(said, "NOT WRITTEN") != NULL, "and that is said: %s", said);
+}
+
+/* Samsung names it "logfs" on this board: found when no "logdump" partition exists */
+static void
+logfs_named_partition(void)
+{
+	phone();
+	memset(parts[LOGDUMP].info.name, 0, sizeof(parts[LOGDUMP].info.name));   /* (no "logdump" on this phone) */
+	memset(parts[2].info.name, 0, sizeof(parts[2].info.name));              /* ("modem" becomes "logfs") */
+	for (unsigned k = 0; "logfs"[k] != 0; k++) {
+		parts[2].info.name[k] = (char16)"logfs"[k];
+	}
+	kernel_said();
+	write_logs(klog, 1000);
+	CHECK(parts[2].writes >= 1 && parts[2].past_end == 0, "logfs written, inside it: %u writes, %u past its end",
+	    parts[2].writes, parts[2].past_end);
+	CHECK(parts[LOGDUMP].writes == 0, "and logdump, which is not on this phone, not touched: %u", parts[LOGDUMP].writes);
 }
 
 int
@@ -410,6 +432,7 @@ main(int argc, char **argv)
 		{ "larger_than_the_partition", larger_than_the_partition }, { "flush_that_fails", flush_that_fails },
 		{ "only_through_uefis_list", only_through_uefis_list }, { "the_end_is_written", the_end_is_written },
 		{ "only_gpt_partitions", only_gpt_partitions }, { "failures_are_not_the_same", failures_are_not_the_same },
+		{ "logfs_named_partition", logfs_named_partition },
 	};
 
 	if (argc < 2) {

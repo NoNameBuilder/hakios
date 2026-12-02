@@ -7,30 +7,35 @@ find_log_partition(void)
 {
 	static const efi_guid part_guid = EFI_PARTITION_INFO_GUID;
 	static const efi_guid blk_guid = EFI_BLOCK_IO_GUID;
-	static const char16 want[] = LOG_PARTITION;
+	/* "logfs" is what Samsung names it on this board; the build-time name stays first for the other boards */
+	static const char16 *const wants[] = { LOG_PARTITION, u"logfs" };
 	efi_handle *handles;
 	uint64_t count;
 
 	if (EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &part_guid, NULL, &count, &handles))) {
 		return NULL;
 	}
-	for (uint64_t i = 0; i < count; i++) {
-		efi_partition_info *info;
-		efi_block_io *bio;
-		int match = 1;
+	for (unsigned w = 0; w < sizeof(wants) / sizeof(wants[0]); w++) {
+		const char16 *want = wants[w];
 
-		if (EFI_ERROR(BS->handle_protocol(handles[i], &part_guid, (void **)&info)) || info->type != 2) {
-			continue;
-		}
-		for (unsigned k = 0; k < sizeof(want) / sizeof(want[0]); k++) {
-			if (info->name[k] != want[k]) {
-				match = 0;
-				break;
+		for (uint64_t i = 0; i < count; i++) {
+			efi_partition_info *info;
+			efi_block_io *bio;
+			int match = 1;
+
+			if (EFI_ERROR(BS->handle_protocol(handles[i], &part_guid, (void **)&info)) || info->type != 2) {
+				continue;
 			}
-		}
-		if (match && !EFI_ERROR(BS->handle_protocol(handles[i], &blk_guid, (void **)&bio))) {
-			BS->free_pool(handles);
-			return bio;
+			for (unsigned k = 0; want[k] != 0 || info->name[k] != 0; k++) {
+				if (info->name[k] != want[k]) {
+					match = 0;
+					break;
+				}
+			}
+			if (match && !EFI_ERROR(BS->handle_protocol(handles[i], &blk_guid, (void **)&bio))) {
+				BS->free_pool(handles);
+				return bio;
+			}
 		}
 	}
 	BS->free_pool(handles);
@@ -125,6 +130,17 @@ write_logs(const char *klog, uint64_t klog_len)
 	efi_status ws, fs = 0, rs = 0;
 	int same = 0;
 
+	/* only through UEFI's own transfer list (see hc_take_back): no write at all until the controller is known to be
+	 * in the state UEFI believes it is in, and that includes the panic log below. */
+	if (!hc_list_is_uefis()) {
+		if (hc_log_skips++ < 2) {
+			hc_print_state("log not written");
+			print("log: NOT WRITTEN to the log partition: UEFI's transfer list is not the one in the controller\n");
+		}
+		compose_logs(klog, klog_len);
+		return;
+	}
+
 	/*
 	 * The last kernel log goes to a fixed offset first: the loader writes its own log from block 0 again on the next
 	 * run, so a panic's text saved just before a reset would otherwise be overwritten. The panic log is small (well
@@ -156,14 +172,6 @@ write_logs(const char *klog, uint64_t klog_len)
 		return;
 	}
 	/* only through UEFI's own transfer list (see hc_take_back) */
-	if (!hc_list_is_uefis()) {
-		if (hc_log_skips++ < 2) {
-			hc_print_state("log not written");
-			print("log: NOT WRITTEN to the log partition: UEFI's transfer list is not the one in the controller\n");
-		}
-		compose_logs(klog, klog_len);
-		return;
-	}
 	ws = bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf);
 
 	if (!EFI_ERROR(ws)) {
