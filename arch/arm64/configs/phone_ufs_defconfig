@@ -1,0 +1,6 @@
+# One boot to see whether the firmware has a UFS block device at all: the loader lists the
+# phone's storage, the kernel reads it through the loader's shared page, and every partition
+# appears as /dev/ufs_NAME. Read only; nothing is written and no partition has to be renamed.
+# The kernel's own description of what it found is the result.
+include phone_first
+ufs=2
