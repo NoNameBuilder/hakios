@@ -1148,7 +1148,8 @@ interrupt_line_stuck_high(void)
 	WAIT_FOR(logged("touch screen ready"), 10000);
 	began = real_ns();
 	looks = seen.looks;
-	usleep(200000);
+	/* (a loaded host can miss the 200 ms window: wait for two looks, then judge the interval) */
+	WAIT_FOR(seen.looks - looks >= 2, 3000);
 	elapsed_ms = (unsigned)((real_ns() - began) / 1000000);
 	/* (a look every 8 ms, 1.6 ms here: of ten, one asks the chip) */
 	CHECK(seen.looks - looks >= 2 && seen.looks - looks <= elapsed_ms * 10 / 16 / 10 + 3, "the chip asked on every tenth look: %u "

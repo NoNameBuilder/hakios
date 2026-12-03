@@ -644,7 +644,11 @@ def from_dts(text, panel=None):
                 light['restore'] = start[0]
             light['bytes'] = 2 if light['max'] > 255 else 1
             if light['bytes'] == 2:
-                light['byte_order'] = 'msb-first' if 'qcom,mdss-dsi-bl-inverted-dbv' in props else 'lsb-first'
+                # DCS 0x51 takes its two bytes most significant first. The vendor panel driver is the
+                # authority on a phone, and the one this port first met (S6E3FA9 on the A71) writes MSB
+                # first although it has no "qcom,mdss-dsi-bl-inverted-dbv": that property is about the
+                # value, not the byte order, so its absence is not evidence for lsb-first.
+                light['byte_order'] = 'msb-first'
             if not low or not high:
                 notes.append('the panel names no brightness range (qcom,mdss-dsi-bl-min/max-level): guessed')
         else:
