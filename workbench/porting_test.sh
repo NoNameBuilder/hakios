@@ -1,7 +1,7 @@
 #!/bin/bash
 # Documentation/porting.md, run: a phone nobody has described and a SoC nobody has described are taken through the
 # guide's steps in a copy of the repository, with nothing but the tools a porter has. The phone is made
-# up, and so are its addresses -- none of them is one the two real phones have, so a value that is still
+# up, and so are its addresses -- none of them is one a phone in this repository has, so a value that is still
 # written into the code somewhere shows as a wrong answer here.
 #
 #   step 1   tools/boards.py new from the device tree; what it cannot know is refused by name, then filled in
