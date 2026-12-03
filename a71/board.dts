@@ -7,9 +7,9 @@
 	description = "Samsung Galaxy A71";
 	soc = "sm7150";
 
-	// Nothing yet: a feature is listed once its driver has been seen to work on this board
-	// (Documentation/porting.md goes through them in the order to try).
-	features = <>;
+	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
+	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
+	features = "touch-sec-ts";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -20,6 +20,21 @@
 		byte-order = "msb-first";       // the panel driver sends 0x51 high byte then low
 		                                // (ss_dsi_panel_S6E3FA9_AMB667UM06.c, TX_GAMMA_MODE2);
 		                                // qcom,mdss-dsi-bl-inverted-dbv is absent, so it does not decide this
+	};
+
+	// The SEC Y771 touch controller (sec,sec_ts): I2C on gpio6 and gpio7, address 0x48, its interrupt on
+	// gpio9. DVDD is PM6150 GPIO 4 (SPMI slave 0, peripheral 0xC4); AVDD's switch is gpio56; there is no
+	// reset pin (the chip's power-on reset starts it). Values from the A71's overlay r07 and its live tree.
+	touch-i2c {
+		sda = <6>;
+		scl = <7>;
+		interrupt = <9>;
+		reset = <0>;                    // no reset pin on this board
+		address = <0x48>;
+		contacts = <10>;
+		coordinates = <4096 4096>;      // sec,max_coords = <0x1000 0x1000>
+		analog-enable = <56>;           // tsp_ldo_avdd's gpio, TLMM 0x38
+		dvdd = <0x00c4>;                // pm6150@0's GPIO 4
 	};
 
 	// The PMIC's real-time clock, read once at boot (rtc=0 leaves it alone): SPMI slave << 8 | the high byte
