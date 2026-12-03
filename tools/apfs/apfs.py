@@ -16,6 +16,7 @@
 # IMAGE is a raw APFS partition, or a .dmg -- the APFS partition inside it is used.
 # -v VOLUME picks a volume by name or index (default: the first one with a root directory).
 
+import hashlib
 import os
 import struct
 import sys
@@ -365,10 +366,18 @@ class Btree:
         return Node(addr, blk, self.blocks.block_size, self.key_size, self.val_size)
 
     def child(self, node, i):
-        oid = node.child_oid(i)
+        _k, v = node.entry(i)
+        oid = struct.unpack_from("<Q", v, 0)[0]
         # A sealed tree stores the child's identifier as an offset from the root's
-        # (apfs_lib.c: node_child_addr; Apple's reference does not say so).
-        return self.node(oid + self.root_oid if self.hashed else oid)
+        # (apfs_lib.c: node_child_addr; Apple's reference does not say so) and the
+        # node's SHA-256 after it, which replaces the object header's checksum.
+        child = self.node(oid + self.root_oid if self.hashed else oid)
+        if self.hashed:
+            if len(v) != 8 + 32:
+                raise ApfsError("a sealed tree's child entry is %d bytes, not 40" % len(v))
+            if hashlib.sha256(child.blk).digest() != v[8:40]:
+                raise ApfsError("block %d: not the node its parent names (SHA-256)" % child.addr)
+        return child
 
     def iter_from(self, less):
         """
