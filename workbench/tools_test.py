@@ -243,7 +243,8 @@ class Repository(unittest.TestCase):
             count = len(re.findall(r'->write_blocks\(', path.read_text()))
             if count:
                 places[path.relative_to(ROOT / 'arch/arm64/boot').as_posix()] = count
-        self.assertEqual(places, {'src/logstore.c': 1, 'src/dsu_write.c': 1, 'src/ufs_service.c': 1})
+        # logstore has two: the kernel log at its fixed offset, and the log from the partition's first block
+        self.assertEqual(places, {'src/logstore.c': 2, 'src/dsu_write.c': 1, 'src/ufs_service.c': 1})
         section = (ROOT / 'arch/arm64/boot/README.md').read_text().split('## What it writes to the phone\'s storage')[1]
         for place in places:
             self.assertIn(f'`{place}`', section, f'arch/arm64/boot/README.md does not say that {place} writes to the storage')
@@ -309,7 +310,7 @@ class Repository(unittest.TestCase):
             self.assertTrue(arguments, path.name)
             for argument in arguments.values():
                 name = argument.split('=', 1)[0]
-                if name in ('-v', 'cpus'):      # (XNU's own: the console on the screen, how many cores it starts)
+                if name in ('-v', 'cpus', 'ufs'):   # (XNU's own: the console, the core count; ufs= is the loader's)
                     continue
                 self.assertTrue(name in documented or f'{name}=' in darwin_side,
                                 f'{path.name}: {name} is read by nothing here')
