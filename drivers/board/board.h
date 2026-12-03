@@ -65,6 +65,8 @@ enum {
 	                                         * board lists one of the two */
 	HAKIOS_HAS_TOUCH_FT5X06    = 1u << 21,  /* a FocalTech controller of the FT5x06 register family (FT5x06, FT5x46,
 	                                         * FT6x36 ...) on I2C, wired as touch-i2c { } says (board/ft5x06.c) */
+	HAKIOS_HAS_TOUCH_SEC_TS    = 1u << 23,  /* a Samsung SEC Y771 ("sec,sec_ts") on I2C, wired as touch-i2c { } says
+	                                         * (board/sec_ts.c) */
 	HAKIOS_HAS_BLUETOOTH_WCN6750 = 1u << 22, /* a WCN6750's Bluetooth on serial engine 7 of the first QUP, BT_EN on pin 85,
 	                                         * as redwood has it (board/bt_wcn6750.c, board/bt_host.c) */
 	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */
@@ -268,7 +270,7 @@ struct hakios_board {
 		uint32_t vote_register;         /* the clock controller's register the application processor votes in, as an offset */
 		uint8_t vote[5];                /* its bits for: core 2x, core, the two bus clocks, the engine */
 		uint8_t data_in, data_out, clock, chip_select;  /* the bus's four pins of the SoC */
-		uint8_t interrupt, reset;       /* low: the chip has a report; low: in reset */
+		uint8_t interrupt, reset;       /* low: the chip has a report; low: in reset, 0: the board has no reset pin */
 		int16_t analog_enable;          /* a pin that switches the chip's analog supply on, -1: none */
 		int16_t vendor_pin[2];          /* two straps that say which maker's controller is fitted, -1: none */
 		const char *io_supply, *analog_supply;  /* regulators by their names in RPMh's command database; NULL: none */
@@ -285,6 +287,7 @@ struct hakios_board {
 		uint8_t interrupt, reset;       /* low: the chip has a report; low: in reset */
 		uint8_t address;                /* its 7-bit I2C address (the family's is 0x38) */
 		uint8_t contacts;               /* how many fingers the chip reports at most: 1 to 10 */
+		uint16_t dvdd;                  /* SPMI slave << 8 | the peripheral of the GPIO that switches DVDD, 0: not ours */
 		int16_t analog_enable;          /* a pin that switches the chip's analog supply on (high), -1: none */
 		const char *io_supply, *analog_supply;  /* regulators by their names in RPMh's command database; NULL: not
 		                                 * this driver's to switch (always on, or switched by the pin above) */

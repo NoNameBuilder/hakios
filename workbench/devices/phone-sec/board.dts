@@ -1,0 +1,28 @@
+/dts-v1/;
+
+// A test phone whose touch controller is a Samsung SEC Y771 on I2C, its DVDD on a PMIC GPIO and its
+// AVDD switch on one of the SoC's pins (soc.dtsi beside this file). For the test of that driver
+// (workbench/touch_sec_ts_test.c); phone-sec-swapped has its two bus pins the other way round.
+/ {
+	name = "phone-sec";
+	description = "Test phone, a SEC Y771 on I2C";
+	soc = "soc-sec";
+
+	features = "touch-sec-ts";
+
+	backlight {
+		type = "soft";
+	};
+
+	touch-i2c {
+		sda = <42>;
+		scl = <43>;
+		interrupt = <59>;
+		reset = <0>;
+		address = <0x48>;
+		contacts = <10>;
+		coordinates = <4096 4096>;
+		analog-enable = <57>;
+		dvdd = <0x00c4>;
+	};
+};
