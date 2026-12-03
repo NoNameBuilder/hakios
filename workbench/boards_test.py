@@ -998,7 +998,7 @@ class Generate(Sandbox):
         self.assertIn('contacts is how many fingers', wired(contacts='<0>'))
         self.assertIn('"contacts" is missing', wired(contacts=''))
         self.assertIn('"coordinates" is missing', wired(coordinates=''))
-        for coordinates in ('<1080>', '<1080 0>', '<4096 2340>', '<1080 2340 1>'):
+        for coordinates in ('<1080>', '<1080 0>', '<4097 2340>', '<1080 2340 1>'):
             self.assertIn('coordinates are the largest x and y the controller reports', wired(coordinates=coordinates), coordinates)
         self.assertEqual(wired(coordinates='<4095 4095>', contacts='<1>', analog_enable='<78>'), '')
         self.assertIn('.analog_enable = 78,', boards.table_text(*boards.load()))
@@ -2113,7 +2113,7 @@ class Repository(unittest.TestCase):
                                       ['gen', '--out', str(out)],
                                       capture_output=True, text=True, env={**os.environ, **environment})
                 self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertIn('phone-buses, phone-cmd, phone-i2c, phone-keys, phone-scmi, phone-video', done.stdout)
+                self.assertIn('phone-buses, phone-cmd, phone-i2c, phone-keys, phone-scmi, phone-sec, phone-sec-swapped, phone-video', done.stdout)
                 self.assertIn('.name = "phone-cmd"', (out / 'board_table.h').read_text())
         finally:
             shutil.rmtree(out)

@@ -130,18 +130,23 @@ static bool dvdd_found, dvdd_writable;
 #define DVDD_DIG_OUT_CTL        0x45    /* [4:3] output type: 0 = CMOS, [1:0] strength */
 #define DVDD_EN_CTL             0x46    /* [7] enabled */
 
-static void
+/* False when the lock was not taken (the run is ending and the other cores are stopped): that one value
+ * decides the unlock too, as board/ft5x06.c's rpmh_write has it */
+static bool
 lock(void)
 {
-	if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+	bool locking = !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST);
+
+	if (locking) {
 		hakios_spmi_lock();
 	}
+	return locking;
 }
 
 static void
-unlock(void)
+unlock(bool locking)
 {
-	if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+	if (locking) {
 		hakios_spmi_unlock();
 	}
 }
@@ -156,9 +161,10 @@ dvdd_put(uint8_t reg, uint8_t value)
 		return problem;
 	}
 	for (int tries = 0; tries < 3; tries++) {
-		lock();
+		bool locking = lock();
+
 		problem = hakios_spmi_write(dvdd_write, reg, value);
-		unlock();
+		unlock(locking);
 		if (problem == NULL || strcmp(problem, SPMI_SAYS_DROPPED) != 0) {
 			break;
 		}
@@ -167,9 +173,10 @@ dvdd_put(uint8_t reg, uint8_t value)
 		return problem;
 	}
 	for (int tries = 0; tries < 3; tries++) {
-		lock();
+		bool locking = lock();
+
 		problem = hakios_spmi_read(hakios_spmi_observer(&arb, dvdd_channel), reg, &back, 1);
-		unlock();
+		unlock(locking);
 		if (problem == NULL || strcmp(problem, SPMI_SAYS_DROPPED) != 0) {
 			break;
 		}
@@ -178,6 +185,17 @@ dvdd_put(uint8_t reg, uint8_t value)
 		return problem;
 	}
 	return back == value ? NULL : "does not read back";
+}
+
+/* ... and off again: the vendor drops AVDD first, waits, then the DVDD GPIO (sec_ts.c's power off) */
+static void
+dvdd_off(void)
+{
+	if (dvdd_write == 0) {
+		return;
+	}
+	(void)dvdd_put(DVDD_EN_CTL, 0x00);
+	(void)dvdd_put(DVDD_MODE_CTL, 0x10);     /* input, low */
 }
 
 /* The board's DVDD GPIO (touch-i2c { } dvdd) as Android's "tsp_int_dvdd_en" has it: high. */
@@ -231,6 +249,7 @@ dvdd_on(void)
 	}
 	if (problem != NULL) {
 		say("sec_ts: the DVDD GPIO (%#x) could not be raised: %s\n", id, problem);
+		dvdd_off();             /* (a mode written before the enable failed still drives the pin) */
 		return false;
 	}
 	say("sec_ts: DVDD GPIO %#x raised (channel %u)\n", id, dvdd_channel);
@@ -241,8 +260,11 @@ static void
 power_on(void)
 {
 	if (HAS_AVDD) {
+		wait_ms(1);             /* the vendor's gap after DVDD comes up (sec_ts_power) */
 		avdd_found_cfg = rd(GPIO_CFG(PIN_AVDD));
 		avdd_found_io = rd(GPIO_IO(PIN_AVDD));
+		/* (before the pin is driven: a run's end between here and the last line below sees it) */
+		__atomic_store_n(&powered, true, __ATOMIC_SEQ_CST);
 		gpio_output(PIN_AVDD, true, 0, 2);
 		say("sec_ts: the analog supply's switch (gpio%u) is high\n", PIN_AVDD);
 	}
@@ -252,17 +274,22 @@ power_on(void)
 		gpio_output(PIN_RESET, true, 0, 2);
 	}
 	wait_ms(SUPPLY_SETTLE_MS);
-	__atomic_store_n(&powered, true, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&powered, true, __ATOMIC_SEQ_CST);    /* (DVDD alone, on a board with no AVDD pin) */
 }
 
 static void
 power_off(void)
 {
-	if (HAS_AVDD) {
-		gpio_set(PIN_AVDD, false);
-		wr(GPIO_CFG(PIN_AVDD), avdd_found_cfg);
-		wr(GPIO_IO(PIN_AVDD), avdd_found_io & 2);
+	if (__atomic_load_n(&powered, __ATOMIC_SEQ_CST)) {
+		if (HAS_AVDD) {
+			gpio_set(PIN_AVDD, false);
+			wr(GPIO_CFG(PIN_AVDD), avdd_found_cfg);
+			wr(GPIO_IO(PIN_AVDD), avdd_found_io & 2);
+		}
+		wait_ms(4);             /* the vendor's gap between the rails */
 	}
+	/* (unconditional: DVDD may have been raised before the pin was read; it returns when it is not this driver's) */
+	dvdd_off();
 	__atomic_store_n(&powered, false, __ATOMIC_SEQ_CST);
 }
 
@@ -333,12 +360,15 @@ read_from(uint8_t reg)
 	return i2c_gpio_write(&i2c_bus, (uint8_t)(ADDRESS << 1 | 1));
 }
 
+static bool last_read_took_the_bus;      /* (a NAK from the chip, not a bus that was not at rest) */
+
 static bool
 regs_read(uint8_t reg, uint8_t *values, unsigned count)
 {
 	bool answered;
 
-	if (!bus_take()) {
+	last_read_took_the_bus = bus_take();
+	if (!last_read_took_the_bus) {
 		return false;
 	}
 	answered = read_from(reg);
@@ -397,20 +427,22 @@ coordinate(const uint8_t *event)
 		return;                 /* (the chip numbers fingers from 1) */
 	}
 	id--;
-	type = type & 0x7;
-	if (type != 0 && type != 3) {
-		return;                 /* (a normal finger or a gloved one: not hover, a flip cover, a stylus, a palm, a wet screen or a jig) */
-	}
 	x = x * 65535 / panel_x;
 	y = y * 65535 / panel_y;
-	seen.positions++;
 	if (action == SEC_TS_ACTION_RELEASE) {
+		/* (whatever type it names on the way up: a finger that was down is up) */
+		seen.positions++;
 		if (contact[id].down) {
 			hakios_touch_post(HAKIOS_TOUCH_UP, id, x, y);
 			contact[id].down = false;
 		}
 		return;
 	}
+	type = type & 0xf;
+	if (type != 0 && type != 3) {
+		return;                 /* (a normal finger or a gloved one: not hover, a flip cover, a stylus, a palm, a wet screen or a jig) */
+	}
+	seen.positions++;
 	if (action != SEC_TS_ACTION_PRESS && action != SEC_TS_ACTION_MOVE) {
 		return;
 	}
@@ -520,6 +552,12 @@ identify_any_order(unsigned tries)
 	if (regs_read(SEC_TS_READ_ID, id, sizeof(id))) {
 		return identify(tries);
 	}
+	if (!last_read_took_the_bus) {
+		return identify(tries);         /* (the bus, not the chip: the pins are not shown to be the other way round) */
+	}
+	if (__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+		return false;
+	}
 	i2c_bus.sda = PIN_SCL;
 	i2c_bus.scl = PIN_SDA;
 	swapped = true;
@@ -527,6 +565,9 @@ identify_any_order(unsigned tries)
 	if (regs_read(SEC_TS_READ_ID, id, sizeof(id))) {
 		return identify(tries);
 	}
+	i2c_bus.sda = PIN_SDA;                  /* (not that either: back to what the board says) */
+	i2c_bus.scl = PIN_SCL;
+	swapped = false;
 	return identify(tries);
 }
 
@@ -552,7 +593,10 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 		thread_terminate(current_thread());
 		return;
 	}
+	/* (busy covers the bring-up too: a run's end does not cut through the supplies coming up) */
+	__atomic_store_n(&busy, true, __ATOMIC_SEQ_CST);
 	if (!dvdd_on()) {
+		__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 		say("sec_ts: touch screen unavailable\n");
 		thread_terminate(current_thread());
 		return;
@@ -564,32 +608,40 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 		ready = false;
 	}
 	if (!ready) {
+		__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 		say("sec_ts: touch screen unavailable\n");
 		power_off();
 		thread_terminate(current_thread());
 		return;
 	}
+	__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 	say("sec_ts: touch screen ready, %u x %u, %u fingers; the event stack is read every %u ms\n", panel_x, panel_y, contacts,
 	    POLL_MS);
-	for (unsigned tick = 1; __atomic_load_n(&leaving, __ATOMIC_SEQ_CST) == false; tick++) {
+	for (unsigned tick = 1;; tick++) {
 		__atomic_store_n(&busy, true, __ATOMIC_SEQ_CST);
-		if (!read_events()) {
+		if (__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 			__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
+			break;
+		}
+		if (!read_events()) {
 			if (seen.failures >= TROUBLE_READS) {
 				say("sec_ts: %u reads in a row failed: the polling ends\n", seen.failures);
+				__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 				break;
 			}
 		} else {
 			seen.failures = 0;
-			__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 		}
+		__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 		if (tick % (60 * 1000 / POLL_MS) == 0) {
 			say("sec_ts: so far %u reports, %u events, %u positions, %u reads failed; the interrupt line reads %s\n",
 			    seen.reports, seen.events, seen.positions, seen.reads_failed, gpio_get(PIN_INT) ? "high" : "low");
 		}
 		wait_ms(POLL_MS);
 	}
-	release_all();
+	if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+		release_all();          /* (after the run's end no one is listening to the posts) */
+	}
 	power_off();
 	thread_terminate(current_thread());
 }

@@ -185,6 +185,18 @@ event(unsigned finger, unsigned action, unsigned x, unsigned y, unsigned left)
 	e[7] = (uint8_t)(left & 0x1f);
 }
 
+/* the same, with the type of touch its bytes 6 and 7 carry (sec_ts_event_coordinate's ttype: 0 normal, 3 glove, 5 palm, 8 jig) */
+static void
+event_typed(unsigned finger, unsigned action, unsigned x, unsigned y, unsigned left, unsigned type)
+{
+	event(finger, action, x, y, left);
+	if (staged_events == 0) {
+		return;
+	}
+	staged[staged_events - 1][6] = (uint8_t)((((type >> 2) & 3) << 6) | (staged[staged_events - 1][6] & 0x3f));
+	staged[staged_events - 1][7] = (uint8_t)(((type & 3) << 6) | (staged[staged_events - 1][7] & 0x3f));
+}
+
 static void
 empty(void)
 {
@@ -385,6 +397,9 @@ a_look_reads_and_powers_nothing(void)
 	CHECK(device.starts != 0 && device.stops != 0, "the bus was used (%u starts, %u stops)", device.starts, device.stops);
 	CHECK(pmic_writes == 0 && device.writes == 0, "nothing was written (%u PMIC writes, %u register writes)", pmic_writes, device.writes);
 	CHECK(model.cfg[avdd_pin] == AVDD_AS_FOUND, "the analog supply's switch was not driven");
+	quiesce();                              /* (nothing was powered, so nothing of the pins is written) */
+	CHECK(pmic_writes == 0, "%u PMIC writes in a look", pmic_writes);
+	pin_as_found("the analog supply's switch", avdd_pin);
 	return failures != 0;
 }
 
@@ -409,6 +424,7 @@ ready_powers_and_reads_a_finger(void)
 	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(path[2].x, 4096), scaled(path[2].y, 4096));
 	quiesce();
 	pin_as_found("the analog supply's switch", avdd_pin);
+	CHECK(pmic[0x46] == 0x00 && pmic[0x40] == 0x10, "the DVDD GPIO is off again (%#x, %#x)", pmic[0x40], pmic[0x46]);
 	return failures != 0;
 }
 
@@ -424,6 +440,23 @@ several_fingers(void)
 	post_is(0, HAKIOS_TOUCH_DOWN, 1, scaled(100, 4096), scaled(200, 4096));
 	post_is(1, HAKIOS_TOUCH_DOWN, 6, scaled(1000, 4096), scaled(2000, 4096));
 	post_is(2, HAKIOS_TOUCH_UP, 6, scaled(1000, 4096), scaled(2000, 4096));
+	return failures != 0;
+}
+
+static int
+a_lift_is_a_lift_of_any_type(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 100, 200, 3);
+	event(1, ACTION_MOVE, 110, 210, 2);
+	event_typed(2, ACTION_PRESS, 300, 400, 1, 8);    /* (a jig: not a finger) */
+	event_typed(1, ACTION_RELEASE, 130, 230, 0, 5);  /* (the finger that was down lifts, naming a palm) */
+	begin();
+	WAIT_FOR(posts >= 3, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_MOVE, 0, scaled(110, 4096), scaled(210, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(130, 4096), scaled(230, 4096));
+	CHECK(posts == 3, "%u posts: the jig was not a finger", posts);
 	return failures != 0;
 }
 
@@ -473,6 +506,9 @@ the_pins_the_other_way_round(void)
 	CHECK(logged("trying them the other way round"), "the swap was said: %s", log_text);
 	WAIT_FOR(posts >= 1, 3000);
 	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(123, 4096), scaled(456, 4096));
+	quiesce();
+	pin_as_found("one of the bus's lines", I2C_DEVICE_SDA);
+	pin_as_found("the other of the bus's lines", I2C_DEVICE_SCL);
 	return failures != 0;
 }
 
@@ -508,6 +544,7 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
 	{ "ready_powers_and_reads_a_finger", ready_powers_and_reads_a_finger },
 	{ "several_fingers", several_fingers },
+	{ "a_lift_is_a_lift_of_any_type", a_lift_is_a_lift_of_any_type },
 	{ "an_empty_stack_posts_nothing", an_empty_stack_posts_nothing },
 	{ "an_invalid_event_clears_the_stack", an_invalid_event_clears_the_stack },
 	{ "an_overflow_clears_the_stack", an_overflow_clears_the_stack },
