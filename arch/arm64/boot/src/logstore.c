@@ -26,7 +26,7 @@ find_log_partition(void)
 			if (EFI_ERROR(BS->handle_protocol(handles[i], &part_guid, (void **)&info)) || info->type != 2) {
 				continue;
 			}
-			for (unsigned k = 0; want[k] != 0 || info->name[k] != 0; k++) {
+			for (unsigned k = 0; k < sizeof(info->name) / sizeof(info->name[0]) && (want[k] != 0 || info->name[k] != 0); k++) {
 				if (info->name[k] != want[k]) {
 					match = 0;
 					break;
@@ -146,12 +146,14 @@ write_logs(const char *klog, uint64_t klog_len)
 	 * run, so a panic's text saved just before a reset would otherwise be overwritten. The panic log is small (well
 	 * under KERNEL_LOG_MAX), so it fits between that offset and the partition's end.
 	 */
-	if (klog != NULL && klog_len != 0 && bs != 0 && KERNEL_LOG_OFFSET % bs == 0) {
+	if (klog != NULL && klog_len != 0 && bs != 0 && KERNEL_LOG_OFFSET % bs != 0) {
+		print("log: the panic log is not written: its offset is not a block boundary on this medium\n");
+	} else if (klog != NULL && klog_len != 0 && bs != 0 && bio->media->last_block < ~0ULL / bs) {
 		uint64_t klen = klog_len < KERNEL_LOG_MAX ? klog_len : KERNEL_LOG_MAX;
 		uint64_t kblocks = (klen + bs - 1) / bs;
 		uint64_t kbytes = kblocks * bs;
 
-		if (KERNEL_LOG_OFFSET + kbytes <= (bio->media->last_block + 1) * bs) {
+		if (kbytes <= sizeof(block_buffer) && KERNEL_LOG_OFFSET + kbytes <= (bio->media->last_block + 1) * bs) {
 			memcpy(block_buffer, klog, klen);
 			memset(block_buffer + klen, 0, kbytes - klen);
 			if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, KERNEL_LOG_OFFSET / bs, kbytes, block_buffer))) {
@@ -165,7 +167,7 @@ write_logs(const char *klog, uint64_t klog_len)
 	 * log (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
 	 */
 	if (bs == 0 || bio->media->last_block >= ~0ULL / bs ||
-	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs) {
+	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs || len > sizeof(out_buf)) {
 		print("log: NOT WRITTEN to the log partition: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
 		    bio->media->last_block + 1, bs);
 		compose_logs(klog, klog_len);

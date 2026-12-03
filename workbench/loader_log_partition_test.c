@@ -331,6 +331,24 @@ larger_than_the_partition(void)
 	CHECK(parts[LOGDUMP].writes == 0 && strstr(said, "NOT WRITTEN") != NULL, "a partition of more than 2^64 bytes: %s", said);
 }
 
+/* a medium whose blocks are bigger than the log's staging buffer: nothing is written with a length past the buffer,
+ * and a panic-log offset that is not a block boundary is said, not dropped in silence */
+static void
+blocks_bigger_than_the_buffer(void)
+{
+	phone();
+	parts[LOGDUMP].media.block_size = 4u << 20;
+	parts[LOGDUMP].media.last_block = 1;
+	write_logs(NULL, 0);
+	CHECK(parts[LOGDUMP].writes == 0 && strstr(said, "NOT WRITTEN") != NULL, "4 MiB blocks: %s", said);
+	phone();
+	parts[LOGDUMP].media.block_size = 3u << 20;
+	parts[LOGDUMP].media.last_block = 1;
+	kernel_said();
+	write_logs(klog, 1000);
+	CHECK(parts[LOGDUMP].writes == 0 && strstr(said, "panic log is not written") != NULL, "3 MiB blocks: %s", said);
+}
+
 /*
  * the log's end goes into the partition with it: a log of whole blocks has a block more, of zeros, behind it -- else
  * a longer log of an earlier run, still in the partition, reads as part of this one
@@ -432,6 +450,7 @@ main(int argc, char **argv)
 		{ "larger_than_the_partition", larger_than_the_partition }, { "flush_that_fails", flush_that_fails },
 		{ "only_through_uefis_list", only_through_uefis_list }, { "the_end_is_written", the_end_is_written },
 		{ "only_gpt_partitions", only_gpt_partitions }, { "failures_are_not_the_same", failures_are_not_the_same },
+		{ "blocks_bigger_than_the_buffer", blocks_bigger_than_the_buffer },
 		{ "logfs_named_partition", logfs_named_partition },
 	};
 

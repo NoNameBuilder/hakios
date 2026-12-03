@@ -115,6 +115,7 @@ device_path_print(uint64_t unit, const efi_device_path *dp)
 static uint8_t hc_area[HC_AREA_SIZE] __attribute__((aligned(0x2000)));
 static int hc_requested;                /* ufs_native= on the command line */
 static int hc_known;                    /* UEFI's list address is kept here: check it, put it back */
+static int hc_stuck;                    /* a take-back left a doorbell set: do not write through this controller */
 static uint32_t hc_uefi_lo, hc_uefi_hi;
 static int hc_refused_reads;
 
@@ -142,8 +143,14 @@ hc_ms_since(uint64_t then)
 static int
 hc_list_is_uefis(void)
 {
-	return !hc_known || (hc_rd(HC_UTRLBA) == hc_uefi_lo && hc_rd(HC_UTRLBAU) == hc_uefi_hi &&
-	       (hc_rd(HC_UTRLRSR) & 1) != 0);
+	if (hc_stuck) {
+		return 0;
+	}
+	if (!hc_known) {
+		return 1;               /* UEFI's own BlockIo is doing the write */
+	}
+	return hc_rd(HC_UTRLBA) == hc_uefi_lo && hc_rd(HC_UTRLBAU) == hc_uefi_hi &&
+	       (hc_rd(HC_UTRLRSR) & 1) != 0 && hc_rd(HC_UTRLDBR) == 0;
 }
 
 static void
@@ -209,6 +216,11 @@ hc_take_back(const char *when)
 		}
 		print("ufs: %s: completion %x, at the kernel's switch %x: cleared %x, now %x\n", when, (uint64_t)cnr,
 		    (uint64_t)block_shared.kernel_native.cnr_at_switch, (uint64_t)ours, (uint64_t)hc_rd(HC_UTRLCNR));
+	}
+	if (db != 0) {
+		/* UTRLCLR drops doorbells; it does not prove the kernel's DMA has stopped. Do not write through
+		 * this controller for the rest of the run. */
+		hc_stuck = 1;
 	}
 	hc_wr(HC_UTRLRSR, 0);
 	for (t = READ_SYSREG(CNTVCT_EL0); (hc_rd(HC_UTRLRSR) & 1) && hc_ms_since(t) < 100;) {
