@@ -461,6 +461,21 @@ a_lift_is_a_lift_of_any_type(void)
 }
 
 static int
+the_run_ends_during_bring_up(void)
+{
+	phone("phone-sec");
+	device.absent = true;                   /* (the identity never comes: the bring-up is still trying) */
+	start("touchscreen=1");
+	WAIT_FOR(logged("DVDD GPIO") || logged("touch screen unavailable"), 3000);
+	quiesce();                              /* (while the supplies are up and the chip is being asked) */
+	WAIT_FOR(logged("touch screen unavailable"), 4000);
+	CHECK(logged("touch screen unavailable"), "the thread ended: %s", log_text);
+	CHECK(pmic[0x46] == 0x00 && pmic[0x40] == 0x10, "the DVDD GPIO is off again (%#x, %#x)", pmic[0x40], pmic[0x46]);
+	pin_as_found("the analog supply's switch", avdd_pin);
+	return failures != 0;
+}
+
+static int
 an_empty_stack_posts_nothing(void)
 {
 	phone("phone-sec");
@@ -545,6 +560,7 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "ready_powers_and_reads_a_finger", ready_powers_and_reads_a_finger },
 	{ "several_fingers", several_fingers },
 	{ "a_lift_is_a_lift_of_any_type", a_lift_is_a_lift_of_any_type },
+	{ "the_run_ends_during_bring_up", the_run_ends_during_bring_up },
 	{ "an_empty_stack_posts_nothing", an_empty_stack_posts_nothing },
 	{ "an_invalid_event_clears_the_stack", an_invalid_event_clears_the_stack },
 	{ "an_overflow_clears_the_stack", an_overflow_clears_the_stack },
