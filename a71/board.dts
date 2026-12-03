@@ -17,7 +17,9 @@
 		min = <0x01>;                   // qcom,mdss-dsi-bl-min-level
 		max = <0x1a9>;                  // qcom,mdss-dsi-bl-max-level
 		bytes = <2>;                    // max is above 255
-		byte-order = "lsb-first";       // no qcom,mdss-dsi-bl-inverted-dbv in the panel's node
+		byte-order = "msb-first";       // the panel driver sends 0x51 high byte then low
+		                                // (ss_dsi_panel_S6E3FA9_AMB667UM06.c, TX_GAMMA_MODE2);
+		                                // qcom,mdss-dsi-bl-inverted-dbv is absent, so it does not decide this
 	};
 
 	// The PMIC's real-time clock, read once at boot (rtc=0 leaves it alone): SPMI slave << 8 | the high byte
