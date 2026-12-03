@@ -48,7 +48,8 @@
 	// What the loader (arch/arm64/boot/) tells the kernel of the machine, for boards with a loader { } section.
 	platform {
 		io-base = <0x00400000>;         // one window over the SoC's peripherals
-		io-size = <0x3fc00000>;         // (the Snapdragon 7-series ports' window; the stock soc@0 ranges cover 0..0xffffffff)
+		io-size = <0x3fc00000>;         // (not measured on this phone: a window that covers every block above, whose
+		                                // soc@0 ranges span 0..0xffffffff; nothing below 0x400000 is used)
 		gic-dist = <0x17a00000>;        // the arm,gic-v3 node's reg: its first entry
 		gic-redist = <0x17a60000>;      // ... its second
 		ufs = <0x01d84000>;             // optional: the UFS host controller (the ufshc node's reg "ufs_mem"), for the
