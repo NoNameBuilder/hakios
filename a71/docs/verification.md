@@ -241,6 +241,34 @@ board file the loader refuses every write from the kernel (`ufs_write=1`), and
 the kernel's own driver has no enabled write window either. `userdata` is not
 touched by a boot.
 
+### RAM userland, second image (host-verified, not flashed)
+
+`init`/`child` rebuilt from the current `hakios` sources: `libmini`'s
+`usleep` now polls `gettimeofday` instead of sleeping in `select()`, and the
+fork-child `execve` failure path prints the errno number. Both binaries were
+converted to dyld-less `LC_UNIXTHREAD` form, packed into a fresh 4 MiB APFS
+ramdisk (`A71RAM`), and the payload and boot image rebuilt from it
+(`boot.img` 8876032 bytes, sha256 `a5c6e04c0b6e58613bda007afbe0904c2fca572046de03eb330b109d4850aa84`).
+
+Host checks on this image: cross-compile, link and conversion clean with
+`-Wall`; the `child` and `launchd` bytes read back out of the APFS image are
+byte-identical to the staging files; `verify.py payload` and
+`verify.py bootimg` verdict ok; `scripts/keys-test.sh` verdict ok.
+
+Still open, both from the first RAM boot's photo: a pure timeout sleep in
+pid 1 (`usleep` via `select`) never woke, while event waits (fork/wait,
+pipe) worked. The generic GICv3 timer path is present in the built kernel
+(`gic_irq_handler`, the `gic: v3 ... virtual timer on PPI` line, and the
+`PE_init_cpu` → `pe_init_fiq` chain in source), and the loader device tree
+names the SM7150 distributor/redistributor the kernel maps, so delivery of
+the decrementer interrupt on the phone is unproven rather than disproven:
+the busy-wait sidesteps it for the pid 1 checks until a boot log shows the
+`gic:` line and a timeouts section completing. Separately,
+`execve("/bin/child")` returned 14 (EFAULT) with the child bytes proven
+good; `LOAD_FAILURE` maps to EBADEXEC in the kernel, so the fault is a
+pre-commit bad-address copy whose exact site needs a kernel trace on a
+future boot. Nothing in this image has been flashed.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
