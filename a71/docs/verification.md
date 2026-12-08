@@ -273,6 +273,49 @@ good; `LOAD_FAILURE` maps to EBADEXEC in the kernel, so the fault is a
 pre-commit bad-address copy whose exact site needs a kernel trace on a
 future boot. Nothing in this image has been flashed.
 
+### Deep audit: userdata images found, write-first bug, storage node (2026-12-08, host only)
+
+The iOS 16.5 images this port was waiting for are on disk inside
+`/home/signalss/oneios-delivery/OneiOS_iOS16.5_20F66_iPhone10-3.tar.zst`. Extracted to
+`tmp/ios-check/` and verified on the host:
+
+- `os.img` 5,628,755,968 B sha256 `9f430a582b86dd422bba74b66b16b1e0311af570a533b87e4b17014e996579a3`
+  (= IPSW `096-04088-077.dmg`, manifest in the tarball names it so)
+- `systemos.img` 2,726,297,600 B sha256 `2279bf443856fcb6a3f00b1fa06a32ba02a66fdf6ab6b12019462c7498aafdd3`
+  (= `096-04666-078.dmg`)
+- `app.img` 10,485,760 B sha256 `6b9d1f09e9b181cd4524df4cebe33be33000cb14bfd06ab4deb50590507a04e5`
+  (= `096-03536-083.dmg`)
+
+All three match `docs/darwin-root.md` exactly. `apfs.py info` reads each container clean
+(0 bad checksums): system volume `SydneyF20F66.D22D221OS`, 142,299 files, `/sbin/launchd`
+present; system cryptex 1,094 files with `dyld_shared_cache_arm64` + parts under
+`System/Library/Caches/com.apple.dyld`; app cryptex 690 files.
+
+Critical bug found and fixed in this pass: `docs/darwin-root.md` specified
+`write_first = 1375000`, past the system volume only. The flash layout is three containers
+back to back (system 1,374,208 + OS cryptex 665,600 + App cryptex 2,560 = 2,042,368 blocks,
+`hakios/tools/darwin-write.py`'s `SYSTEM_END`), so kernel writes from 1,375,000 would have
+corrupted the OS cryptex. The `storage { }` node added to `a71/board.dts` (this repo) and its
+assembled copy uses `write-first = <2042368>`, the GPT type/unique GUIDs
+(`1B81E7E6-F50D-419B-A739-2AEEF8DA3335` both, from
+`artifacts/android/partitions/gpt-20261203/partition-32.txt`), first 2475264, last 31218654.
+`hakios/firmware/a71/darwin.json` (gitignored, local only) carries the same identity for
+`darwin-write.py`; its arithmetic reproduces the backed-up 19,802,112 start sectors,
+229,947,128 sectors and 117,732,929,536 bytes.
+
+Host verdicts this pass: `workbench.boards_test` 86 tests OK (after fixing its stale
+tracked-board expectation, which omitted the tracked `redmi-note-10-je` package);
+`workbench.tools_test` 22 tests OK. A full `make test` was stopped at its QEMU loader-boot
+section per the no-QEMU rule; its non-QEMU sections up to that point passed
+(device packages, mkboot, boards generation).
+
+Also corrected in `docs/darwin-root.md`: the boot path is the designed stage0/`flash_root`
+flow (`ufs=2 root_apfs=ufs_darwin`, kernel root stays the RAM Boot volume, cryptexes grafted
+from flash containers 1/2), not a direct `rootdev=disk0` mount. Missing host-side pieces,
+both recorded there: a Boot+small payload ramdisk for the A71, and a `stage0` fallback to
+`/dev/md0,c=1` because the A71 loader publishes no `md1` without a resident image. Nothing
+has been written to the phone's flash.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

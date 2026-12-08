@@ -39,20 +39,33 @@ TWRP, 2026-12-02, serial RZ8N71R3BSA:
 The board file wants the 4 KiB numbers, because that is the block size the loader and the kernel
 use for the flash.
 
-## The image
+## The images
 
-`/home/signalss/oneios-s25/OneiOS/inputs/20F66/096-04088-077.dmg.raw`
+Extracted 2026-12-08 from `/home/signalss/oneios-delivery/OneiOS_iOS16.5_20F66_iPhone10-3.tar.zst`
+(its `manifest.json` names each file's IPSW component) into
+`/home/signalss/a71/tmp/ios-check/`, and hashed: all three sha256 values below
+reproduced exactly on the host (`sha256sum` output recorded in `docs/verification.md`).
+
+| File here | IPSW member | Bytes | Blocks of 4096 |
+| --- | --- | --- | --- |
+| `tmp/ios-check/os.img` | `096-04088-077.dmg` | 5,628,755,968 | 1,374,208 |
+| `tmp/ios-check/systemos.img` | `096-04666-078.dmg` | 2,726,297,600 | 665,600 |
+| `tmp/ios-check/app.img` | `096-03536-083.dmg` | 10,485,760 | 2,560 |
 
 - iOS 16.5 (20F66) root, APFS container, magic `NXSB` at offset 32, block size 4096.
-- 5,628,755,968 bytes = 1,374,208 blocks of 4096, exactly.
-- It starts at block 0 of `darwin`; the Darwin data volume and the cryptexes go behind it, so the
-  first block a write may reach is at least 1,374,209 of the partition.
+- Laid out back to back in `darwin` as containers 0, 1 and 2: the Darwin (system)
+  volume at block 0, the OS cryptex behind it at block 1,374,208, the App cryptex
+  at block 2,039,808. They end at block 2,042,368, which is also
+  `tools/darwin-write.py`'s `SYSTEM_END` and the board file's `write-first`:
+  the first block a kernel write may reach. (An earlier draft of this page said
+  1,375,000, past the system volume only; that lies inside the OS cryptex and
+  would have let a kernel write corrupt it.)
 
-Check it again before writing (the magic is the only cheap proof that it is the right file):
+Check again before writing (the magic is the only cheap proof that it is the right file):
 
 ```sh
 python3 - <<'EOF'
-d = open('/home/signalss/oneios-s25/OneiOS/inputs/20F66/096-04088-077.dmg.raw', 'rb').read(64)
+d = open('/home/signalss/a71/tmp/ios-check/os.img', 'rb').read(64)
 assert d[32:36] == b'NXSB', d[32:36]
 assert int.from_bytes(d[36:40], 'little') == 4096
 print('APFS, 4096-byte blocks')
@@ -135,22 +148,26 @@ entries inside them already carry the names and GUIDs as of the backup.
 
 The same command prints the **type GUID** and **unique GUID** of partition 32. Both were read on
 2026-12-03 and are `1B81E7E6-F50D-419B-A739-2AEEF8DA3335` (the port's A71 uses the same value for
-both; `artifacts/android/partitions/gpt-20261203/partition-32.txt`). The board file has no
-`storage { }` node yet; add one at the top level of
-`hakios/arch/arm64/boot/dts/a71/board.dts` with those values:
+both; `artifacts/android/partitions/gpt-20261203/partition-32.txt`). The `storage { }` node with
+those values is now in `a71/board.dts` in this repository (assembled into the HakiOS tree at
+build time):
 
 ```dts
 storage {
-    type_guid   = "1B81E7E6-F50D-419B-A739-2AEEF8DA3335"; // sgdisk: partition 32, "Partition GUID code"
-    unique_guid = "1B81E7E6-F50D-419B-A739-2AEEF8DA3335"; // sgdisk: partition 32, "Partition unique GUID"
-    first_lba   = <2475264>;    // sgdisk: First sector (4096-byte sectors)
-    last_lba    = <31218654>;   // sgdisk: Last sector
-    write_first = <1375000>;    // the root image ends at 1374208; keep a margin
+    type-guid   = "1B81E7E6-F50D-419B-A739-2AEEF8DA3335"; // sgdisk: partition 32, "Partition GUID code"
+    unique-guid = "1B81E7E6-F50D-419B-A739-2AEEF8DA3335"; // sgdisk: partition 32, "Partition unique GUID"
+    first-lba   = <2475264>;    // sgdisk: First sector (4096-byte sectors)
+    last-lba    = <31218654>;   // sgdisk: Last sector
+    write-first = <2042368>;    // past os.img + systemos.img + app.img (2042368 blocks)
 };
 ```
 
-`write_first` is a block of the partition, and the loader refuses every write before it. It must
-stay past the last block of the image (and of anything else the computer writes).
+`write-first` is a block of the partition, and both the loader and the kernel refuse every write
+before it. It must stay past the last block of all three images (and of anything else the
+computer writes): an earlier draft's 1,375,000 was past the system volume only and would have
+allowed writes into the OS cryptex. The matching write tool enforces the same bound:
+`hakios/darwin/tools/darwin-write.py` (`SYSTEM_END = 2042368`) refuses any block at or past it,
+and `boards_test.py`/`tools_test.py` check the two sides agree.
 
 ## 2. Rename the GPT entry (phone, TWRP)
 
@@ -163,51 +180,84 @@ else may rely on `by-name/userdata` until the name is put back. The `by-name/dar
 appear until the recovery rescans, so the write below uses `/dev/block/sda32` and confirms what it
 is first.
 
-## 3. Write the APFS image (phone, TWRP)
+## 3. Write the APFS images (phone, Android root shell)
 
-Confirm the device is the userdata partition before writing anything to it:
+**Destructive and not reversible by a reboot: every byte of Android data in the partition is
+destroyed. This step needs an explicit go-ahead for this specific write before it runs.**
+Nothing in this step has been run yet.
 
-```sh
-adb shell 'cat /sys/class/block/sda/sda32/uevent; blockdev --getsize64 /dev/block/sda32'
-```
-
-The name must be `PARTNAME=darwin` (or `userdata` before the rename) and the size must be
-117,732,929,536. If either is not, stop.
-
-Stream the image; do not stage it on the phone (TWRP's `/tmp` is RAM):
-
-```sh
-adb shell 'dd of=/dev/block/sda32 bs=4M conv=fsync' \
-    < /home/signalss/oneios-s25/OneiOS/inputs/20F66/096-04088-077.dmg.raw
-```
-
-Then read the whole image back and compare; a prefix is not enough for a write this size:
+Use HakiOS's own writer, which re-reads the phone's GPT and sysfs identity and refuses anything
+that is not partition 32 exactly as backed up, writes at 4096-byte seeks, and reads every block
+back comparing sha256 (`hakios/darwin/tools/darwin-write.py`; its identity file
+`hakios/firmware/a71/darwin.json` — lun 0, partition 32, first 2475264, last 31218654, the two
+GUIDs above, node `/dev/block/sda32` — was created 2026-12-08 from
+`artifacts/android/partitions/gpt-20261203/partition-32.txt`; the arithmetic checks:
+2475264*8 = 19,802,112 start sectors, 28,743,391*8 = 229,947,128 sectors,
+117,732,929,536 bytes). The phone must be in Android with root adb for this tool (`su`), which
+TWRP is not. First, read-only:
 
 ```sh
-adb shell 'dd if=/dev/block/sda32 bs=4096 count=1374208 2>/dev/null' | sha256sum
-sha256sum /home/signalss/oneios-s25/OneiOS/inputs/20F66/096-04088-077.dmg.raw
+cd /home/signalss/a71/hakios && python3 darwin/tools/darwin-write.py check
+python3 darwin/tools/darwin-write.py plan /home/signalss/a71/tmp/ios-check/os.img 0
 ```
 
-Both must print
-`9f430a582b86dd422bba74b66b16b1e0311af570a533b87e4b17014e996579a3` before the phone is booted.
+Then, with `DARWIN_WRITE=yes` in the environment, one image at a time — block 0 (system,
+1,374,208 blocks), block 1,374,208 (OS cryptex, 665,600 blocks), block 2,039,808 (App cryptex,
+2,560 blocks):
+
+```sh
+python3 darwin/tools/darwin-write.py write /home/signalss/a71/tmp/ios-check/os.img 0
+python3 darwin/tools/darwin-write.py write /home/signalss/a71/tmp/ios-check/systemos.img 1374208
+python3 darwin/tools/darwin-write.py write /home/signalss/a71/tmp/ios-check/app.img 2039808
+```
+
+`write` stages a checked copy on the phone, writes, and reads back; the sha256 it compares
+against is the image file's. Expected values:
+`9f430a582b86dd422bba74b66b16b1e0311af570a533b87e4b17014e996579a3` (os),
+`2279bf443856fcb6a3f00b1fa06a32ba02a66fdf6ab6b12019462c7498aafdd3` (systemos),
+`6b9d1f09e9b181cd4524df4cebe33be33000cb14bfd06ab4deb50590507a04e5` (app).
+Do not boot until all three readbacks match.
 
 ## 4. Boot arguments
 
-The loader lists the partitions, then the kernel mounts the container:
+The designed HakiOS path is not a direct `rootdev=` mount. The kernel still starts from the
+RAM boot volume (`rd=md0`, added by the loader for the payload ramdisk), and pid 1 (`init`,
+`flash_root` in `hakios/init/init.c`) mounts the Darwin volume from the flash, grafts this
+port's launchd jobs/Audio HAL/binaries onto it read-only, switches it in as the root, moves the
+RAM boot volume to `/private/preboot`, and mounts the two cryptexes from containers 1 and 2 of
+the same flash device onto `/private/preboot/Cryptexes/OS` and `/App` — where the Darwin
+volume's `/System/Cryptexes/OS` and `/App` point and from where the kernel takes the dyld
+shared cache. Its `/etc/rc` then `exec`s the volume's own `/sbin/launchd` (rewritten from
+`/sbin/launchd.darwin` under `flash_root_mode`), so real Apple launchd becomes pid 1.
 
 ```
-ufs=2 rootdev=disk0 -v
+ufs=2 root_apfs=ufs_darwin -v
 ```
 
 - `ufs=2` makes the loader read the flash for the kernel and hand it the shared page
-  (`ufs_shared_pa=` is added by the loader itself).
-- `rootdev=disk0` is the IOMedia HakiOS publishes for the partition named `darwin`
-  (`drivers/board/ufs.c`, `hakios_media_publish`), so APFS becomes the root.
-- `apfs_root_c=0` and `apfs_root_v=N` only if the first container's first volume with a root
-  directory is not the one to mount.
+  (`ufs_shared_pa=` is added by the loader itself); the kernel publishes every GPT partition
+  as `/dev/ufs_NAME` (`drivers/board/ufs.c`), hence `ufs_darwin` once the partition is renamed.
+- `root_apfs=ufs_darwin` is read by pid 1 (`boot_arg("root_apfs")` → `flash_root(dev)`); it is
+  a device name under `/dev/`, not an IOMedia. The `disk0` IOMedia the kernel also publishes
+  for `darwin` is for MobileGestalt's disk capacity, not the root mount.
+
+Two build pieces for this path are still missing on the A71 (host work, next):
+
+1. The payload ramdisk must be a Boot volume whose `/sbin/launchd` is `stage0` (or `init`
+   itself), carrying the small image's `LaunchDaemons/`, `xpc/`, `hal/` and `empty/` trees that
+   `flash_root` binds in (`hakios/darwin/userland/root26-darwin.sh` builds both images on other
+   phones).
+2. `stage0` mounts the small image from `/dev/md1`, but this loader only publishes `md1` when a
+   resident image exists (fastboot/QEMU), which the A71 has no channel for. The small image
+   must instead ride as a second container of the payload ramdisk (`/dev/md0,c=1`, the form
+   `mount_cryptex` already falls back to), and `stage0` needs that fallback. Until then a
+   direct `rootdev=disk0` boot is unproven and bypasses the cryptex grafts, so the shared cache
+   would not be found.
 
 `ufs_native=1` can be added once the loader path works: it reads through the kernel's own UFS
-driver instead, with the loader only enumerating.
+driver instead, with the loader only enumerating. `ufs_write=1` stays off until the data
+volume work needs it; with it, `/dev/rufs_darwin` writes are confined to blocks from
+`write-first` (2,042,368) on by both loader and kernel.
 
 ## 5. Putting Android back
 

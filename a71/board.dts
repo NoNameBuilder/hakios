@@ -37,6 +37,21 @@
 		dvdd = <0x00c4>;                // pm6150@0's GPIO 4
 	};
 
+	// The port's own partition: userdata (partition 32) renamed "darwin" when the
+	// iOS 16.5 images are written to it (docs/darwin-root.md). GUIDs and LBAs are
+	// its GPT entry as read from the phone (artifacts/android/partitions/gpt-20261203/
+	// partition-32.txt). write-first is past all three images written from the
+	// computer -- os.img (1374208 blocks) + systemos.img (665600) + app.img (2560)
+	// = 2042368, tools/darwin-write.py's SYSTEM_END -- so no kernel write can reach
+	// a cryptex. Nothing writes unless ufs_write=1 is also on the command line.
+	storage {
+		type-guid = "1B81E7E6-F50D-419B-A739-2AEEF8DA3335";   // "Partition GUID code"
+		unique-guid = "1B81E7E6-F50D-419B-A739-2AEEF8DA3335"; // "Partition unique GUID"
+		first-lba = <2475264>;      // "First sector", in blocks of 4096 bytes
+		last-lba = <31218654>;      // "Last sector"
+		write-first = <2042368>;    // past the Darwin volume and both cryptexes
+	};
+
 	// The PMIC's real-time clock, read once at boot (rtc=0 leaves it alone): SPMI slave << 8 | the high byte
 	// of its RTC_RW block's registers.
 	rtc {
