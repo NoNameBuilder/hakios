@@ -14,6 +14,7 @@ p.add_argument('--payload', required=True, help='input .payload file')
 p.add_argument('--out', required=True, help='output .payload file')
 p.add_argument('--ramdisk', required=True, help='APFS ramdisk to put in the ramdisk entry')
 p.add_argument('--append', default='', help='boot arguments appended to the cmdline entry')
+p.add_argument('--loader', default=None, help='replace the loader.efi entry with this file')
 p.add_argument('--hakios-root', default=None, help='HakiOS checkout (for tools/image.py)')
 a = p.parse_args()
 
@@ -27,14 +28,18 @@ entries = img.payload_entries(open(a.payload, 'rb').read())
 rd = open(a.ramdisk, 'rb').read()
 out_entries, saw_rd, saw_cmd = [], False, False
 for n, d in entries:
-    if n == 'ramdisk':
+    if n == 'loader.efi' and a.loader:
+        d = open(a.loader, 'rb').read()
+    elif n == 'ramdisk':
         d, saw_rd = rd, True
     elif n == 'cmdline':
         saw_cmd = True
         c = d.rstrip(b'\0').decode()
         if a.append:
-            assert a.append.strip() not in c, f'cmdline already has it: {c}'
-            c = c + ' ' + a.append.strip()
+            add = [t for t in a.append.strip().split() if t not in c.split()]
+            if add:
+                c = c + ' ' + ' '.join(add)
+            a.append = ''  # already present: the endswith check below must not demand it last
         assert len(c) < 900, len(c)  # loader BOOT_LINE_LENGTH is 1024, incl. its own additions
         d = c.encode() + b'\0'
         print(f'cmdline ({len(c)}): {c}')
@@ -48,7 +53,11 @@ open(a.out, 'wb').write(out)
 chk = dict(img.payload_entries(out))
 old = dict(entries)
 assert chk['ramdisk'] == rd
-assert chk['kernel'] == old['kernel'] and chk['loader.efi'] == old['loader.efi']
+assert chk['kernel'] == old['kernel']
+if a.loader:
+    assert chk['loader.efi'] == open(a.loader, 'rb').read()
+else:
+    assert chk['loader.efi'] == old['loader.efi']
 if a.append:
     assert chk['cmdline'].rstrip(b'\0').decode().endswith(a.append.strip())
 print(f'{a.out}: {len(out)} bytes, entries {[(n, len(d)) for n, d in chk.items()]}, OK')
