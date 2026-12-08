@@ -248,7 +248,11 @@ touched by a boot.
 fork-child `execve` failure path prints the errno number. Both binaries were
 converted to dyld-less `LC_UNIXTHREAD` form, packed into a fresh 4 MiB APFS
 ramdisk (`A71RAM`), and the payload and boot image rebuilt from it
-(`boot.img` 8876032 bytes, sha256 `a5c6e04c0b6e58613bda007afbe0904c2fca572046de03eb330b109d4850aa84`).
+(`boot.img` 8876032 bytes, sha256 `a9c0434bf6b18c1ee6c5647370adc8db21bfae412e6ff2f6f6b63286e3bbf0f7`).
+The cmdline also carries `wfe_mode=0`: on this development kernel that turns
+off the idle loop's proximate-timer WFE wait (a WFE with interrupts masked
+may ignore a pending timer interrupt entirely), leaving the plain WFI path
+for kernel timeouts.
 
 Host checks on this image: cross-compile, link and conversion clean with
 `-Wall`; the `child` and `launchd` bytes read back out of the APFS image are
