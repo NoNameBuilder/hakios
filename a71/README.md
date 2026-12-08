@@ -1,8 +1,9 @@
-# Samsung Galaxy A71 port
+# HakiOS on the Samsung Galaxy A71
 
-This puts Apple's iPadOS kernel on a Samsung Galaxy A71 phone. It lives in
-the HakiOS repository (`devices` branch, `a71/`); this directory was folded
-in from the retired `NoNameBuilder/UniXNU-a71` repository.
+This puts Apple's iPadOS kernel and Darwin user space on a Samsung Galaxy A71
+phone. It is the `a71/` device package of the HakiOS repository
+(`NoNameBuilder/hakios`, `devices` branch); this directory was folded in from the
+retired `NoNameBuilder/UniXNU-a71` repository.
 
 > [!WARNING]
 > **Vibecoded.** AI agents wrote almost all of this. A person tested it on one phone.
@@ -10,17 +11,29 @@ in from the retired `NoNameBuilder/UniXNU-a71` repository.
 
 ## Where it stands
 
-- The boot parts build: firmware, HakiOS loader, kernel, boot image.
-- The kernel starts and stops at "Waiting on IOMedia" — it runs, but has no root disk yet.
-- The phone buttons (power, volume up, volume down) now work in the boot menu.
-- Not done yet: screen, touch, Wi-Fi, sound and charging inside the new system.
+- The boot parts build: firmware (stock A71 DXE drivers), HakiOS loader, kernel, boot image.
+- The kernel boots with full-screen logs and the phone buttons work in the boot menu.
+- A first RAM userland boot reached pid 1's check suites on the phone (photo log,
+  2026-12-08): file, memory and device checks passed; it then stopped at the time
+  check and a child `execve` returned EFAULT. A rebuilt image (busy-wait sleep,
+  numeric errno, `wfe_mode=0`) is host-verified but **not yet flashed**.
+- The final root is the `userdata` partition as `darwin` with Apple's iOS 16.5
+  APFS images. Those images are verified on the host (sha256 in
+  `docs/darwin-root.md`), the board file names the partition with a write gate
+  past all three images, and a Boot+small RAM disk for the flash path is built
+  and verified on the host. **Nothing has been written to the phone's flash yet.**
+- Not done yet: screen refresh inside Darwin, touch, Wi-Fi, sound and charging
+  in the new system. Each needs hardware runs; see `docs/verification.md` for
+  what is proven, by host checks or on the phone, and what is not.
 
 Why iPadOS: the phone's chip has no pointer authentication, so it can only run the plain arm64 kernels. iPadOS 17 is the newest one that fits.
 
 ## What you need
 
 - A Galaxy A71 (SM-A715F) with an unlocked bootloader.
-- The main UniXNU checkout next to this folder (`../UniXNU`), the HakiOS checkout (`../hakios`), and the firmware tools (`../uefi`).
+- The HakiOS checkout next to this folder (`../hakios`), the packaging-tool
+  checkout next to this folder as well (on disk at `../UniXNU`; the build entry
+  is its `unixnu` command), and the firmware tools (`../uefi`).
 - Linux with `dtc`, `python3`, `clang`, `llvm-objcopy`.
 - Once, from `../UniXNU`: `sudo scripts/linux/setup-toolchain.py /opt/unixnu-linux`
 
@@ -57,6 +70,8 @@ python3 scripts/verify.py payload
 | `uefi/Platforms/Samsung/a71Pkg/` | The firmware that runs first on the phone |
 | `dts/`, `socs/sm7150/` | Describes the phone's hardware |
 | `docs/hardware-baseline.md` | Where every address and value came from |
+| `docs/darwin-root.md` | The iOS 16.5 images, partition layout and write procedure |
 | `docs/verification.md` | Test results, honestly marked |
 
-Full background: [the porting guide](https://unixnu.com/porting/).
+The loader and kernel sources live in the main HakiOS checkout (`../hakios`);
+this repository carries only the A71 device package.
