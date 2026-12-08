@@ -2051,6 +2051,18 @@ diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
  	// Return to arm_init()
  	ret
  
+diff --git a/osfmk/arm64/status.c b/osfmk/arm64/status.c
+--- a/osfmk/arm64/status.c
++++ b/osfmk/arm64/status.c
+@@ -2383,7 +2383,7 @@ thread_userstack(__unused thread_t  thread,
+ 			return KERN_INVALID_ARGUMENT;
+ 		}
+ 
+-		sp = ((arm_thread_state32_t *)tstate)->sp;
++		sp = ((arm_thread_state64_t *)tstate)->sp;
+ 		break;
+ #endif
+ 	default:
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
