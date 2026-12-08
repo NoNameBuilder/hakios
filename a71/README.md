@@ -1,69 +1,62 @@
-# Samsung Galaxy A71 (`a71`)
+# Samsung Galaxy A71 port
 
-| | |
+This puts Apple's iPadOS kernel on a Samsung Galaxy A71 phone. It lives in
+the HakiOS repository (`devices` branch, `a71/`); this directory was folded
+in from the retired `NoNameBuilder/UniXNU-a71` repository.
+
+> [!WARNING]
+> **Vibecoded.** AI agents wrote almost all of this. A person tested it on one phone.
+> **Use at your own risk.** Flashing this can break or wipe your phone. The authors are not responsible for any damage or data loss. Back up your boot partition first and know how to put it back.
+
+## Where it stands
+
+- The boot parts build: firmware, HakiOS loader, kernel, boot image.
+- The kernel starts and stops at "Waiting on IOMedia" — it runs, but has no root disk yet.
+- The phone buttons (power, volume up, volume down) now work in the boot menu.
+- Not done yet: screen, touch, Wi-Fi, sound and charging inside the new system.
+
+Why iPadOS: the phone's chip has no pointer authentication, so it can only run the plain arm64 kernels. iPadOS 17 is the newest one that fits.
+
+## What you need
+
+- A Galaxy A71 (SM-A715F) with an unlocked bootloader.
+- The main UniXNU checkout next to this folder (`../UniXNU`), the HakiOS checkout (`../hakios`), and the firmware tools (`../uefi`).
+- Linux with `dtc`, `python3`, `clang`, `llvm-objcopy`.
+- Once, from `../UniXNU`: `sudo scripts/linux/setup-toolchain.py /opt/unixnu-linux`
+
+## Build and flash
+
+```sh
+# from ../../UniXNU (the packaging tool; the port's build entry is the helper below)
+./unixnu build firmware --uefi ../../uefi -D ../hakios-devices/a71
+./unixnu bootimg --uefi ../../uefi -D ../hakios-devices/a71
+```
+
+Or use the helper script in this repo:
+
+```sh
+scripts/boot-test.sh build    # build only, run checks
+scripts/boot-test.sh flash    # build, write to the phone's boot partition, check the copy
+scripts/boot-test.sh analyze  # read the phone's saved boot log and say how far it got
+```
+
+The script never reboots the phone. You do that yourself.
+
+## Checks
+
+```sh
+scripts/keys-test.sh                   # phone buttons, tested on this computer
+python3 scripts/verify.py fw --uefi ../uefi
+python3 scripts/verify.py payload
+```
+
+## Folders
+
+| Folder | What's in it |
 | --- | --- |
-| Device | Samsung Galaxy A71, SM-A715F (`a71q`), SM7150 |
-| SoC | `qcom,sm7150`; `soc.dtsi` |
-| State | Boots HakiOS to the XNU text console on the phone's own panel; stops after 30 s on "waiting for root device". Last seen on the phone 2026-12-02 (iPadOS 17.7.11 donor kernel). |
+| `uefi/Platforms/Samsung/a71Pkg/` | The firmware that runs first on the phone |
+| `dts/`, `socs/sm7150/` | Describes the phone's hardware |
+| `docs/hardware-baseline.md` | Where every address and value came from |
+| `docs/verification.md` | Test results, honestly marked |
 
-This package describes the phone to the loader and the kernel. The boot image that carries it is
-built in `NoNameBuilder/UniXNU-a71` (`hakios-a71` branch): that repository also has the firmware
-platform, the panel, the memory map and the evidence for every value here. Nothing in it is
-installed: the boot image is flashed to `boot` only, and a reboot brings Android back while the
-`boot` backup is restored.
-
-## State
-
-Seen on the phone means RZ8N71R3BSA, 2026-12-02. "Passes the host check" and "seen on the phone"
-are kept apart.
-
-| What | Feature / boot argument | State |
-| --- | --- | --- |
-| Text console on the panel | — | seen: `MiniIOMobileFramebuffer` reports 1080x2400, 4320 bytes per row; XNU log fills the screen |
-| Boot to Darwin user space | — | not reached: no root device |
-| Brightness | `backlight { }` | host check only: DCS path and the stock range 1..425 from `ss_dsi_panel_S6E3FA9_AMB667UM06_FHD`; not sent on the phone |
-| Touch | `touchscreen=` | no board section, not verified |
-| Buttons | `buttons-pmic` / `buttons=1` | no board section, not verified |
-| CPU frequency | `cpufreq-epss` / `cpufreq=1` | no board section, not verified |
-| Temperature | `thermal { }` / `thermal=` | no board section, not verified |
-| GPU | `gpu-a660` / `gpu=1` | disabled in the boot arguments; not verified |
-| Sound, camera, Wi-Fi, haptics | | no board section, not verified |
-| Storage | `ufs=2`, `ufs_shared_pa=` | no UFS block device in the firmware: `UFSDxe` faults with `TZBSP_ERR_FATAL_SMMU_FAULT`, so it is disabled |
-
-`tools/boards.py status a71` on the main branch lists every feature with what it still needs.
-
-## Where the values come from
-
-| Section | Source |
-| --- | --- |
-| `memory`, `io-base`/`io-size` | live device tree of the phone (LineageOS 4.14.336 boot image for SM-A715F) |
-| `clocks` (`gcc-disp-ahb-cbcr`, `dispcc-mdss-gdscr`, `dispcc-mdss-ahb-cbcr`) | vendor 4.14 `drivers/clk/qcom/gcc-sdmmagpie.c` and `dispcc-sdmmagpie.c`, plus mainline `dispcc-sm7150.c` |
-| `panel` / `backlight` | `ss_dsi_panel_S6E3FA9_AMB667UM06_FHD` of the live tree, and the panel XML of the same phone |
-| CPU IDs, PON/volume keys | SM7150 vendor sources under `arch/arm64/boot/dts/qcom/atoll*` |
-| `adsp` comment | stock boot tree `0x95700000+0x1e00000`, but the live bootloader-relocated value is `0x97f00000+0x2800000`; not enabled |
-
-The device tree itself is never committed: `tools/device.py update a71` brings the package back
-from where it came.
-
-## What a boot needs besides this package
-
-The UEFI platform and boot image in `NoNameBuilder/UniXNU-a71` (`hakios-a71`), the iPadOS
-17.7.11 (21H461) donor tree and identity made from files you own, and a bootloader that can flash
-`boot` (Odin or TWRP). The Darwin user-space image is not published: the kernel stops before it
-without one.
-
-## Notes
-
-- The firmware has no `logfs` block device, so the loader's and the kernel's logs go to the
-  `logfs` partition by name but never land until a UFS block device exists. Capture the console
-  with a camera until then.
-- `UFSDxe` is the next gate. The phoenix binary in the tree has its UFS IOMMU create stubbed
-  (`UFSDxe.patched.efi`, RVA `0x2488`), so the attempt-5 fault is not explained by that code; a
-  test firmware with the driver enabled is built in `UniXNU-a71` (`ufsdxe-test`) and not flashed.
-- Do not use the microSD slot for the Darwin root: the phone's UFS is the plan, and the slot is
-  slower.
-- Touch, audio, cameras, Wi-Fi, GPU and thermal are left alone on purpose. The touch controller
-  is `sec,sec_ts` at i2c `0x48` (fw `y771_a71_1l.bin`, dmesg `sec_ts 1-0048:`); the other
-  `touchscreen` nodes in the live tree (`st,fts`, `synaptics`, `melfas`) never probe because
-  their drivers are not built, so there is no conflict to resolve. HakiOS has no `sec_ts`
-  driver, which is the real gap.
+Full background: [the porting guide](https://unixnu.com/porting/).

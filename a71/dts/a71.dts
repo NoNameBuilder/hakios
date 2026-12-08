@@ -1,0 +1,26 @@
+/dts-v1/;
+/include/ "sm7150.dtsi"
+
+/ {
+    model = "Samsung Galaxy A71 (SM-A715F)";
+    compatible = "samsung,a715f", "qcom,sm7150";
+
+    // SM-A715F DRAM starts at 0x80000000. The stock XBL memory map reserves
+    // 0x80000000..0xA2B00000 ("Kernel") for the bootloader, PIL, display, FV and
+    // the UEFI stack/FD. The ADT exports one contiguous range above that.
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x0 0x80000000 0x0 0x22b00000>;
+        status = "disabled";
+    };
+
+    // 6 GiB SKU: 0xA2B00000..0x1FCB00000. The live tree's second bank is
+    // 0x140000000+0xBCB00000, which ends here; the stock XBL map's "DRAM Above
+    // Kernel" has the same 0x15A000000 length. The 8 GiB SKU extends past this;
+    // the extra bank is not described until it is measured on hardware.
+    memory@a2b00000 {
+        device_type = "memory";
+        reg = <0x0 0xa2b00000 0x1 0x5a000000>;
+        status = "okay";
+    };
+};

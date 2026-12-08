@@ -1,0 +1,11 @@
+/local.toml
+/build/
+/out/
+__pycache__/
+*.pyc
+.DS_Store
+
+# build scratch dirs
+/tmp/
+# evidence: firmware, partition dumps and captures stay off the repository
+/artifacts/

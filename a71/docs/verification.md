@@ -1,0 +1,258 @@
+# Verification record
+
+Host-side checks only. The phone was disconnected, so nothing here is a
+hardware result; each row says what it proves and what it cannot.
+
+Date: 2026-12-03. Device: SM-A715F, serial RZ8N71R3BSA.
+
+Paths: `hakios/`, `uefi/`, `artifacts/` and `UniXNU-a71/` are siblings under
+`/home/signalss/a71`. A row that starts `python3 scripts/` runs inside
+`UniXNU-a71/`; rows with `hakios/` or `artifacts/android/` are relative to the
+workspace root.
+
+## Checks run
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Board package | `hakios/tools/boards.py check` | `3 boards, 3 SoCs: ok` |
+| Board values vs live tree | `hakios/tools/boards.py compare a71 --dts .../hw/live.dts --panel ss_dsi_panel_S6E3FA9_AMB667UM06_FHD` | `25 values as in the tree, 0 differ`; 6 are not values a tree carries (clock offsets, I/O window, firmware names) |
+| Board values vs stock boot DTB | the same, `--dts ../artifacts/android/stock-boot.dts` | `19 values as in the tree, 0 differ`; 12 not in the stock tree |
+| UniXNU DTS vs live tree | `python3 scripts/verify.py dts --dtb ../artifacts/android/hw/live.dts` | `checked 13 own nodes, 379 live units`, `verdict: ok` |
+| Memory map | `python3 scripts/verify.py map --xbl artifacts/android/BL/xbl.elf --dtb artifacts/android/hw/live.dtb` | `xbl descriptors: 65, map descriptors: 69`, `verdict: ok` |
+| Panel XML | `python3 scripts/verify.py panel --dtb artifacts/android/hw/live.dts --node ss_dsi_panel_S6E3FA9_AMB667UM06_FHD --xml Panel_ss_a71_S6E3FA9_fhd_cmd.xml --ref .../Panel_ss_ea_f10_fhd_cmd.xml` | `44 elements match the reference panel`, `verdict: ok` |
+| Firmware volume | `python3 scripts/verify.py fw --uefi ../uefi` | `listed: 77, disabled: 0`, `verdict: ok`. The check now also fails unless the FV's `UFSDxe` PE32 byte-for-byte equals `uefi/Binaries/a71/QcomPkg/Drivers/UFSDxe/UFSDxe.efi` (verified to reject the phoenix file by swapping it in: exit 1, `FAIL UFSDxe in the FV is not the stock A71 binary`) |
+| A71 keys (host) | `scripts/keys-test.sh` | Decoder: 10 scenarios, `all checks passed` (idle, power edge, both volume keys, three keys at once, held at load, PMIC read error, flush, missing hardware, NULL hardware, queue full). Glue: 8 scenarios, `all checks passed` (timer is `EVT_TIMER|EVT_NOTIFY_SIGNAL` at 200000, `TextIn` first with `TextIn.WaitForKey` set, installs SimpleTextIn + DevicePath + the `EFI_CONSOLE_IN_DEVICE_GUID` mark and calls `ConnectController`, late PON, no GPIO, timer/install/allocation failures, NULL PON method). Why the mark: `ConSplitterSupported` only binds handles carrying it, and `ConPlatformTextInDriverBindingStart` only installs it when the device path is already in the `ConIn` variable, which a driver loaded after BDS never is. Stock evidence: PON/GPIO GUIDs in ButtonsDxe at `0x80b0`/`0x80a0` and PmicDxe at `0x200e0`/`0x20060`; PON offset-24 call at `0x365c`; PMIC GPIO offset-56 call at `0x36cc`; the built `A71KeysDxe.efi` carries the four GUIDs. `verify.py fw` repeats the GUID check on the PE32 inside the FV. Not hardware: the PMIC and boot services are modelled by the harness. |
+| HakiOS payload | `python3 scripts/verify.py payload` | `verdict: ok`: XNUP magic, declared size, 3 entries, first is `loader.efi`, its bytes equal `hakios/arch/arm64/boot/loader.efi` (sha256 `d3153a14f19ddf67`), kernel entry non-empty, total 18,513,760 bytes inside the 64 MiB window. Catches a payload built before the loader. |
+| HakiShim loader start | `llvm-objdump -d uefi/Build/.../HakiShim/DEBUG/HakiShim.efi`; `verify.py payload` | On the phone `gBS->LoadImage` of the payload loader never returns (sec_log ends at the LoadedImage install, before `CoreLoadPeImage` finishes), so `StartLoaderMapped` maps the PE32+ by hand: allocate `SizeOfImage`, copy headers and sections, apply DIR64 relocations for the delta vs the link base `0xA1000000`, `InvalidateInstructionCacheRange`, call the entry RVA (`0x218c`) with `(ImageHandle, gST)`. The loader uses no LoadedImage/DeviceHandle/FilePath. Each stage is traced to sec_log (`loader: icache flushed, calling entry`). Not hardware-confirmed yet. |
+| A71 keys WaitForKey event | `scripts/keys-test.sh` (fake boot services now mirror `CoreCreateEventInternal`) | The DXE core rejects `EVT_NOTIFY_WAIT` with a NULL notify function. The driver shipped that for `TextIn.WaitForKey`, so on hardware every load ended `start failed: Invalid Parameter` and no key protocol was ever installed; the host fake used to accept the call, which is why the harness stayed green. Driver now passes a no-op notify; harness rejects NULL-notify WAIT/SIGNAL events and asserts the WaitForKey notify/type. |
+| SEC entry | `python3 scripts/verify.py sec --efi ../uefi/Build/a71Pkg/DEBUG_CLANGPDB/AARCH64/Sec.efi` | `ok SEC entry passes its argument in x0`, `verdict: ok` (the argument is the Sec image, not the FD) |
+| Boot image | `scripts/boot-test.sh flash` (firmware, then `./unixnu bootimg --uefi ../uefi -D ../UniXNU-a71`, then `adb shell dd`) | 2026-12-03, `ufsdxe-test`: `boot.img` 8,818,688 bytes, `2000e4ec37938353de8be02d54c93553970090888278cc6295c5e9a385336ea6`; its FD `dcf4ac0c05d1caf2`; `fw`, `sec`, `fd` and `bootimg` all `verdict: ok`; written to `boot` and the readback matched (`7b6eae79becd5fe7cecc6f197eaa9de7`) |
+| HakiOS kernel build | `kernel/build.sh -j6` | `built kernel at .../DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837` |
+| HakiOS image | `make image DEVICE=a71 DEFCONFIG=phone_ufs` | `build/images/a71/a71.payload`, command line ends `ufs=2` |
+| Host test suite | `hakios/workbench/run.sh` | 197 sections ran; the only red is `boards_test.py::test_the_repository_names_no_phone`, because upstream `common` tracks the `redmi-note-10-je` package (not this port's code). One timing-sensitive `touch_ft5x06_test` scenario failed under load; it now waits for two looks and passes 24/24 |
+| SEC Y771 touch driver (host) | `hakios/workbench/touch_sec_ts_test.c` (built and run by `hakios/workbench/run.sh`) | 12 scenarios pass against a model of the chip on the fake I2C bus: boot argument absent, look only (nothing powered, and the pins as found after the run's end), ready and one finger, several fingers, a lift that names another type (a palm's release still posts UP; a jig's press posts nothing), an empty stack, an invalid event, an overflow, the pins the other way round (given back as found), a chip that stops answering, the bus and both supplies given back at the end (AVDD's pin as found, DVDD disabled again), and a run's end while the chip is still being brought up (both supplies off, the pin as found). Not hardware: the chip is a model written from the vendor driver's registers. |
+| SEC Y771 board check | `hakios/tools/boards.py check` | covers the `touch-sec-ts` feature (refused without `touch-i2c { }`, and without `pins { }` and `spmi { }` in the SoC file) and a `dvdd` whose peripheral is not 0xc0 to 0xcf |
+| Mutation checks | the five `workbench/mutate.sh` cases at the end of `run.sh` | 5/5 in the wanted exit codes (the full run stopped at this section, so they were run again by hand) |
+
+## The vendor kernel
+
+`LineageOS/android_kernel_samsung_a71` (`lineage-23.0`) is the SM7150 source
+this phone ships. It was fetched on 2026-12-03 into
+`a71/reference/sm7150-kernel` (sparse checkout) and used for the second half of
+the hardware audit: panel and backlight, SEC Y771 touch wiring, UFS link and
+rails. Its DTS is `arch/arm64/boot/dts/samsung/sm7150-sec-a71-eur-overlay-r07.dts`
+plus `arch/arm64/boot/dts/qcom/sdmmagpie*.dtsi`; the findings are in
+`docs/hardware-baseline.md`, "Vendor kernel cross-check". The only value the
+audit changed is the backlight byte order (now MSB first); the other findings
+are gaps, not wrong values.
+
+## LineageOS and stock
+
+`boot-lineage-backup.img`, `boot-lineage-current.img`, the stock boot image
+`/home/signalss/a71-work/boot-stock-a715f.img`, and `stock-boot.dtb` all carry
+the same device tree: extracted DTB
+sha256 prefix `451e5946f841fab9` for the three boot images, and `stock-boot.dtb`
+decompiles to the same nodes (the file has 173 bytes of trailing pad). The
+LineageOS boot image is a locally built `Linux version 4.14.336` kernel. So one
+DTS check covers both the stock ROM and LineageOS.
+
+## The UFSDxe binary
+
+The board uses the phone's own driver, extracted from the stock `xbl.img` DXE
+firmware volume:
+
+| | |
+| --- | --- |
+| Source | `artifacts/android/partitions/full-20261202/xbl.img`, gzip GUIDed section, inner DXE FV |
+| FFS file | `0D35CD8E-97EA-4F9A-96AF-0F0D89F76567` (`UFSDxe.efi`, `UFSDxe.depex`) |
+| PE | 114,688 bytes, sha256 `064d4a6b9c5c28cba54082533be379049261a2a3e3812febd55802c46a038778` |
+| DEPEX | `02 d0c7e5f4 39d2 cb47 aacd 7f66ef763238 08`, i.e. `PUSH f4e5c7d0-d239-47cb-aacd-7f66ef763238; END` — `gEfiSMEMProtocolGuid`, not a UFS protocol (the on-disk bytes are little-endian) |
+
+`scripts/extract-stock-ufsdxe.py` reproduces it from the stock image. The
+extracted bytes were checked against the built `FVMAIN.Fv` FFS section: same
+sha256, and the rebuilt DEPEX section is 22 bytes on disk (18-byte expression
+plus header).
+
+The DEPEX is satisfied without a new driver. `SmemDxe` (FFS GUID
+`F541D663-4A48-40AA-AABF-FF158CCAE34C`) installs `gEfiSMEMProtocolGuid` with
+`InstallMultipleProtocolInterfaces` at PE RVA `0x12b8`-`0x12d4`; its own DEPEX
+is `TRUE`. In the built FV's APRIORI file it is entry 10 and UFSDxe entry 28,
+so the protocol exists when UFSDxe dispatches. `scripts/verify.py fw` already
+fails if `SmemDxe` leaves the list.
+
+The phoenix (SM8250) `UFSDxe.patched.efi` (sha256 `84d07d59...b2d3`) is not
+used. Its IOMMU create at RVA `0x2488` is already `mov w0,#0; ret`
+(`00008052c0035fd6`), so the attempt-5 `TZBSP_ERR_FATAL_SMMU_FAULT` was not
+that create; it is the phoenix SoC configuration running on SM6150. The
+2026-12-03 test boot with that file ended at `Loading driver ... UFSDxe.efi`
+(two `ProtectUefiImage`/SMMU records in the saved `sec_log`) and then reset.
+Full evidence: `artifacts/android/uefdxe-attempt-20261203/`.
+
+### What the factory log proves
+
+`logfs.img` from the same attempt holds one `UEFILOG1.TXT` (32 KiB, no NULs)
+and 24 files under `SMD/`. Every timestamp is 2020-06-16 or earlier, and the
+text says `UEFI Ver : 5.0.200617`, `Boot Cycle : 1`, `VB2 ... boot state is:
+green`, `unlocked 0 times`. The phone is `orange`/`ulcnt=1` now, so this is
+pre-unlock factory residue, not a record of the test boot. The 2024 stock ABL
+also logs `BDS: LogFs sync skipped, Unsupported`; the factory image never
+synced, and the Mu build's `EnableLogFsSyncInRetail=1` did not get far enough
+to write. So absence of a test-boot log in `logfs` is expected and does not
+contradict the `sec_log` SMMU fault.
+
+| Build | Sha256 |
+| --- | --- |
+| `FVMAIN.Fv` with the stock driver | `027b58040a9323290a7c5edcf3c1e4829af74f17ec62d5482a236e0b43de4da3` |
+| `SILICIUM_UEFI.fd` with the stock driver | `6c99a76d5780bf66d87c2efe9b5a5f986054bf8e944948c5b5f51ed6e289084b` |
+| `boot.img` with the stock driver | `ee378706a8beaa501d9eb8c6ccc5178216e8f8f3f5eedd97b16c52c985831821`, 8,814,592 bytes |
+| `SILICIUM_UEFI.fd`, main (UFSDxe out) | `8836f6e470c5d0d3ff205f07bad83f930dddcecd2559fa9a5097acc91bbab025` |
+| `SILICIUM_UEFI.fd`, phoenix test | `31f920b9fa4dec44c9fd05262cdb256233cd861af662b0d4ad1dd5ceec034515` |
+| `FVMAIN.Fv`, phoenix test | `82dd5d86a7786eebd6b0dc2b3bd787685c9e7e3f4e6fcffc4b1e2973b0e1e1b1` |
+
+`fw` reports `listed: 76, disabled: 0`; `sec`, `fd` and `bootimg` all return
+`verdict: ok` for this build. The three files are kept with their hashes in
+`artifacts/android/ufsdxe-stock-20261203/`.
+
+Flashed on 2026-12-04 to `boot` only (`/dev/block/sda21`, serial
+`RZ8N71R3BSA`, `ro.product.device=a71`); the readback sha256 matched the
+image. The LineageOS image it replaced was saved first as
+`artifacts/android/partitions/boot-lineage-20261204.img` (64 MiB, sha256
+`cdacc97177b3b81e20fc6a6a97746be3e37f9dfe6f5053e3d5bb21abdbb9341b`). The
+phone was not rebooted by the flash.
+
+A rebuild on 2026-12-04 produced `SILICIUM_UEFI.fd` `5fe2a9ab89cbe290…`
+(`FVMAIN.Fv` `ae10a227…`); its decompressed FV differs from the flashed
+`6c99a76d…` in one 8-byte PDB GUID only, so the flashed image is current.
+
+## Values audited against the live tree
+
+Matched, nothing to change: `platform { io-base, io-size }`, the SPMI window and
+`ee 0`, the two TSENS blocks (`0xc263000`, `0xc265000`), the UFS host base
+(`0x1d84000`), and the PON/volume key IDs.
+
+Corrected in the configuration map, from the A71's own XBL config text (see
+`docs/hardware-baseline.md`): `TzAppsRegnSize` `0x02200000` -> `0x04B00000`,
+`DDRInfoNotifyFlag` `1` -> `0`, and the foreign
+`EnableSecurityHoleForSplashPartition` key removed. A boot image built after
+this change has not been run yet.
+
+Corrected: the commented `adsp { }` block in `board.dts` carried the stock-boot
+region `0x95700000+0x1e00000`, but the bootloader relocates it; the live tree
+has `0x97f00000+0x2800000`. The block stays disabled.
+
+Not wired, and why: GPU (HakiOS `adreno.c` is A660; the A71 is Adreno 618),
+mic/codec (reset is
+LPASS LPI GPIO24, not a TLMM pin), speaker (TAS2562, HakiOS has AW88261), haptic
+(PM6150 LDO, HakiOS has AW86927), camera (different PMIC rails and sensors),
+Wi-Fi (WCN3990 `icnss`, HakiOS has `icnss2`), CPU frequency (OSM block exists but
+is unproven on SM7150). Touch is wired now: the A71's controller is `sec,sec_ts` at i2c
+`0x48` and the board lists `touch-sec-ts`; `st,fts`, `synaptics` and `melfas` in the
+live tree are unreachable references whose drivers are not built, `ist40xx` is
+disabled, and HakiOS's `drivers/board/sec_ts.c` has only run against a model.
+
+One phoenix driver has no part on this board: `AW8624Dxe` logs
+`[AW8624Dxe]: AW8624EntryPoint enter` and `fwload - ERR - fail!` on every boot. The A71's haptic is a PM6150
+LDO, so the driver has nothing to bind; the error is harmless and the driver is
+left in the FV rather than removed untested.
+
+## Values changed in this pass
+
+| File | Value | Source |
+| --- | --- | --- |
+| `hakios/.../a71/soc.dtsi` | `gcc-disp-ahb-cbcr = <0x00b00c>` | vendor kernel `drivers/clk/qcom/gcc-sdmmagpie.c:1467` (`gcc_disp_ahb_clk`, `.halt_reg` at 1468); the live tree's GCC is `qcom,gcc-sdmmagpie` |
+| `hakios/.../a71/soc.dtsi` | `dispcc-mdss-gdscr = <0x003000>` | mainline `dispcc-sm7150.c:893`, same SoC; 4.14 keeps the GDSC in the display driver, so the vendor tree does not corroborate it |
+| `hakios/.../a71/soc.dtsi` | `dispcc-mdss-ahb-cbcr = <0x002080>` | vendor kernel `drivers/clk/qcom/dispcc-sdmmagpie.c:577` (`disp_cc_mdss_ahb_clk`, `.halt_reg` at 578); mainline has it too |
+| `hakios/.../a71/board.dts` | backlight `dcs`, command, `min 1`, `max 0x1a9`, 2 bytes, msb-first | live `ss_dsi_panel_S6E3FA9_AMB667UM06_FHD`: `bl_ctrl_dcs`, `dsi_cmd_mode`, `bl-min-level 1`, `bl-max-level 0x1a9`; the vendor panel driver writes 0x51 high byte first, and the value it writes is a gamma code, not the raw level (see the cross-check in `hardware-baseline.md`) |
+| `UniXNU-a71/dts/a71.dts` | exported DRAM ends at `0x1FCB00000` (`0xA2B00000`+`0x15A000000`) | live second bank `0x140000000`+`0xBCB00000`; XBL `DRAM Above Kernel` length |
+| `UniXNU-a71/socs/sm7150/dts/sm7150.dtsi` | timer PPIs `1,2,3,0`; file carries flag `0xff08`, live tree `0xf08` | live tree; the node is `status = "disabled"` and inventory only |
+| same | UART compatible `qcom,msm-geni-console` | stock boot DTB |
+| same | UFS `reg` also carries `0x1d90000`+`0x8000` `ufs_ice` | stock boot DTB `reg-names = "ufs_mem", "ufs_ice"` |
+
+Two builds of the same tree are not byte-identical: the only bytes that differ
+are the 8 varying bytes of the CodeView `RSDS` PDB signature one linked driver
+carries (FVMAIN at `0x34966`; the FV itself is otherwise the same, and the outer
+FD then differs only because that FV is compressed). The hashes below identify
+the archived copy, not a reproducible build; rebuild and compare FVMAIN with
+`cmp -l` if that matters.
+
+## Artifacts
+
+| File | Size | sha256 |
+| --- | --- | --- |
+| HakiOS kernel `mach.development.bcm2837` | 18,421,856 | `6fef737f6e92c768c892dd2d6eea32e5c9532c90600b1e7fbd6b2a79dcee253e` |
+| HakiOS payload `a71.payload`, `ufs=2` | 18,513,768 | `c46e24e685f48520011d95ec612293bcaf4f25ea1fe0f28477bebbc2fe10fbf7` |
+| HakiOS loader `loader.efi` inside it | 91,648 | `d3153a14f19ddf67f3c5e1252cc06ec11705d362833e1b5e708b11d2e97035dc` |
+| HakiOS payload before it | 18,512,552 | `6baa6d8cf1d52570952725994e19e1cf5d81a739d3d3a79758c1ba751d9a0873` (kept at `a71/artifacts/a71-payload-pre-ufs.payload`) |
+
+The payload manifest names the same kernel and loader hashes, so the payload
+carries this build. The loader changed after the 2026-12-02 run: the log write
+now refuses a length past its staging buffer and a controller whose doorbell
+did not clear, and the exception hook cannot re-enter itself. It has not been
+flashed.
+
+## Before the UFSDxe flash (done 2026-12-03)
+
+The GPT was saved first (`sgdisk --backup`, plus the raw head and tail and partition 32's type and
+unique GUID `1B81E7E6-F50D-419B-A739-2AEEF8DA3335`): `artifacts/android/partitions/gpt-20261203/`
+with `MANIFEST.txt` and hashes. The `boot` partition as it was is
+`artifacts/android/partitions/boot-current-20261203.img` (64 MiB, md5
+`14393dbfc234804086e4a93d4e4639dc`).
+
+## When the phone is back
+
+1. `adb devices` / `fastboot devices`: the serial must be `RZ8N71R3BSA`. If it
+   says `RFCYA09Y8GE`, that is the other phone; stop.
+2. In TWRP, `sgdisk --backup=/tmp/sda-gpt.bin /dev/block/sda` and pull it, then
+   `sgdisk --print` to record partition 32's GUIDs (still missing from
+   `docs/darwin-root.md`). Also save the raw head and tail sectors from that
+   doc; they restore the table if `sgdisk` is not in the recovery.
+3. Back up `boot` again if the image on it changed since
+   `artifacts/android/partitions/boot-hakios-old-20261203.img`.
+4. The `ufsdxe-test` firmware needs a boot image; build it from that branch
+   (`./unixnu bootimg --uefi ../uefi -D ../UniXNU-a71`) only after the user
+   confirms the flash. It writes `boot` only.
+5. Watch the boot. Success is: the EDK2 log passes `Loading driver ...
+   UFSDxe`, prints `ufs: ... partitions of the phone's storage`, and the HakiOS
+   loader reports the partition list. Failure is a reset whose last logged line
+   is the evidence to save.
+6. Once a UFS block device exists, `logfs` becomes writable and later panics
+   survive in it; check that before relying on a camera capture.
+7. The main firmware now also carries the configuration-map correction
+   (`TzAppsRegnSize`, `DDRInfoNotifyFlag`, the removed splash key); it has not
+   booted yet. Test it after the UFSDxe result and before any `userdata` write.
+
+## What a normal boot writes
+
+One write path exists on every boot and none of it is a boot partition: the
+loader saves its own log, and the last kernel log at `KERNEL_LOG_OFFSET`, to
+the partition named `logfs` on this phone (`logdump` on the other boards; both
+names are now tried). It is a dedicated 8 MiB partition and it is written from
+its first block, inside its own bounds. With both names absent nothing is
+written and the kernel log goes to the console instead.
+
+That write is now behind the same check as the main log: the loader looks at
+the UFS controller's transfer list first and writes nothing, panic log
+included, when the kernel's own list is still in it. Before this pass the
+panic-log write came ahead of that check; this pass moved it behind, and the host
+test covers it.
+
+Nothing else can write without a deliberate key: with no `storage { }` in the
+board file the loader refuses every write from the kernel (`ufs_write=1`), and
+the kernel's own driver has no enabled write window either. `userdata` is not
+touched by a boot.
+
+## Not verified
+
+- The DCS backlight path: the register offsets are from the stock kernel, but
+  sending 0x51 through the controller needs the phone.
+- Any root device: the firmware still has no UFS block device; see the SMMU
+  note in `docs/hardware-baseline.md`.
+- Touch (SEC Y771: the board lists `touch-sec-ts`, but the driver has only run
+  against a model), audio, cameras, Wi-Fi, GPU and thermal: none has a hardware
+  result.
+- The charger config (`Binaries/phoenix/RawFiles/QcomChargerCfg.cfg`) is already
+  the SM7150 file and holds Samsung's own JEITA and voltage values, but which
+  `[Platform*]` section the ABL selects is a runtime platform type no host file
+  shows; the selected limits cannot be checked without a charge test.
+- The SD card GPIO config keys (`Sdc1/2GpioConfigOn/Off`) have no consumer source
+  in the tree, so their values are not corroborated either way.

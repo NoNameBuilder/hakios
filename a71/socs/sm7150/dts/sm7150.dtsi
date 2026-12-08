@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Shared SM7150/atoll facts from the mainline sm7150.dtsi and the SM-A715F
+// runtime FDT. Only nodes the platform expert needs are described here.
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    interrupt-parent = <&gic>;
+
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        timebase-frequency = <19200000>;
+
+        cpu0: cpu@0 {
+            device_type = "cpu";
+            compatible = "qcom,kryo470";
+            reg = <0x0 0x0>;
+            unixnu,cluster-type = "E";
+            enable-method = "psci";
+            status = "okay";
+        };
+
+        cpu1: cpu@100 {
+            device_type = "cpu";
+            compatible = "qcom,kryo470";
+            reg = <0x0 0x100>;
+            unixnu,cluster-type = "E";
+            enable-method = "psci";
+            status = "okay";
+        };
+
+        cpu2: cpu@200 {
+            device_type = "cpu";
+            compatible = "qcom,kryo470";
+            reg = <0x0 0x200>;
+            unixnu,cluster-type = "E";
+            enable-method = "psci";
+            status = "okay";
+        };
+
+        cpu3: cpu@300 {
+            device_type = "cpu";
+            compatible = "qcom,kryo470";
+            reg = <0x0 0x300>;
+            unixnu,cluster-type = "E";
+            enable-method = "psci";
+            status = "okay";
+        };
+
+        cpu4: cpu@400 {
+            device_type = "cpu";
+            compatible = "qcom,kryo470";
+            reg = <0x0 0x400>;
+            unixnu,cluster-type = "E";
+            enable-method = "psci";
+            status = "okay";
+        };
+
+        cpu5: cpu@500 {
+            device_type = "cpu";
+            compatible = "qcom,kryo470";
+            reg = <0x0 0x500>;
+            unixnu,cluster-type = "E";
+            enable-method = "psci";
+            status = "okay";
+        };
+
+        cpu6: cpu@600 {
+            device_type = "cpu";
+            compatible = "qcom,kryo470";
+            reg = <0x0 0x600>;
+            unixnu,cluster-type = "P";
+            enable-method = "psci";
+            status = "okay";
+        };
+
+        cpu7: cpu@700 {
+            device_type = "cpu";
+            compatible = "qcom,kryo470";
+            reg = <0x0 0x700>;
+            unixnu,cluster-type = "P";
+            enable-method = "psci";
+            status = "okay";
+        };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+
+    soc {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        timer: timer {
+            // Inventory only: the ARM generic timer uses system registers, so the
+            // common ADT generator does not export it.
+            device_type = "timer";
+            compatible = "arm,armv8-timer";
+            clock-frequency = <19200000>;
+            interrupts = <1 1 0xff08>, <1 2 0xff08>,
+                         <1 3 0xff08>, <1 0 0xff08>;
+            status = "disabled";
+        };
+
+        gic: interrupt-controller@17a00000 {
+            compatible = "arm,gic-v3";
+            unixnu,adt-name = "intc";
+            reg = <0x0 0x17a00000 0x0 0x10000>,
+                  <0x0 0x17a60000 0x0 0x100000>;
+            #interrupt-cells = <3>;
+            #address-cells = <0>;
+            interrupt-controller;
+            redistributor-stride = <0x0 0x20000>;
+            status = "okay";
+        };
+
+        // Samsung AP debug UART (ttyHS8). Kept as inventory; UEFI owns the port.
+        // Interrupt flags are 0, as in the bootloader tree; GIC treats an
+        // unspecified type as level-high.
+        uart8: serial@a88000 {
+            compatible = "qcom,msm-geni-console";
+            reg = <0x0 0x00a88000 0x0 0x4000>;
+            interrupts = <0 355 0>;
+            status = "okay";
+        };
+
+        // UFS 3.0 host controller on the SM7150 UFS PHY. The second register
+        // block is the inline crypto engine, as in the stock tree's reg-names
+        // ("ufs_mem", "ufs_ice").
+        ufs_mem_hc: ufshc@1d84000 {
+            compatible = "qcom,ufshc", "jedec,ufs-2.0";
+            reg = <0x0 0x01d84000 0x0 0x3000>,
+                  <0x0 0x01d90000 0x0 0x8000>;
+            reg-names = "ufs_mem", "ufs_ice";
+            interrupts = <0 265 0>;
+            status = "disabled";
+        };
+    };
+};

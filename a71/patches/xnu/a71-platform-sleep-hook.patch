@@ -1,0 +1,15 @@
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 8fe43b6..b3acf6a 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -835,3 +835,10 @@ arm_init_idle_cpu(
+ 
+ 	cpu_idle_exit(TRUE);
+ }
++
++/*
++ * Slot for a platform sleep hook.  ArmCpu registers its handler here when the
++ * board implements one.  This XNU revision does not define the symbol, so the
++ * kernel owns the storage and never calls it.
++ */
++void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;

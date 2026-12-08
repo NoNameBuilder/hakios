@@ -1,0 +1,187 @@
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+index 4d20855..8cbd10e 100644
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -1,3 +1,6 @@
++/* Debug aid: append a marker to the Samsung sec_log buffer so the boot can be
++   traced after a reset (read /proc/last_kmsg from recovery). */
++
+ _Head:
+   adr   x1, _Payload    /* Set _Entry address */
+   b     _Start          /* Jump to the real code */
+@@ -31,11 +34,47 @@ _CopyLoop:
+   ldr   x5, =FD_BASE
+ 
+ _Entry:
++  ldr   x7, =0xA1600000     /* sec_log: boot_cnt, magic, idx, prev_idx, buf */
++  ldr   w8, [x7, #4]
++  mov   w9, #0x4F4C         /* "LOGM" */
++  movk  w9, #0x4D47, lsl #16
++  cmp   w8, w9
++  b.ne  _NoLog
++  ldr   w10, [x7, #8]       /* idx */
++  mov   w11, #0x1F0000
++  cmp   w10, w11
++  csel  w10, w10, wzr, lo
++  add   x12, x7, #0x10
++  add   x12, x12, x10
++  adr   x13, _A71Marker
++_MarkerLoop:
++  ldrb  w14, [x13], #1
++  cbz   w14, _MarkerDone
++  strb  w14, [x12], #1
++  b     _MarkerLoop
++_MarkerDone:
++  sub   x14, x12, x7
++  sub   x14, x14, #0x10
++  str   w14, [x7, #8]       /* idx = end of marker */
++  add   x14, x7, #0x10
++  add   x14, x14, x10
++  bic   x14, x14, #63
++_MarkerClean:
++  dc    cvac, x14
++  add   x14, x14, #64
++  cmp   x14, x12
++  b.ls  _MarkerClean
++  dsb   sy
++
++_NoLog:
+   br    x5
+ 
+ _Dead:
+   b     _Dead
+ 
++_A71Marker:
++  .asciz "A71SHIM cleared to jump to the firmware volume\n"
++
+ .text
+ .align 4
+ 
+diff --git a/Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S b/Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S
+index 0c05ffa..41ecb5b 100644
+--- a/Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S
++++ b/Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S
+@@ -13,6 +13,12 @@
+ .set CTRL_SPAN_BIT, BIT23
+ 
+ ASM_FUNC (_ModuleEntryPoint)
++  // Keep the previous stage's x0 (the device tree the bootloader passes) in a
++  // callee-saved register; PlatformAssemblyInitialize and ArmEnableVFP may
++  // clobber x0. SecEntry receives it as its first argument and publishes it as
++  // gSiliciumEntryArgHobGuid for UniXNURamDiskDxe.
++  mov   x19, x0
++
+   // Do Platform Specific Initialization
+   bl    ASM_PFX (PlatformAssemblyInitialize)
+ 
+@@ -50,14 +56,18 @@ ASM_PFX (MainEntryPoint):
+   cmp   x0, x2
+   b.lt  0b
+ 
+-  // Set Jump Location
+-  ldr   x0, =ASM_PFX (SecEntry)
++  // Set Jump Location. SecEntry takes the previous stage's argument in x0,
++  // which is where the PCS puts the first parameter: it was being passed in x1
++  // and SecEntry then published the address of SecEntry itself as the device
++  // tree, so UniXNURamDiskDxe rejected it and no initrd volume ever appeared.
++  ldr   x1, =ASM_PFX (SecEntry)
++  mov   x0, x19
+ 
+   // Clear Frame Pointer
+   mov   x29, xzr
+ 
+   // Jump to C Code
+-  blr   x0
++  blr   x1
+ 
+   // Do Infinite Spin
+   b     .
+diff --git a/Silicon/Silicium/SiliciumPkg/Sec/Sec.c b/Silicon/Silicium/SiliciumPkg/Sec/Sec.c
+index 8d586b3..1ecb64d 100644
+--- a/Silicon/Silicium/SiliciumPkg/Sec/Sec.c
++++ b/Silicon/Silicium/SiliciumPkg/Sec/Sec.c
+@@ -90,7 +90,9 @@ InitializeMemory (VOID)
+ 
+ STATIC
+ VOID
+-SecMain (VOID)
++SecMain (
++  IN UINT64  EntryArg
++  )
+ {
+   EFI_STATUS Status;
+ 
+@@ -133,6 +135,12 @@ SecMain (VOID)
+   // Run Library Cconstructors
+   ProcessLibraryConstructorList ();
+ 
++  // Publish the previous stage's x0 for UniXNURamDiskDxe. The store happens
++  // after SecEntry invalidated the FD and stack cache ranges, so it cannot be
++  // lost, and the value is not dereferenced here: a junk argument is rejected
++  // by the consumer instead of faulting in SEC.
++  BuildGuidDataHob (&gSiliciumEntryArgHobGuid, &EntryArg, sizeof (EntryArg));
++
+   // Decompress all FVs
+   Status = DecompressFirstFv ();
+   if (EFI_ERROR (Status)) {
+@@ -148,7 +156,9 @@ SecMain (VOID)
+ }
+ 
+ VOID
+-SecEntry (VOID)
++SecEntry (
++  IN UINT64  EntryArg
++  )
+ {
+   // Disable Data Cache
+   ArmDisableDataCache ();
+@@ -170,5 +180,5 @@ SecEntry (VOID)
+   ArmWriteVBar ((UINTN)SecVectorTable);
+ 
+   // Enter Main SEC Function
+-  SecMain ();
++  SecMain (EntryArg);
+ }
+diff --git a/Silicon/Silicium/SiliciumPkg/Sec/Sec.h b/Silicon/Silicium/SiliciumPkg/Sec/Sec.h
+index 092bda0..b8bf577 100644
+--- a/Silicon/Silicium/SiliciumPkg/Sec/Sec.h
++++ b/Silicon/Silicium/SiliciumPkg/Sec/Sec.h
+@@ -9,6 +9,11 @@
+ VOID
+ SecVectorTable ();
+ 
++VOID
++SecEntry (
++  IN UINT64  EntryArg
++  );
++
+ VOID
+ SecCommonExceptionEntry (
+   IN UINT32 Type,
+diff --git a/Silicon/Silicium/SiliciumPkg/Sec/Sec.inf b/Silicon/Silicium/SiliciumPkg/Sec/Sec.inf
+index 79afd19..3a0a8a9 100644
+--- a/Silicon/Silicium/SiliciumPkg/Sec/Sec.inf
++++ b/Silicon/Silicium/SiliciumPkg/Sec/Sec.inf
+@@ -52,6 +52,7 @@
+ 
+ [Guids]
+   gArmMpCoreInfoGuid
++  gSiliciumEntryArgHobGuid
+ 
+ [Pcd]
+   gEfiMdeModulePkgTokenSpaceGuid.PcdFirmwareVersionString
+diff --git a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
+index 99cd697..1764c3a 100644
+--- a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
++++ b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
+@@ -9,6 +9,10 @@
+ 
+ [Guids]
+   gSiliciumPkgTokenSpaceGuid          = { 0x055720A6, 0xA739, 0x0047, { 0xBE, 0xC1, 0x67, 0xFC, 0x38, 0x34, 0x54, 0x53 } }
++  #
++  # SEC publishes the previous stage's x0 (device tree address) here.
++  #
++  gSiliciumEntryArgHobGuid            = { 0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 } }
+ 
+ [Protocols]
+   gKeypadDeviceProtocolGuid           = { 0xA412C1AC, 0x0295, 0x4AE3, { 0xB5, 0x9F, 0x52, 0x23, 0x1F, 0x26, 0x55, 0x4D } }

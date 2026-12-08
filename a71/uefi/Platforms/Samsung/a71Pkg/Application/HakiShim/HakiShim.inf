@@ -1,0 +1,39 @@
+## @file
+#  Copy the HakiOS payload to its reserved address and start the loader.
+#
+#  Copyright (c) 2026, UniXNU contributors. All rights reserved.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = HakiShim
+  FILE_GUID                      = 64478724-56DA-44F8-A2D8-0ADCE48D4F4D
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = HakiShimEntry
+
+[Sources]
+  HakiShim.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  CacheMaintenanceLib
+  BaseMemoryLib
+  DevicePathLib
+  MemoryAllocationLib
+  PrintLib
+  SerialPortLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+
+[Protocols]
+  gEfiLoadedImageProtocolGuid     ## CONSUMES
+  gEfiSimpleFileSystemProtocolGuid ## CONSUMES
+
+[Guids]
+  gEfiFileInfoGuid

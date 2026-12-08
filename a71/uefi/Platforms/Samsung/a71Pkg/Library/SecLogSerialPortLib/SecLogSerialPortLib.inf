@@ -1,0 +1,19 @@
+## @file
+#  SerialPortLib writing the EDK2 debug log into Samsung's sec_log buffer.
+#
+#  Copyright (c) 2026, UniXNU-a71 contributors. SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = SecLogSerialPortLib
+  FILE_GUID                      = 6F1D7A54-2C6B-4E0A-9D3E-A71A71A71A71
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = SerialPortLib
+
+[Sources]
+  SecLogSerialPortLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec

@@ -1,0 +1,7 @@
+# SM7150 support snapshot kept inside the device repository.
+# Hardware facts come from the mainline sm7150-mainline/linux tree (branch next)
+# and the SM-A715F runtime FDT.
+[[source]]
+name = "sm7150"
+kind = "soc"
+local = "socs/sm7150"

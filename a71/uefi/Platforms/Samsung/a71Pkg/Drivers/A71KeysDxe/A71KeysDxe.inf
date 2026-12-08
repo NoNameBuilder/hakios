@@ -1,0 +1,39 @@
+## @file
+#  Galaxy A71 power and volume keys as EFI_SIMPLE_TEXT_INPUT_PROTOCOL.
+#
+#  The stock ButtonsDxe polls the PMIC but publishes no input protocol, which
+#  left the UniXNU menu and confirmations with a serial console only.
+#
+#  Copyright (c) 2026, UniXNU contributors. All rights reserved.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = A71KeysDxe
+  FILE_GUID                      = 6F2A4C11-9D3B-4E77-B0A5-2D6E8C41F3B7
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = A71KeysEntry
+
+[Sources]
+  A71KeysCore.c
+  A71KeysCore.h
+  A71KeysDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiDevicePathProtocolGuid    ## PRODUCES
+  gEfiSimpleTextInProtocolGuid  ## PRODUCES
+
+[Depex]
+  TRUE

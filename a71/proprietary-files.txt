@@ -1,0 +1,26 @@
+# User-supplied proprietary and device-specific inputs (excluded from Git)
+
+1. Stock bootloader package BL_A715FXXUADWF1 (member of the archive.org
+   firmware zip, deflate range 0..51658604). Yields abl.elf, xbl.elf, tz.mbn,
+   hyp.mbn, devcfg.mbn, aop.mbn, NON-HLOS.bin and dspso.bin.
+   - abl.elf is the UEFI image and the source for Mu-Silicium Binaries/a71.
+   - xbl.elf carries the SM-A715F memory map used by a71Pkg.
+
+2. Mu-Silicium Binaries/a71: DXE drivers and RawFiles extracted from abl.elf.
+   Not generated yet; the firmware build needs them.
+
+3. Vendor firmware blobs for XNU, from the device at
+   /vendor/firmware_mnt/image (and /vendor/firmware):
+   - a630_gmu.bin, a630_sqe.fw, a630_zap.mbn (Adreno 618 GPU)
+   - adsp.mbn, adspr.jsn, adspua.jsn (ADSP)
+   - cdsp.mbn, cdspr.jsn (CDSP)
+   - modem.mbn / NON-HLOS.bin (modem, not needed for first boot)
+   - wlanmdsp.mbn, bdwlan.bin (WLAN)
+   Never commit these; scripts/extract-files.py is pending.
+
+4. Apple iPadOS 17.7.11 (21H461) IPSW members: fetched by ./unixnu fetch and
+   ./unixnu build payload from the pinned os_profile.
+
+5. Device-unique chip ID seed: pass UNIXNU_UNIQUE_CHIP_ID at payload build time.
+
+6. First-install Data seed (data-21H461.dbr): generated on macOS.

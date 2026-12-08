@@ -1,0 +1,12 @@
+schema_version = 2
+
+[soc]
+name = "sm7150"
+description = "Qualcomm SM7150-AA (Snapdragon 730) shared facts for the Galaxy A71"
+source_repository = "https://github.com/sm7150-mainline/linux"
+source_revision = "next"
+# Hardware values were taken from arch/arm64/boot/dts/qcom/sm7150.dtsi,
+# sm7150-samsung-a715f.dts and the SM-A715F runtime FDT.
+
+[components]
+include = []

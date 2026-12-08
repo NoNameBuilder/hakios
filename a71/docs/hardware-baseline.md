@@ -1,0 +1,386 @@
+# Galaxy A71 hardware baseline
+
+Measured and sourced values for `SM-A715F` (`a71`). Every value here has a
+source; values that are still guesses are marked **pending**.
+
+## Identity
+
+| Item | Value | Source |
+| --- | --- | --- |
+| Model | SM-A715F / SM-A715F/DS | `getprop ro.product.model` |
+| Codename | `a71` (`a71nsxx`) | `getprop ro.product.device` |
+| SoC | SM7150-AA, Snapdragon 730 | `ro.soc.model`, mainline `sm7150.dtsi` |
+| CPU | 6x Kryo 470 Silver 1.8 GHz + 2x Kryo 470 Gold 2.2 GHz | mainline `sm7150.dtsi`, `cpu6_opp14` disabled on `a715f` |
+| GPU | Adreno 618 | `BoardConfigCommon.mk` (`qcom-adreno618`) |
+| Firmware | A715FXXUADWF1 / A715FODMADWF1 (Android 13) captured; bootloader now A715FXXSBDXB1 | firmware package name; live `bootargs` `androidboot.bootloader=` (`live.dts:23938`) |
+| Installed OS at capture | LineageOS 23.2, kernel 4.14.336 | `getprop`, `/proc/version` |
+
+## Memory map
+
+The stock bootloader publishes its map in `xbl.elf`. These descriptors are
+copied verbatim into `uefi/Platforms/Samsung/a71Pkg/Library/MemoryMapLib`.
+
+| Region | Address | Size |
+| --- | --- | --- |
+| Kernel reservation | `0x80000000` | `0x22B00000` |
+| AOP CMD DB | `0x85F20000` | `0x00020000` |
+| SMEM | `0x86000000` | `0x00200000` |
+| PIL Reserved | `0x8AB00000` | `0x0CB00000` |
+| DXE Heap | `0x97700000` | `0x04500000` |
+| Sched Heap | `0x9BC00000` | `0x00400000` |
+| Display Reserved | `0x9C000000` | `0x01800000` |
+| FV Region | `0x9F800000` | `0x00200000` |
+| ABOOT FV | `0x9FA00000` | `0x00200000` |
+| UEFI FD | `0x9FC00000` | `0x00300000` |
+| SEC Heap | `0x9FF00000` | `0x0008C000` |
+| CPU Vectors | `0x9FF8C000` | `0x00001000` |
+| MMU PageTables | `0x9FF8D000` | `0x00003000` |
+| UEFI Stack | `0x9FF90000` | `0x00040000` |
+| DBI Dump | `0x9FFD0000` | `0x00027000` |
+| Log Buffer | `0x9FFF7000` | `0x00008000` |
+| Info Blk | `0x9FFFF000` | `0x00001000` |
+
+DRAM starts at `0x80000000`. `dts/a71.dts` exports `0xA2B00000` upward to XNU
+and keeps the low range as disabled inventory. The live LineageOS FDT's second
+bank is `0x140000000`+`0xBCB00000`, so the exported range ends at
+`0x1FCB00000` (`0xA2B00000`+`0x15A000000`). `MemoryMapLib` carries that as its
+own `DRAM Above Kernel` entry (`0x15A000000` bytes); XBL has no descriptor of
+that name, so the entry is derived from the live FDT, not copied from the map.
+The 6 GiB address-space end (`0x200000000`) is not usable to the top because
+the bootloader carves the last 53 MiB out of it.
+
+The two trees disagree, so the value in the firmware is the stock one:
+
+| Node | stock boot DTB | live LineageOS FDT |
+| --- | --- | --- |
+| `removed_region` | `0x86200000`+`0x2D00000` | `0x86200000`+`0x5600000` |
+| `qseecom_region` | `0x9E400000`+`0x1400000` | `0x9E400000`+`0x2400000` |
+| `cdsp_sec_regions` | `0x9F800000`+`0x1E00000` | `0xA4000000`+`0xC00000` |
+| `sec_debug_region` | absent | `0xA1400000`+`0x800000` |
+
+`MemoryMapLib` keeps the stock `0x2D00000`: the live `0x5600000` runs into
+`PIL Reserved` at `0x8AB00000`, and `MemoryInitPei` aborts on the overlap.
+
+The live tree places two DSP regions around the XBL map's holes: CDSP is
+`0x96100000`+`0x1E00000` (it starts inside `PIL Reserved`, which ends
+`0x97600000`), and ADSP is `0x97F00000`+`0x2800000` (it starts inside `DXE
+Heap` and ends at `0xA0700000`, also crossing `Display Reserved`, `FV Region`,
+`ABOOT FV`, `UEFI FD`, `SEC Heap` and `Log Buffer`). The map is used exactly
+as XBL publishes it: the DSPs are not started during UEFI, and HakiOS boots
+with `adsp=0`, so nothing reads or writes that memory before the kernel. A boot
+that enables either DSP has to carve its region out first.
+
+`scripts/verify.py map --xbl <xbl.elf> --dtb <live.dtb>` re-checks every
+descriptor in `MemoryMapLib` against the `xbl.elf` table and the live FDT: it
+must match the 64 non-Kernel XBL entries exactly. The five regions added
+afterwards (`SEC DEBUG/LOG`, `Removed Region`, `Kernel High`, `Kernel Top`,
+`DRAM Above Kernel`) are checked against their own sources; `Removed Region`
+is expected to differ from the live tree and is only a warning.
+
+The `Kernel` reservation is dropped by the table above and re-added in the two
+places UEFI has to read from. `MemoryInitPei` maps only the descriptors, so an
+unlisted address has no page table entry and the first access aborts. The
+bootloader top-aligns what it loads into that reservation: the live tree's
+`/chosen` has `linux,initrd-end = 0xA2AFE40A` and `linux,initrd-start =
+0xA29B3000`, a `0x14B40A`-byte ramdisk, so
+the device tree and the packed ramdisk sit against `0xA2B00000`. `Kernel High`
+(`0xA0000000`+`0x1400000`) and `Kernel Top` (`0xA1C01000`+`0xEFF000`) cover
+that tail as `Reserv`, stopping exactly at `sec_debug_region` and
+`sec_debug_autocomment`. This is the only deviation from the verbatim table,
+and its source is the live device tree listed above.
+
+**Pending:** 6 GiB is described. The 8 GiB SKU (`0x27CB00000` usable end, after
+the same 53 MiB carve from `0x280000000`) needs a measurement before its bank is
+added.
+
+### Configuration map
+
+`ConfigurationMapLib.c` is read by the closed ShimLoader, so its values are
+copied from the phone's own XBL, not from another Samsung port. The source is
+the config text in `artifacts/android/BL/xbl.elf` (`strings -a` and the
+`key = value` lines); it has one value per key, not per platform variant.
+
+On 2026-12-03 the map still differed from the A71's XBL in four ways, three of
+them values from other phones: `TzAppsRegnSize` was `0x02200000` (the
+LG/Lenovo/OnePlus value; stock is `0x04B00000`), `DDRInfoNotifyFlag` was `1`
+(stock `0`), and `EnableSecurityHoleForSplashPartition` does not exist in the
+A71's XBL at all. Those three are now the stock values or gone. The fourth,
+`SpecialLogPartition = "LOGFS:\"`, is in the stock text but cannot be
+represented in the numeric descriptor, so the loader finds that partition by
+its GPT name instead.
+
+Two entries deliberately differ from stock: `EnableLogFsSyncInRetail` is `1`
+(stock `0`) so the bootloader's log also lands on `logfs`; and `EnableUfsIOC`
+and `UfsSmmuConfigForOtherBootDev` are both `0` although the A71's XBL has
+neither key, because Samsung's TZ owns the UFS SMMU contexts and reprogramming
+them faults. A boot image built after these corrections is still to be run.
+
+
+## Peripherals
+
+| Block | Address | Interrupt | Notes |
+| --- | --- | --- | --- |
+| GIC-500 | `0x17A00000` (GICD), `0x17A60000` (GICR) | PPI 9 | `arm,gic-v3` |
+| Generic timer | system registers | `interrupts = <1 1>`, `<1 2>`, `<1 3>`, `<1 0>` (the live tree; architected PPIs 13/14/11/10) | 19.2 MHz |
+| APSS shared / watchdog | `0x17C00000`, `0x17C10000` | SPI 0 | |
+| UFS host | `0x1D84000` (PHY `0x1D87000`) | SPI 265 | HS-G3, 1 lane (a 2.1-class link, not 3.0: the vendor tree has no G4 rate) |
+| Debug UART (`ttyHS8`) | `0x00A88000` | SPI 355 | GENI, `androidboot.sec_atd.tty=/dev/ttyHS8` |
+| USB3 DRD | `0x0A600000` | | `androidboot.usbcontroller=a600000.dwc3` |
+| MDSS | `0x0AE00000` | | 1080x2400 panel |
+| SMMU | `0x15000000` | | apps-smmu |
+
+### SMMU users
+
+The bootloader's device tree lists `iommus` for many blocks -- multimedia and
+DSP (video, camera, fastrpc, KGSL) as well as USB3, GPI DMA, Slimbus, WLAN,
+IPA, QUPv3, display, rotation, coresight and NPU (`/sys/firmware/fdt` on
+LineageOS 23.2, same set in the stock boot DTB). UFS and SDCC are the ones with
+no `iommus` property, so the bootloader leaves UFS outside the apps SMMU, which
+is the only claim the port needs. Linux supports that: `CONFIG_SCSI_UFS_QCOM=y`,
+`CONFIG_ARM_SMMU=y`, and the vendor UFS driver has no IOMMU calls. (The DT has
+no stream-match table, so no SID can be attributed to UFS from it either way;
+the USB3 controller, by contrast, does name one.)
+
+### The UFS driver
+
+The phoenix (SM8250) `UFSDxe` cannot be used on this phone. The 2026-12-03 test
+firmware passed `Loading driver ... UFSDxe.efi` and the next persistent record
+is the TZ reset reason `TZBSP_ERR_FATAL_SMMU_FAULT`; the screen stayed black
+because `UFSDxe` is in `APRIORI`, before `SimpleFbDxe` and the USB stack. The
+phoenix binary's IOMMU create was already stubbed (`mov w0,#0; ret` at RVA
+`0x2488`), so the fault is in the UFS DMA/controller bring-up, not that create.
+`EnableUfsIOC` and `UfsSmmuConfigForOtherBootDev` are 0 here (the A71's own XBL
+values), and the stock driver works with them.
+
+The board now uses the phone's own driver,
+`uefi/Binaries/a71/QcomPkg/Drivers/UFSDxe/UFSDxe.efi`, taken from the DXE
+volume inside the stock `xbl.img`. Its FFS file GUID is the same
+`0D35CD8E-97EA-4F9A-96AF-0F0D89F76567`; its DEPEX is
+`gEfiSMEMProtocolGuid`, which `SmemDxe` installs at APRIORI entry 10.
+`docs/verification.md` has the hash and `scripts/extract-stock-ufsdxe.py`
+rebuilds it from the stock image.
+
+Both UFSDxe builds are SM6150: their embedded build paths are
+`Build/SDM7150LA_Core/RELEASE_CLANG40LINUX/...UFSDxe.dll`, from different OEM
+trees (`non-hlos-2019-spf21` / `non-hlos-sm6150-spf30` versus the A71's
+`P4_1716`). So the swap is not a SoC mismatch. The phoenix `.patched.efi` has
+one extra stub the stock build does not have at that offset: RVA `0x2488` is
+`mov w0,#0; ret`, immediately before the IOMMU flow at `0x2490`, while the
+stock build has an ordinary error-printing function at `0x2458` and the IOMMU
+flow at `0x24F0`. The stock entry (`0x2644`) reaches `0x24F0` directly when
+shared IMEM says the boot device is UFS.
+
+`HALIOMMU` stays the phoenix `.patched.efi`. Its patch is 16 bytes at four
+call sites (`0x15b8`, `0x1600`, `0x1648`, `0x1690`), each replacing a call to
+the internal SMMU-attribute setter with `mov x0,#0`; the strings at those call
+sites are `\_SB_.SDC1`, `\_SB_.SDC2` and `\_SB_.SDC4`. The UFS domain path is
+not patched, so it is left alone.
+
+Dispatch order in the built FV's APRIORI file, all before UFSDxe: `SmemDxe`
+10, `ChipInfo` 13, `PlatformInfoDxeDriver` 14, `HALIOMMU` 15, `NpaDxe` 18,
+`RpmhDxe` 19, `PdcDxe` 20, `ClockDxe` 21, `UFSDxe` 28.
+
+Patched variant naming: `dbins2/a52q/QcomPkg/Drivers/UFSDxe/UFSDxe.patched.efi`
+is also a Samsung-patched build (its IOMMU-create stub is at `0x3520`, a
+different function layout), so `.patched.efi` is shipped with these binaries,
+not a local edit.
+
+## Touch controller (SEC Y771)
+
+Samsung's `sec_ts` driver owns the A71's touch controller. HakiOS has a counterpart
+(`hakios/drivers/board/sec_ts.c`, feature `touch-sec-ts`) that reads touches and uploads
+nothing. The node is `sec,sec_ts` at `qupv3_se7_i2c`; stock and LineageOS carry the same
+one (`sm7150-sec-a71-eur-overlay-r07.dts`).
+
+| Item | Value |
+| --- | --- |
+| Bus | `qupv3_se7_i2c`, GENI base `0xA84000` |
+| I2C address | `0x48` |
+| SDA / SCL | TLMM gpio 6 / gpio 7 (`qupv3_se7_i2c_active`, function `qup11`) |
+| Interrupt | TLMM gpio 9 (`sec,irq_gpio`) |
+| AVDD enable | TLMM gpio 56 (`tsp_ldo_avdd`, 3.3 V, active high) |
+| DVDD | PM6150 GPIO 4 (`sec,dvdd_gpio`; SPMI slave 0, peripheral `0xC4`) |
+| Reset | none |
+| Coordinates | 4096 x 4096 (`sec,max_coords`) |
+| Firmware | `tsp_sec/y771_a71_1l.bin`, in the chip's own flash; the vendor driver uploads it only on a version mismatch |
+| Power off | AVDD's switch low, the vendor's 4 ms, then DVDD's GPIO disabled (`EN_CTL` 0x00, `MODE_CTL` 0x10) |
+
+**Note:** the port does not upload firmware, so the chip must already run its own image; a
+chip in boot mode (`0x10`) is reported and not used.
+
+## PIL configuration
+
+`RawFiles/uefipil.cfg` had the phoenix (SM8250) image regions. The A71's live tree
+has different ones, and the stock partitions are slotless (`modem`, not
+`modem_a`):
+
+| Image | Region | Source |
+| --- | --- | --- |
+| ADSP | `0x97F00000`+`0x2800000` | `pil_adsp_region`, `live.dts:24093` |
+| CDSP | `0x96100000`+`0x1E00000` | `cdsp_regions`, `live.dts:24086` |
+| modem | `0x8D000000`+`0x8C00000` | `modem_region`, `live.dts:24072` |
+
+SLPI has no node and no image on SM7150, so its section is removed. None of this
+is used today: `[AUTO]` and `[RETAIL]` are empty and HakiOS starts the ADSP from
+its own driver, but a stale region is worse than none if PIL is ever asked.
+
+## Boot progress
+
+Measured with `scripts/verify.py log` on `/proc/last_kmsg` after each flash:
+
+| Attempt | Stops at | Evidence |
+| --- | --- | --- |
+| 5 | `UFSDxe.e` | 28 drivers loaded, reset `TZBSP_ERR_FATAL_SMMU_FAULT` |
+| 2026-12-03 | `UFSDxe.efi` entry | phoenix binary: `sec_log` ends at its `ProtectUefiImage`, then `TZ OEM_RESET_REASON :: TZBSP_ERR_FATAL_SMMU_FAULT`; black screen, no USB |
+| 6 | `MemoryInitPei` | `"Removed Region (QTEE/TZApps)" ... and "PIL Reserved" Overla` |
+| 7 | `PILDxe` | 2 MiB log: DxeCore up, drivers ran, `pil-abl Failed to read from partition`, `Auto processing of uefipil.cfg failed. Calling target pan` |
+
+There is an `abl` partition (`/dev/block/sdd5`, GPT GUID
+`bd6928a1-4ce0-a038-4f3a-1495e3eddffb`), so the read failure is not a missing
+partition: `PILDxe` reads partitions through the UFS block stack, and `UFSDxe`
+is disabled here. Loading ABL is also not wanted — it is the bootloader this
+payload replaces — so `a71Pkg/RawFiles/uefipil.cfg` leaves both `[RETAIL]` and
+`[AUTO]` empty and keeps an `[ABL]` section only so a stray lookup finds a
+definition instead of aborting. `RAW.inc` embeds that copy and `verify.py fw`
+fails the build if the phoenix default comes back.
+
+Other lines from attempt 7 that are not fatal:
+`UsbConfigLibOpenProtocols: gPmicNpaClientSS2 cannot be created`,
+`[AW8624Dxe]: AW8624EntryPoint enter` and `fwload - ERR - fail!`.
+
+### Loader stack
+
+Attempt 7 could not have reached a kernel even past `PILDxe`: the volume had no
+code that reads the payload. `DXE.inc` now also lists `a71Pkg/Drivers/DecompressDxe`
+(the `uefi-chunks` Tiano decompressor), `UniXNURamDiskDxe` (publishes the
+ramdisk as Block I/O), `UniXNUDxe` (registers the boot option), the `UniXNU`
+application and `DarwinBootPkg/Driver/DarwinBoot` (loads `kernel.macho`).
+`verify.py fw` resolves those INFs through the assembled tree and checks each
+`FILE_GUID` is in `FVMAIN`; it reports 75 listed modules and `UFSDxe` as the
+only disabled one. The flashed image predates this change.
+
+`DecompressDxe` is local because this `MdePkg/Library/BaseUefiDecompressLib`
+exposes the legacy three-argument `UefiDecompress (Source, Destination,
+Scratch)` — it reads the uncompressed size from the Tiano header, so the EFI
+protocol's size arguments are dropped.
+
+The next image is the first one that can reach either outcome, so the log is
+expected to say one of: `UNIXNURAMDISK: device tree at 0x...` (the handoff and
+the mapping work), `no entry argument HOB` / `not a device tree` (the
+bootloader's `x0` is not what SEC assumed), or `no initrd in /chosen` (the tree
+is right but ABL did not patch the initrd pair into the copy SEC received).
+
+## Display
+
+The path the port actually boots (HakiOS) does not use the UniXNU display stack:
+the loader takes the framebuffer the bootloader set up and draws the text
+console on it, and on 2026-12-02 the console filled the 1080x2400 panel. What
+follows describes the UniXNU `DisplayDxe` path, which is still unused.
+
+Panel `S6E3FA9_AMB667UM06_FHD`, 1080x2400, from
+`msm_drm.dsi_display0=ss_dsi_panel_S6E3FA9_AMB667UM06_FHD:` and
+`lcd_id=0xC14400`. The bootloader tree marks it `dsi_cmd_mode`, so the panel
+latches a frame and needs a DSI commit to show a new one.
+
+`USE_CUSTOM_DISPLAY_DRIVER = 0` selects `SimpleFbDxe`, which only maps the
+`Display Reserved` region (`0x9C000000`+`0x1800000`) and exposes GOP; it never
+touches DSI. That is why a payload that reaches DXE still shows a black screen:
+nothing re-inits or refreshes the panel after the bootloader blanks it.
+
+A panel configuration taken from the live tree is prepared at
+`uefi/Platforms/Samsung/a71Pkg/RawFiles/Panel_ss_a71_S6E3FA9_fhd_cmd.xml` (same schema and quirks as
+`Panel_ss_ea_f10_fhd_cmd.xml`, values from the `ss_dsi_panel_S6E3FA9_AMB667UM06_FHD`
+node). The timings, TE positions, clock and both command sequences are the
+node's own bytes; `python3 scripts/verify.py panel --dtb <live dts> --node
+ss_dsi_panel_S6E3FA9_AMB667UM06_FHD --xml Panel_ss_a71_S6E3FA9_fhd_cmd.xml --ref
+<phoenix xml>` checks the 69-byte on-sequence, the 8-byte off-sequence and the
+element set against the reference panel, and passes. It is **not wired in**.
+
+`DisplayDxe` needs no binary patch after all. It does not open the panel XML by
+name: it parses `/chosen/bootargs` from the incoming device tree, matches the
+`msm_drm.dsi_display0=` value against a baked list of names, and loads the
+matching `FILE FREEFORM` from the firmware volume (`SECTION UI` = XML name).
+Evidence in `DisplayDxe.patched.efi`: the literals `msm_drm.dsi_display0=`
+(0x323b3), `bootargs` (0x328b5), `Display: Could not get bootargs from device
+tree` (0x328be), `DisplayUtils: Panel override command: <%a>` (0x32a90), the
+suffix tokens `:cfg :skip :cs0 :cs1 :disable :swap :pll0 :pll1 #override:
+#sim*` (0x32acc-0x32b38), and the twenty-four panel names at 0x357b0-0x35afd
+(the first twenty end at 0x35a67).
+
+So the small change is: name our file after a name the table already has
+(`Panel_ss_ea_f10_fhd_cmd.xml` is one) and put this panel's bytes in it, then
+pass `msm_drm.dsi_display0=` for that name in `/chosen/bootargs`. The GPIO
+`lcd id` read (`get_Panel_Id: lcd id = %d` at RVA `0x36297`; the A71's
+`0xC14400` value is not in the binary) is what an override is for; whether the override path skips the GPIO
+read unconditionally has not been proven, so it stays unverified until a boot
+can show the panel coming up.
+
+Two prerequisites keep this off for now, and both are DT handoff work rather
+than display work: the driver logs `DisplayDxe: DT info is null pointer` when
+it has no device tree, and it edits `/chosen/bootargs` and
+`/reserved-memory/splash_region` in that tree. Until a payload receives the
+device tree, the screen stays dark and `sec_log` is the only output.
+
+## Power
+
+PM6150 + PM6150L PMICs, `s2mu106` fuel gauge and charger, `pca9468`
+direct charger. Battery and USB supplies were read live from
+`/sys/class/power_supply`.
+
+## Firmware inputs
+
+The local stock BL package (`artifacts/android/BL/xbl.elf` reports
+`A715FXXSBDXB1`; 64.6 MiB uncompressed, 51.7 MiB deflate member of the
+archive.org zip) yields `abl.elf`, `xbl.elf`, `tz.mbn`, `hyp.mbn`,
+`devcfg.mbn`, `aop.mbn` and the other BL members. `abl.elf` is the UEFI image; its
+single firmware volume holds PEIMs, so the DXE drivers for `Binaries/a71` are
+not extracted yet. `a71Pkg` currently uses the SM7150 `phoenix` binaries.
+
+The vendor firmware blobs for XNU (ADSP, CDSP, modem, GPU microcode, WLAN) live
+on the device under `/vendor/firmware_mnt/image`. `scripts/extract-files.py`
+is **pending**; until it exists `proprietary-files.txt` records the list.
+
+## Vendor kernel cross-check (2026-12-03)
+
+The phone's own kernel source was fetched (`LineageOS/android_kernel_samsung_a71`,
+`lineage-23.0`; sparse checkout at `a71/reference/sm7150-kernel`) and compared
+with the port. It is the SM7150 vendor tree this phone ships, not another
+device's tree.
+
+- **Display**: `S6E3FA9_AMB667UM06` is the panel and is enabled in
+  `a71_defconfig`; the port's command mode, 1080x2400, 4 lanes, 1.2 GHz and
+  0x51/1..425/2-byte backlight match the panel's own dtsi. The port now sends
+  the 0x51 payload high byte first: the vendor driver's `TX_GAMMA_MODE2` writes
+  high then low (`ss_dsi_panel_S6E3FA9_AMB667UM06.c`), and the DCS 0x51 two-byte
+  parameter is big-endian. Two gaps remain: the vendor value is a per-level
+  gamma code from `samsung,gamma_mode2_candela_map_table_revA` (level 1 -> 6,
+  level 255 -> 1023), not the raw level, so the port's linear 1..425 scale is
+  dimmer than the phone's own at the top; and the vendor path switches to its
+  HBM command set above level 255. Both need the phone before the table is
+  worth encoding. Panel reset GPIO 11 and TE GPIO 10 are not driven by the
+  port, which relies on the bootloader's splash state.
+- **Touch**: Samsung SEC Y771, compatible `sec,sec_ts`, I2C `0x48` on the
+  `qupv3_se7_i2c` controller (`0xA84000`), IRQ TLMM GPIO 9, DVDD PM6150 GPIO 4,
+  AVDD 3.3 V enable GPIO 56, 4096x4096 coordinates, firmware
+  `tsp_sec/y771_a71_1l.bin`. HakiOS now has a driver for it
+  (`hakios/drivers/board/sec_ts.c`, feature `touch-sec-ts`), wired in the board file
+  but run against a model only; see the Touch controller subsection above. (The same
+  DT also carries an unused `st,fts@49` node; `a71_defconfig` selects only the SEC
+  driver.)
+- **UFS**: HC `0x1D84000`+0x3000 and PHY `0x1D87000`; HS-G3 x1; no UFS entry in
+  the apps SMMU, matching the port's assumption. The vendor kernel powers five
+  rails and `ufs_phy_gdsc` and brings up the PHY; the loader does none of that
+  and depends on UEFI's `UFSDxe` having left them on. `UTRLCNR` (0x64) is not
+  in the vendor header and the vendor driver uses only per-request OCS status;
+  the loader writes it to drop the notifications it did not leave and prints the
+  value read back, so whether the write takes effect will be visible on the
+  phone.
+
+## Sources
+
+- `github.com/sm7150-mainline/linux`, branch `next`: `sm7150.dtsi`,
+  `sm7150-samsung-a715f.dts`
+- LineageOS `android_device_samsung_a71-common` `BoardConfigCommon.mk`
+- `A715FXXSBDXB1` BL package: `xbl.elf` descriptor table, `abl.elf`
+- LineageOS `boot.img` for build 20261125: embedded DTB, reserved-memory
+- Live `getprop`, `/proc/version`, `/proc/cmdline`, `/sys` inventory

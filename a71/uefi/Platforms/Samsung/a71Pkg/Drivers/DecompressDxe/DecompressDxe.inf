@@ -1,0 +1,32 @@
+## @file
+#  EFI Decompress Protocol over UefiDecompressLib.
+#
+#  Copyright (c) 2006 - 2018, Intel Corporation. All rights reserved.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = DecompressDxe
+  FILE_GUID                      = 8A71DEC0-3D7E-4A11-9C1E-6F0E2D5B7C41
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = DecompressDxeEntry
+
+[Sources]
+  DecompressDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  DebugLib
+  UefiBootServicesTableLib
+  UefiDecompressLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiDecompressProtocolGuid    ## PRODUCES
+
+[Depex]
+  TRUE

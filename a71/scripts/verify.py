@@ -1,0 +1,1072 @@
+#!/usr/bin/env python3
+"""Offline checks for the A71 port.
+
+Ground truth comes from the shipped firmware, never from our own build:
+the stock device tree and BL images describe the hardware, and a sec_log
+dump describes what the bootloader actually ran. The subcommands turn those
+into pass/fail results so a boot attempt can be judged without guessing.
+
+  verify.py log FILE      stage timeline and verdict for one last_kmsg dump
+  verify.py fw [--uefi D] firmware volume vs Include/DXE.inc
+  verify.py selftest      parser check on a synthetic log
+"""
+
+import argparse
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+SHIM = b"A71SHIM cleared to jump"
+
+DRIVER_RE = re.compile(r"Loading driver at 0x[0-9A-Fa-f]+ EntryPoint=0x[0-9A-Fa-f]+ (\S+)")
+RESET_RE = re.compile(r"TZ OEM_RESET_REASON :: (\w+)")
+
+
+def boot_segment(data: bytes) -> bytes:
+    """Return the payload part of the newest boot attempt.
+
+    sec_log keeps older attempts and the bootloader appends its own log after
+    a reset, so the segment ends at the next `** XBL(` header.
+    """
+    pos = data.rfind(SHIM)
+    if pos < 0:
+        return data
+    end = data.find(b"** XBL(", pos)
+    return data[pos:end if end >= 0 else len(data)]
+
+
+def parse_log(data: bytes) -> dict:
+    seg = boot_segment(data)
+    # Without the shim marker the payload never ran; the rest of the buffer is
+    # the bootloader's own log and must not be read as payload progress.
+    text = seg.decode("latin1", "replace") if SHIM in seg else ""
+
+    drivers = DRIVER_RE.findall(text)
+    stages = []
+    if SHIM in seg:
+        stages.append("shim")
+    if "Project Silicium" in text:
+        stages.append("banner")
+    if "Loading DxeCore" in text or drivers:
+        stages.append("dxe")
+    ebs = re.search(r"Exit (?:EBS|BootServices)", text)
+    if ebs:
+        stages.append("exit-boot-services")
+    kernel = re.search(r"(Starting kernel|Booting XNU|Darwin Kernel|XNU kernel)", text)
+    if kernel:
+        stages.append("kernel")
+
+    reset = RESET_RE.search(text)
+    if reset is None:
+        # The bootloader prints the reason on the next boot, after the reset.
+        all_reset = RESET_RE.findall(data.decode("latin1", "replace"))
+        reset_reason = all_reset[-1] if all_reset else None
+    else:
+        reset_reason = reset.group(1)
+    tail = text[-4000:]
+    # A driver that panics prints its own reason just above "Calling target
+    # pan"; that line names the real fault, not the driver loader.
+    panic = None
+    m = re.search(r"Calling target pan", text)
+    if m:
+        before = [l.strip() for l in text[:m.start()].splitlines() if l.strip()]
+        panic = before[-1] if before else "panicked"
+    return {
+        "stages": stages,
+        "drivers": drivers,
+        "last_driver": drivers[-1] if drivers else None,
+        "reset_reason": reset_reason,
+        "boot_services_exited": ebs is not None,
+        "kernel_seen": kernel is not None,
+        "panic": panic,
+        "tail": tail,
+    }
+
+
+def verdict(r: dict) -> tuple[str, int]:
+    if "shim" not in r["stages"]:
+        return "BL did not reach the shim", 3
+    if "dxe" not in r["stages"]:
+        return "DXE core did not load", 4
+    if r.get("panic"):
+        return f"panic before boot services exit: {r['panic']}", 2
+    if not r["boot_services_exited"]:
+        who = r["last_driver"] or "unknown"
+        why = r["reset_reason"] or "no reset reason"
+        return f"stopped at driver {who} ({why})", 2
+    if r["kernel_seen"]:
+        return "reached the kernel", 0
+    return "boot services exited, kernel entry not seen", 1
+
+
+def cmd_log(args) -> int:
+    data = Path(args.file).read_bytes()
+    r = parse_log(data)
+    print(f"stages: {' -> '.join(r['stages']) or 'none'}")
+    print(f"drivers loaded: {len(r['drivers'])}")
+    if r["drivers"]:
+        print(f"last driver: {r['last_driver']}")
+    if r["reset_reason"]:
+        print(f"reset reason: {r['reset_reason']}")
+    text, code = verdict(r)
+    print(f"verdict: {text}")
+    return code
+
+
+def guid_bytes(guid: str) -> bytes:
+    import uuid
+    return uuid.UUID(guid).bytes_le
+
+
+def ffs_pe32(blob: bytes, guid: str) -> bytes | None:
+    """Return the PE32 payload of the FFS file with this GUID, or None."""
+    target = guid_bytes(guid)
+    i = blob.find(target)
+    while i >= 0:
+        size = blob[i + 20] | (blob[i + 21] << 8) | (blob[i + 22] << 16)
+        p, end = i + 24, i + size
+        while p + 4 <= end:
+            raw = int.from_bytes(blob[p:p + 4], "little")
+            kind, n = raw >> 24, raw & 0xFFFFFF
+            if n < 4 or p + n > end:
+                break
+            if kind == 0x10:
+                return blob[p + 4:p + n]
+            p += (n + 3) & ~3
+        i = blob.find(target, i + 1)
+    return None
+
+
+def inf_guid(path: Path) -> str | None:
+    m = re.search(r"FILE_GUID\s*=\s*([0-9A-Fa-f-]{36})", path.read_text(errors="replace"))
+    return m.group(1) if m else None
+
+
+def listed_infos(inc: Path, defines: dict) -> list[tuple[str, bool]]:
+    """Return (INF path, enabled) for one platform DXE list.
+
+    Handles `#` comments and the `!if $(NAME) == 1` / `!endif` guards.
+    """
+    out, stack, active = [], [], True
+    for raw in inc.read_text().splitlines():
+        line = raw.strip()
+        if line.startswith("!if "):
+            expr = line[4:]
+            m = re.fullmatch(r"\$\((\w+)\)\s*==\s*(\w+)", expr)
+            cond = bool(m) and defines.get(m.group(1)) == m.group(2)
+            stack.append(active)
+            active = active and cond
+            continue
+        if line.startswith("!endif"):
+            active = stack.pop() if stack else True
+            continue
+        enabled = line.startswith("INF ") and active
+        if enabled or line.startswith("# INF "):
+            out.append((line.split("INF ", 1)[1], enabled))
+    return out
+
+
+def cmd_fw(args) -> int:
+    dev = Path(__file__).resolve().parent.parent
+    uefi = Path(args.uefi).resolve()
+    fv = uefi / "Build/a71Pkg/DEBUG_CLANGPDB/FV/FVMAIN.Fv"
+    fd = uefi / "Build/a71Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+    for p in (fv, fd):
+        assert p.is_file(), f"missing build output: {p}"
+
+    blob = fv.read_bytes()
+    pkg = dev / "uefi/Platforms/Samsung/a71Pkg"
+    dsc = (pkg / "a71.dsc").read_text()
+    defines = dict(re.findall(r"^\s*(\w+)\s*=\s*(\w+)\s*$", dsc, re.M))
+
+    # UniXNUPkg and DarwinBootPkg are not in the UEFI checkout: the build driver
+    # copies the assembled tree into out/a71/<profile>/a71/tree, and that is the
+    # only place their INFs exist. Without it the loader stack was never checked.
+    tree = Path(args.tree).resolve() if args.tree else None
+    if tree is None:
+        found = sorted((dev.parent / "UniXNU/out/a71").glob("*/a71/tree"))
+        tree = found[-1] if found else None
+
+    roots = [uefi, uefi / "Mu_Basecore", uefi / "Common/Mu",
+             uefi / "Silicon/Silicium", uefi / "Platforms/Samsung"]
+    if tree is not None:
+        # The assembled tree nests each package under package/ or drivers/<name>/,
+        # and tree/package is a symlink, which rglob does not follow.
+        roots.append(tree)
+        roots.append(tree / "package")
+        roots += [p for p in (tree / "drivers").glob("*") if p.is_dir()]
+
+    want, banned = [], []
+    for rel, enabled in listed_infos(pkg / "Include/DXE.inc", defines):
+        inf = next((r / rel for r in roots if (r / rel).is_file()), None)
+        if inf is None and tree is not None and tree.is_dir():
+            inf = next(iter(tree.rglob(rel)), None)
+        if inf is None:
+            print(f"FAIL unresolved INF (not in the tree or the checkout): {rel}")
+            continue
+        guid = inf_guid(inf)
+        if guid is None:
+            print(f"skip (no FILE_GUID): {rel}")
+            continue
+        (want if enabled else banned).append((rel, guid))
+
+    missing = [n for n, g in want if guid_bytes(g) not in blob]
+    stale = [n for n, g in banned if guid_bytes(g) in blob]
+    for n in missing:
+        print(f"FAIL missing from FV: {n}")
+    for n in stale:
+        print(f"FAIL disabled but still in FV: {n}")
+
+    # PILDxe reads uefipil.cfg from the volume and panics on the phoenix
+    # default that auto-loads ABL, a partition this phone does not have.
+    raw = (pkg / "Include/RAW.inc").read_text()
+    m = re.search(r'SECTION UI = "uefipil\.cfg"\s*SECTION RAW = (\S+)', raw)
+    if m is None:
+        print("FAIL RAW.inc does not carry uefipil.cfg")
+        missing.append("uefipil.cfg")
+    else:
+        rel = m.group(1).strip()
+        cfg = pkg / rel.split("a71Pkg/", 1)[1] if rel.startswith("a71Pkg/") else uefi / rel
+        body = cfg.read_text() if cfg.is_file() else ""
+        hdr = re.sub(r"^#.*$", "", body, flags=re.M)
+        sections = set(re.findall(r"^\[(\w+)\]", hdr, re.M))
+
+        def listed(name: str) -> list[str]:
+            blk = re.search(r"^\[%s\]\s*(.*?)(?=^\[|\Z)" % name, hdr, flags=re.M | re.S)
+            return [l.strip() for l in (blk.group(1) if blk else "").splitlines() if l.strip() and not l.strip().startswith(";")]
+
+        auto, retail = listed("AUTO"), listed("RETAIL")
+        # A name in either load list is looked up in the image sections; a name
+        # without a section aborts in pil_config.c (attempt 8: "Failed to get
+        # cfg for abl"), so both lists have to be a subset of the sections.
+        dangling = [n for n in auto + retail if n not in sections]
+        if not cfg.is_file():
+            print(f"FAIL uefipil.cfg not found at {cfg}")
+            missing.append("uefipil.cfg")
+        elif dangling:
+            print(f"FAIL uefipil.cfg lists {', '.join(dangling)} with no image section")
+            missing.append("uefipil dangling name")
+        elif "ABL" in auto or "ABL" in retail:
+            print("FAIL uefipil.cfg still loads ABL")
+            missing.append("uefipil load ABL")
+        elif body.encode() not in blob:
+            print("FAIL uefipil.cfg in the FV is not the device copy")
+            missing.append("uefipil device copy")
+        else:
+            print(f"pil cfg: [AUTO] {len(auto)}, [RETAIL] {len(retail)} image(s), "
+                  f"{len(sections)} sections, device copy embedded")
+
+    # UFSDxe is a device prebuilt, not a rebuilt driver: the phoenix binary of
+    # the same name faults this phone's TZ with TZBSP_ERR_FATAL_SMMU_FAULT. Check
+    # the FFS payload still is the stock A71 extraction.
+    prebuilt = dev / "uefi/Binaries/a71/QcomPkg/Drivers/UFSDxe/UFSDxe.efi"
+    ufs_guid = guid_bytes("0D35CD8E-97EA-4F9A-96AF-0F0D89F76567")
+    if not prebuilt.is_file():
+        print("FAIL the stock UFSDxe prebuilt is missing")
+        missing.append("UFSDxe prebuilt")
+    else:
+        body = None
+        i = blob.find(ufs_guid)
+        while i >= 0 and body is None:
+            size = blob[i + 20] | (blob[i + 21] << 8) | (blob[i + 22] << 16)
+            p, end = i + 24, i + size
+            while p + 4 <= end:
+                raw = int.from_bytes(blob[p:p + 4], "little")
+                kind, n = raw >> 24, raw & 0xFFFFFF
+                if n < 4 or p + n > end:
+                    break
+                if kind == 0x10:
+                    body = blob[p + 4:p + n]
+                    break
+                p += (n + 3) & ~3
+            i = blob.find(ufs_guid, i + 1)
+        if body is None:
+            print("FAIL UFSDxe FFS in the FV has no PE32 section")
+            missing.append("UFSDxe PE")
+        elif body != prebuilt.read_bytes():
+            print("FAIL UFSDxe in the FV is not the stock A71 binary")
+            missing.append("UFSDxe payload")
+        else:
+            print(f"UFSDxe: stock A71 binary, sha256 {hashlib.sha256(body).hexdigest()[:16]}")
+
+    # The keys driver is ours, and its whole job is to speak the PMIC ABI that
+    # the stock ButtonsDxe uses. A GUID copied wrongly builds fine and then does
+    # nothing on the phone, so check the shipped PE32 still carries both
+    # protocol GUIDs and the SimpleTextIn protocol it publishes.
+    keys_pe = ffs_pe32(blob, "6F2A4C11-9D3B-4E77-B0A5-2D6E8C41F3B7")
+    if keys_pe is None:
+        print("FAIL A71KeysDxe FFS in the FV has no PE32 section")
+        missing.append("A71KeysDxe PE")
+    else:
+        keys_ok = True
+        for name, guid in (
+            ("PON", "9BA45B66-EFA4-441C-A3E4-ED2224786BE2"),
+            ("PMIC GPIO", "60759B13-A8BF-46FE-B7E6-797BFB335DF3"),
+            ("SimpleTextIn", "387477C1-69C7-11D2-8E39-00A0C969723B"),
+            ("ConsoleInDevice", "D3B36F2B-D551-11D4-9A46-0090273FC14D"),
+        ):
+            if guid_bytes(guid) not in keys_pe:
+                print(f"FAIL A71KeysDxe in the FV does not carry the {name} GUID")
+                missing.append(f"A71KeysDxe {name} GUID")
+                keys_ok = False
+        if keys_ok:
+            print("A71KeysDxe: PON, PMIC GPIO, SimpleTextIn and ConsoleInDevice GUIDs present")
+
+    print(f"listed: {len(want)}, disabled: {len(banned)}")
+    print(f"FD: {fd.stat().st_size} bytes")
+    print("verdict: " + ("ok" if not missing and not stale else "mismatch"))
+    return 0 if not missing and not stale else 1
+
+
+def parse_reserved_dts(path: Path) -> list[tuple[str, int, int]]:
+    """Reserved-memory nodes (name, base, size) from a dtc-decompiled DTS."""
+    text = path.read_text(errors="replace")
+    i = text.find("reserved-memory {")
+    assert i >= 0, "no reserved-memory node in device tree"
+    depth, seen, j = 0, False, i
+    while j < len(text):
+        c = text[j]
+        if c == "{":
+            depth += 1
+            seen = True
+        elif c == "}":
+            depth -= 1
+            if seen and depth == 0:
+                break
+        j += 1
+    out, name = [], None
+    for line in text[i:j + 2].splitlines():
+        m = re.match(r"\s*(?:[\w,.\-]+:\s*)?([\w,.\-]+@[\w.]+)\s*\{", line)
+        if m:
+            name = m.group(1)
+        r = re.search(r"reg = <0x([0-9a-fA-F]+) 0x([0-9a-fA-F]+) 0x([0-9a-fA-F]+) 0x([0-9a-fA-F]+)>", line)
+        if r and name:
+            base = (int(r.group(1), 16) << 32) | int(r.group(2), 16)
+            size = (int(r.group(3), 16) << 32) | int(r.group(4), 16)
+            out.append((name, base, size))
+            name = None
+    return out
+
+
+def parse_memmap(path: Path) -> list[tuple[str, int, int, str]]:
+    """{name, base, size} descriptors from MemoryMapLib.c."""
+    text = path.read_text()
+    rows = re.findall(r'\{\s*"([^"]+)",\s*(0x[0-9A-Fa-f]+),\s*(0x[0-9A-Fa-f]+),\s*(\w+)', text)
+    return [(n, int(b, 16), int(s, 16), h) for n, b, s, h in rows]
+
+
+def parse_xbl_map(path: Path) -> list[tuple[str, int, int, str]]:
+    """(name, base, size, hob option) descriptors from the xbl.elf table."""
+    blob = path.read_bytes()
+    pat = re.compile(rb"0x([0-9a-fA-F]{8}), 0x([0-9a-fA-F]{8}), \"([^\"]+)\",\s+(\w+),")
+    out, seen = [], set()
+    for m in pat.finditer(blob):
+        key = m.groups()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((m.group(3).decode(), int(m.group(1), 16), int(m.group(2), 16), m.group(4).decode()))
+    return out
+
+
+def cmd_map(args) -> int:
+    dev = Path(__file__).resolve().parent.parent
+    xbl = parse_xbl_map(Path(args.xbl))
+    mmap = parse_memmap(dev / "uefi/Platforms/Samsung/a71Pkg/Library/MemoryMapLib/MemoryMapLib.c")
+
+    live = []
+    if args.dtb:
+        dts = Path(args.dtb)
+        if dts.suffix != ".dts":
+            import subprocess
+            dts = dev / "tmp/live.dts"
+            dts.parent.mkdir(exist_ok=True)
+            subprocess.run(["dtc", "-I", "dtb", "-O", "dts", "-o", str(dts), str(Path(args.dtb))],
+                           check=True, stderr=subprocess.DEVNULL)
+        live = parse_reserved_dts(dts)
+
+    own = {(n, b, s): hob for n, b, s, hob in mmap}
+    fails = 0
+
+    def clash(base: int, size: int, skip: str) -> tuple[str, int, int] | None:
+        # MemoryInitPei only rejects overlapping AddMem ranges; AddDev entries
+        # nest on purpose (IMEM cookie, GPU_CPR, DISP_CC).
+        for n, b, s, h in mmap:
+            if h == "AddMem" and n != skip and b < base + size and base < b + s:
+                return n, b, s
+        return None
+
+    for name, base, size, _hob in mmap:
+        other = clash(base, size, name)
+        if other:
+            print(f"FAIL  {name:28s} overlaps {other[0]} ({other[1]:#x}+{other[2]:#x})")
+            fails += 1
+
+    for name, base, size, hob in xbl:
+        if name == "Kernel":
+            print(f"drop  Kernel {base:#012x}+{size:#010x}  reserved by XBL, released to UEFI")
+            continue
+        hit = next(((n, b, s), h) for (n, b, s), h in own.items() if n == name)
+        if hit is None:
+            print(f"FAIL  {name:28s} missing from MemoryMapLib")
+            fails += 1
+        elif hit[0][1] != base or hit[0][2] != size:
+            print(f"FAIL  {name:28s} map {hit[0][1]:#x}+{hit[0][2]:#x} != xbl {base:#x}+{size:#x}")
+            fails += 1
+        elif hit[1] != hob:
+            print(f"FAIL  {name:28s} hob {hit[1]} != xbl {hob}")
+            fails += 1
+    known = {n for n, _, _, _ in xbl}
+    for name, base, size, _hob in mmap:
+        if name in known:
+            continue
+        node = next(((ln, lb, ls) for ln, lb, ls in live if lb == base), None)
+        if node is None:
+            print(f"add   {name:28s} {base:#012x}+{size:#010x}  not in xbl, no live dt node")
+        elif size >= node[2]:
+            print(f"add   {name:28s} {base:#012x}+{size:#010x}  covers live {node[0]}")
+        else:
+            other = clash(base, node[2], name)
+            if other:
+                print(f"warn  {name:28s} live {node[0]} is {node[2]:#x}, kept {size:#x} "
+                      f"to avoid overlapping {other[0]}")
+            else:
+                print(f"FAIL  {name:28s} {size:#x} undersizes live {node[0]} {node[2]:#x}")
+                fails += 1
+    print(f"xbl descriptors: {len(xbl)}, map descriptors: {len(mmap)}")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
+def parse_dts_nodes(path: Path) -> dict[str, dict[str, list[int]]]:
+    """unit-address -> {property: [ints]} for a dtc-decompiled DTS."""
+    text = path.read_text(errors="replace")
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+
+    nodes: dict[str, dict[str, list[int]]] = {}
+    stack: list[str] = []
+    name, prop, acc = None, None, ""
+
+    def flush() -> None:
+        nonlocal name, prop, acc
+        if prop and name is not None and acc.strip():
+            nodes.setdefault(name, {})[prop] = [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", acc)]
+        prop, acc = None, ""
+
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("}") and ";" in s:
+            flush()
+            if stack:
+                stack.pop()
+            continue
+        if prop is not None:
+            acc += " " + s
+            if ";" in s:
+                flush()
+            continue
+        m = re.match(r"(?:[\w,.\-]+:\s*)?([\w,.\-]+)@(?:0x)?([0-9a-fA-F]+)\s*\{", s)
+        if m:
+            flush()
+            key = m.group(2).lower().lstrip("0") or "0"
+            # Each node gets its own dict entry so nested nodes do not clash.
+            nodes[key] = {}
+            stack.append(key)
+            name = key
+            continue
+        m = re.match(r"([\w,.\-]+)\s*=\s*(.*)", s)
+        if m and ";" in m.group(2):
+            if name is not None:
+                nodes[name][m.group(1)] = [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]+", m.group(2))]
+            continue
+        if m:
+            prop, acc = m.group(1), m.group(2)
+    return nodes
+
+
+def reg_pairs(flat: list[int]) -> list[tuple[int, int]]:
+    """base/size pairs, inferring 1 or 2 cells from the leading zeros.
+
+    Our tree describes reg with 2 address cells, the bootloader tree uses 1.
+    """
+    ac = 2 if len(flat) >= 4 and flat[0] == 0 and flat[2] == 0 else 1
+    sc = ac
+    step = ac + sc
+    out = []
+    for i in range(0, len(flat) - step + 1, step):
+        base = 0
+        for c in flat[i:i + ac]:
+            base = (base << 32) | c
+        size = 0
+        for c in flat[i + ac:i + step]:
+            size = (size << 32) | c
+        out.append((base, size))
+    return out
+
+
+def cmd_dts(args) -> int:
+    dev = Path(__file__).resolve().parent.parent
+    import subprocess
+    out = dev / "tmp/own.dts"
+    out.parent.mkdir(exist_ok=True)
+    subprocess.run(["dtc", "-I", "dts", "-O", "dts", "-i", str(dev / "socs/sm7150/dts"),
+                    "-o", str(out), str(dev / "dts/a71.dts")], check=True, stderr=subprocess.DEVNULL)
+    own = parse_dts_nodes(out)
+    live = parse_dts_nodes(Path(args.dtb))
+
+    skip = {"0", "100", "200", "300", "400", "500", "600", "700", "80000000", "a2b00000"}
+    fails = 0
+    for key, props in sorted(own.items()):
+        if key in skip:
+            continue
+        label = next((f"{k}@{key}" for k in props), key)
+        row = live.get(key)
+        if row is None:
+            print(f"FAIL  @{key:12s} not in the live device tree")
+            fails += 1
+            continue
+        for prop in ("reg", "interrupts"):
+            mine = props.get(prop)
+            if not mine:
+                continue
+            theirs = row.get(prop, [])
+            if prop == "reg":
+                # Our tree and the bootloader's describe reg with different
+                # #address-cells/#size-cells, so compare base/size pairs.
+                mine = reg_pairs(mine)
+                theirs = reg_pairs(theirs)
+                ok = all(p in theirs for p in mine)
+            else:
+                n = len(mine)
+                ok = any(theirs[i:i + n] == mine for i in range(max(1, len(theirs) - n + 1)))
+            if not ok:
+                fmt = (lambda v: [f"{b:#x}+{z:#x}" for b, z in v]) if prop == "reg" else (lambda v: list(map(hex, v)))
+                print(f"FAIL  @{key:12s} {prop} {fmt(mine)} != live {fmt(theirs)}")
+                fails += 1
+                break
+        else:
+            clash = ", ".join(p for p in ("reg", "interrupts") if props.get(p))
+            print(f"ok    @{key:12s} {clash} matches live")
+    print(f"checked {len(own)} own nodes, {len(live)} live units")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
+def dt_panel_node(path: Path, label: str) -> str:
+    text = path.read_text(errors="replace")
+    i = text.find(label + " {")
+    if i < 0:
+        raise SystemExit(f"{label} not in {path}")
+    start = text.find("{", i)
+    depth = 0
+    for k in range(start, len(text)):
+        if text[k] == "{":
+            depth += 1
+        elif text[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[i:k + 1]
+    raise SystemExit(f"unterminated {label}")
+
+
+def dsi_command(node: str, name: str) -> list[int] | None:
+    key = f"qcom,mdss-dsi-{name}-command = ["
+    j = node.find(key)
+    if j < 0:
+        return None
+    end = node.find("]", j)
+    return [int(b, 16) for b in re.findall(r"\b([0-9a-fA-F]{2})\b", node[j:end].split("[", 1)[1])]
+
+
+def dsi_to_xml(flat: list[int]) -> list[str]:
+    out, q = [], 0
+    while q + 7 <= len(flat):
+        # Qualcomm command header: type, last, vc, ack, wait(16 bit), length.
+        dtype, wait, length = flat[q], flat[q + 4], flat[q + 6]
+        payload = flat[q + 7:q + 7 + length]
+        q += 7 + length
+        if dtype == 0x05:
+            out += ["05", "%02X" % payload[0]]
+        elif dtype == 0x15:
+            out += ["15"] + ["%02X" % b for b in payload]
+        elif dtype in (0x29, 0x39):
+            out += ["39"] + ["%02X" % b for b in payload]
+        else:
+            out += ["%02X" % dtype] + ["%02X" % b for b in payload]
+        if wait:
+            out += ["FF", "%02X" % wait]
+    return out
+
+
+def cmd_panel(args) -> int:
+    dev = Path(__file__).resolve().parent.parent
+    xml_path = dev / "uefi/Platforms/Samsung/a71Pkg/RawFiles" / args.xml
+    xml_file = xml_path.read_text()
+    node = dt_panel_node(Path(args.dtb), args.node)
+    tags = set(re.findall(r"<([A-Za-z][\w]*)>", xml_file))
+    ref = Path(args.ref).read_text()
+    ref_tags = set(re.findall(r"<([A-Za-z][\w]*)>", ref))
+
+    fails = 0
+    # The driver walks the file like a table of named elements; a name the
+    # driver knows but this panel omits becomes a zeroed field, so the tag sets
+    # have to line up with a panel the driver already accepts.
+    if tags != ref_tags:
+        print(f"FAIL  elements differ from {Path(args.ref).name}: "
+              f"missing {sorted(ref_tags - tags)} extra {sorted(tags - ref_tags)}")
+        fails += 1
+    else:
+        print(f"ok    {len(tags)} elements match the reference panel")
+
+    for name, tag in (("on", "DSIInitSequence"), ("off", "DSITermSequence")):
+        flat = dsi_command(node, name)
+        if flat is None:
+            print(f"FAIL  {tag}: no {name}-command in the live node")
+            fails += 1
+            continue
+        want = dsi_to_xml(flat)
+        m = re.search(r"<%s>(.*?)</%s>" % (tag, tag), xml_file, re.S)
+        got = [b.upper() for b in re.findall(r"\b([0-9A-Fa-f]{2})\b", m.group(1))] if m else []
+        # The XML convention ends the init sequence with a settle delay and the
+        # display-on command; this panel's DT keeps display-on outside the
+        # on-command, so ignore exactly that tail.
+        if tag == "DSIInitSequence" and got[-4] == "FF" and got[-1] == "29":
+            got = got[:-4]
+        if want == got:
+            print(f"ok    {tag:16s} {len(want)} bytes from the live node")
+        else:
+            print(f"FAIL  {tag:16s} dt {len(want)} bytes != xml {len(got)}")
+            print("      dt  " + " ".join(want))
+            print("      xml " + " ".join(got))
+            fails += 1
+
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
+def cmd_bootimg(args) -> int:
+    import struct
+    import zlib
+
+    img = Path(args.image)
+    fd = Path(args.fd)
+    blob = img.read_bytes()
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    magic, ks, _kaddr, rs, _raddr, ss, _saddr, _tags, page = struct.unpack("<8s8I", blob[:40])
+    check(magic == b"ANDROID!" and page == 4096, "boot header",
+          f"{magic.decode(errors='replace')} page {page} kernel {ks} ramdisk {rs} second {ss}")
+
+    # kernel: gzip(shim + firmware volume) with the device tree appended
+    koff = page
+    z = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    inner = z.decompress(blob[koff:koff + ks])
+    tree = z.unused_data
+    built = fd.read_bytes()
+    at = inner.find(built)
+    check(len(inner) - len(built) == 272 and at == 272,
+          "shim + firmware", f"inner {len(inner)} bytes, fd at {at}")
+    check(at >= 0 and inner[at:at + len(built)] == built, "embedded firmware volume",
+          hashlib.sha256(built).hexdigest()[:16])
+    check(tree[:4] == b"\xd0\r\xfe\xed" and struct.unpack(">I", tree[4:8])[0] == len(tree),
+          "appended device tree", f"{len(tree)} bytes")
+
+    # ramdisk: UNXNFAT1 header, then count x (absolute offset, compressed length)
+    roff = koff + ((ks + page - 1) // page) * page
+    ram = blob[roff:roff + rs]
+    check(ram[:8] == b"UNXNFAT1", "ramdisk magic", f"{rs} bytes")
+    if ram[:8] == b"UNXNFAT1":
+        logical, chunk, count = struct.unpack("<QII", ram[8:24])
+        check(chunk == 1024 * 1024 and logical % 4096 == 0
+              and count == (logical + chunk - 1) // chunk,
+              "ramdisk geometry", f"logical {logical:#x} chunk {chunk} chunks {count}")
+        table = struct.unpack(f"<{count * 2}I", ram[24:24 + count * 8])
+        end, cursor, bad = 24 + count * 8, 24 + count * 8, 0
+        for i in range(count):
+            off, clen = table[2 * i], table[2 * i + 1]
+            if off < cursor or clen == 0 or off + clen > rs:
+                bad += 1
+            cursor = off + clen
+            end = max(end, cursor)
+        check(bad == 0, "chunk table", f"{count} entries, {end} of {rs} bytes used")
+
+    print(f"image {img.name} {len(blob)} bytes")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
+def find_fv(blob: bytes) -> bytes | None:
+    """Return the LZMA firmware volume inside an FD, or None.
+
+    The LZMA_CUSTOM_DECOMPRESS GUID appears more than once (FV header table and
+    section header), so only a GUID-defined section with a sane size and a
+    payload that decompresses counts.
+    """
+    import lzma
+
+    guid = guid_bytes("EE4E5898-3914-4259-9D6E-DC7BD79403CF")
+    at = 0
+    while True:
+        at = blob.find(guid, at)
+        if at < 0:
+            return None
+        p = at - 4
+        if p >= 0:
+            size = int.from_bytes(blob[p:p + 3], "little")
+            if blob[p + 3] == 0x02 and 20 < size <= len(blob) - p:
+                doff = int.from_bytes(blob[at + 16:at + 18], "little")
+                if 20 <= doff < size:
+                    try:
+                        return lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(
+                            blob[p + doff:p + size])
+                    except lzma.LZMAError:
+                        pass
+        at += 1
+
+
+def cmd_fd(args) -> int:
+    """Check the firmware device file that is actually written to boot.img.
+
+    cmd_fw reads FVMAIN.Fv, which proves nothing about what got packed: two
+    attempts shipped a stale FV because the FD was not rebuilt. Unpack the
+    LZMA section the FD really contains and compare it with the just-built
+    volume, then assert the handoff and loader pieces are inside it.
+    """
+    fd_path = Path(args.fd)
+    fv_path = Path(args.fv)
+    try:
+        blob = fd_path.read_bytes()
+        built = fv_path.read_bytes()
+    except OSError as exc:
+        print(f"FAIL  firmware image: {exc}")
+        print("      build the firmware first; a missing FD or FV is not a pass")
+        print("verdict: 1 mismatches")
+        return 1
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    fv = find_fv(blob)
+
+    check(fv is not None, "LZMA firmware volume", f"{len(fv)} bytes" if fv else "not found")
+    if fv is None:
+        print("verdict: 1 mismatches")
+        return 1
+
+    # The section payload has a small prefix before the FV, so compare by
+    # containment: the built volume must appear verbatim inside the FD.
+    at = fv.find(built)
+    check(at >= 0, "FD embeds the built FVMAIN",
+          f"offset {at}, sha256 {hashlib.sha256(built).hexdigest()[:16]}")
+
+    # The SEC stores the incoming x0 under this GUID and UniXNURamDiskDxe looks
+    # it up; the same bytes on both sides is the whole handoff contract.
+    check(guid_bytes("DAEE82E6-8090-4E72-BFB9-78C13CD4E359") in fv,
+          "SEC entry-argument HOB")
+
+    want = [
+        ("UniXNURamDiskDxe", "75CA63AD-FBAE-4A06-92A0-F937C671251D", b"UNIXNURAMDISK: enter"),
+        ("UniXNUDxe", "29B950CF-586D-49EA-9D71-F88645CCDAF6", b"UniXNUDxe"),
+        ("DarwinBoot", "1B64AF87-8415-4B57-9B16-680D70913B9F", b"DARWINBOOT"),
+    ]
+    for name, guid_str, probe in want:
+        check(guid_bytes(guid_str) in fv and probe in fv, name, probe.decode())
+
+    print(f"fd {fd_path.name} {len(blob)} bytes")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+def _mov(w: int) -> tuple[int, int] | None:
+    """Decode `mov xD, xM` (ORR xD, XZR, xM). Returns (D, M) or None."""
+    if (w >> 21) & 0x7FF != 0x550:  # sf=1, opc=01, 01010, shift=00, N=0
+        return None
+    if ((w >> 10) & 0x3F) != 0 or ((w >> 5) & 0x1F) != 31:
+        return None
+    return w & 0x1F, (w >> 16) & 0x1F
+
+
+def sec_entry_arg_ok(words: list[int]) -> tuple[bool, str]:
+    """True when the SEC entry passes the previous stage's x0 to SecEntry in x0.
+
+    SecEntry(EntryArg) reads its argument from x0, the PCS first parameter. An
+    entry that loads the DTB into x1 shows up as a mov of x0 into a
+    callee-saved register that never comes back to x0 before the call.
+    """
+    moves = [m for m in map(_mov, words) if m is not None]
+    saved = [d for d, m in moves if 19 <= d <= 28 and m == 0]
+    if not saved:
+        return False, "entry never saves x0 in a callee-saved register"
+    if not any(d == 0 and m in saved for d, m in moves):
+        return False, "entry never moves the saved x0 back into x0 before the call"
+    return True, "x0 saved and restored"
+
+
+def cmd_payload(args) -> int:
+    """Check the XNUP payload the shim copies, against the loader on disk.
+
+    HakiShim starts the copy of loader.efi inside the payload; it never reads
+    the FAT volume a second time.  If the payload was built before the loader,
+    the two differ and the phone runs the old loader with no sign of it.  This
+    compares the bytes and the container geometry the shim relies on.
+    """
+    import struct
+
+    board = Path(args.board)
+    payload_path = Path(args.payload) if args.payload else None
+    loader_path = Path(args.loader) if args.loader else None
+    if payload_path is None or loader_path is None:
+        try:
+            import tomllib
+            doc = tomllib.loads(board.read_text())
+            hk = doc.get("payload", {}).get("hakios", {})
+        except (OSError, ValueError, ImportError) as exc:
+            print(f"FAIL  no payload paths: {exc}")
+            print("      pass --payload and --loader")
+            print("verdict: 1 mismatches")
+            return 1
+        payload_path = Path(hk.get("payload", ""))
+        loader_path = Path(hk.get("loader", ""))
+
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        data = payload_path.read_bytes()
+        loader = loader_path.read_bytes()
+    except OSError as exc:
+        print(f"FAIL  payload files: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+
+    magic, size = struct.unpack_from("<II", data)
+    check(magic == 0x50554E58, "XNUP magic", payload_path.name)
+    check(8 + size == len(data), "declared size",
+          f"{size} after the header, file {len(data)}")
+    check(size <= 0x04000000, "fits the loader's window",
+          f"{size} of 0x4000000 bytes")
+
+    entries = []
+    at, end = 8, 8 + size
+    ok = True
+    while at + 24 <= end:
+        name, length, _reserved = struct.unpack_from("<16sII", data, at)
+        name = name.split(b"\0", 1)[0].decode(errors="replace")
+        if not name:
+            break
+        if at + 24 + length > end:
+            check(False, f"entry {name} fits", f"{length} bytes at {at}")
+            ok = False
+            break
+        entries.append((name, data[at + 24:at + 24 + length]))
+        at += 24 + length + (-length % 16)
+    check(ok, "entry table walks to its end", f"{len(entries)} entries")
+
+    names = [n for n, _ in entries]
+    check(bool(names) and names[0] == "loader.efi",
+          "first entry is the loader", ", ".join(names) or "none")
+    copy = dict(entries).get("loader.efi")
+    check(copy == loader, "loader in the payload equals loader.efi on disk",
+          f"payload {hashlib.sha256(copy).hexdigest()[:16]}" if copy else "missing")
+    check("kernel" in names and bool(dict(entries).get("kernel")),
+          "kernel entry present and non-empty")
+
+    # LoadImage gets this loader from memory, so DxeCore has to relocate it:
+    # the loader is linked at 0xA1000000 and that range is reserved on the A71.
+    # An address the linker left as a plain number, with no base relocation,
+    # would still point at the link-time address after relocation and send the
+    # loader into reserved memory.  Check the PE and every in-image literal.
+    ok_pe = False
+    if copy:
+        try:
+            pe = struct.unpack_from("<I", copy, 0x3C)[0]
+            ok_pe = copy[pe:pe + 4] == b"PE\0\0"
+        except struct.error:
+            ok_pe = False
+    check(ok_pe, "loader is a PE image")
+    if ok_pe:
+        machine, nsec = struct.unpack_from("<HH", copy, pe + 4)
+        opt_size = struct.unpack_from("<H", copy, pe + 20)[0]
+        opt = pe + 24
+        magic = struct.unpack_from("<H", copy, opt)[0]
+        image_base = struct.unpack_from("<Q", copy, opt + 24)[0]
+        image_size = struct.unpack_from("<I", copy, opt + 56)[0]
+        subsystem = struct.unpack_from("<H", copy, opt + 68)[0]
+        check(machine == 0xAA64 and magic == 0x20B and subsystem == 10,
+              "loader is an ARM64 UEFI application",
+              f"machine {machine:#x} magic {magic:#x} subsystem {subsystem}")
+        sections = []
+        for i in range(nsec):
+            o = opt + opt_size + i * 40
+            vsz, va, rsz, ra = struct.unpack_from("<IIII", copy, o + 8)
+            sections.append((va, vsz, ra, rsz))
+        last = max((va + vsz for va, vsz, _ra, _rsz in sections), default=0)
+        check(image_size >= last, "SizeOfImage covers every section",
+              f"{image_size:#x} >= {last:#x}")
+
+        rel_rva, rel_size = struct.unpack_from("<II", copy, opt + 152)
+        targets = set()
+        for va, vsz, ra, rsz in sections:
+            if rel_rva and va <= rel_rva < va + max(vsz, rsz):
+                cur = ra + (rel_rva - va)
+                stop = min(cur + rel_size, len(copy))
+                while cur + 8 <= stop:
+                    page, block = struct.unpack_from("<II", copy, cur)
+                    if block < 8:
+                        break
+                    for e in range(cur + 8, min(cur + block, stop) - 1, 2):
+                        entry = struct.unpack_from("<H", copy, e)[0]
+                        if entry >> 12 == 10:  # IMAGE_REL_BASED_DIR64
+                            targets.add(page + (entry & 0xFFF))
+                    cur += block
+                break
+        missing = []
+        for va, _vsz, ra, rsz in sections:
+            for f in range(ra, min(ra + rsz, len(copy)) - 7, 8):
+                v = struct.unpack_from("<Q", copy, f)[0]
+                if image_base <= v < image_base + image_size and va + (f - ra) not in targets:
+                    missing.append(va + (f - ra))
+        check(not missing, "loader's own addresses all have a base relocation",
+              f"{len(targets)} DIR64 targets" if not missing
+              else f"{len(missing)} missing, e.g. RVA {missing[0]:#x}")
+
+    print("verdict: " + ("ok" if fails == 0 else f"{fails} mismatches"))
+    return 0 if fails == 0 else 1
+
+
+def cmd_sec(args) -> int:
+    """Check the SEC entry point that every boot goes through.
+
+    A build that passes the device tree in x1 publishes the address of SecEntry
+    as the device tree instead. UniXNURamDiskDxe then rejects it, no initrd
+    volume appears, and the only visible symptom is the built-in menu two
+    stages later.
+    """
+    import struct
+
+    try:
+        blob = Path(args.efi).read_bytes()
+    except OSError as exc:
+        print(f"FAIL  SEC image: {exc}")
+        print("      build the firmware first; a missing SEC image is not a pass")
+        print("verdict: 1 mismatches")
+        return 1
+    pe = struct.unpack_from("<I", blob, 0x3C)[0]
+    entry = struct.unpack_from("<I", blob, pe + 24 + 16)[0]
+    nsec = struct.unpack_from("<H", blob, pe + 6)[0]
+    sect = pe + 24 + struct.unpack_from("<H", blob, pe + 20)[0]
+    off = None
+    for i in range(nsec):
+        o = sect + i * 40
+        _vsz, va, rsz, ra = struct.unpack_from("<IIII", blob, o + 8)
+        if va <= entry < va + max(rsz, 1):
+            off = ra + (entry - va)
+            break
+    if off is None:
+        print(f"FAIL  entry rva {entry:#x} is not in any section of {args.efi}")
+        print("verdict: 1 mismatches")
+        return 1
+
+    words = list(struct.unpack_from("<64I", blob, off))
+    ok, why = sec_entry_arg_ok(words)
+    if ok:
+        print(f"ok    SEC entry passes its argument in x0 — {why}")
+        print("verdict: ok")
+        return 0
+    print(f"FAIL  SEC entry does not pass its argument in x0 — {why}")
+    print("      SecEntry(EntryArg) reads x0; the device tree must reach it there.")
+    print("verdict: 1 mismatches")
+    return 1
+
+def cmd_selftest(_args) -> int:
+    sample = (
+        SHIM + b" jump to the firmware volume\n"
+        b"Project Silicium for Samsung Galaxy A71\n"
+        b"Loading driver at 0x1000 EntryPoint=0x2000 PcdDxe.efi\n"
+        b"Loading driver at 0x3000 EntryPoint=0x4000 UFSDxe.e\n"
+        b"TZ OEM_RESET_REASON :: TZBSP_ERR_FATAL_SMMU_FAULT\n"
+    )
+    r = parse_log(sample)
+    assert r["stages"] == ["shim", "banner", "dxe"], r["stages"]
+    assert r["last_driver"] == "UFSDxe.e", r["last_driver"]
+    assert r["reset_reason"] == "TZBSP_ERR_FATAL_SMMU_FAULT"
+    assert verdict(r) == ("stopped at driver UFSDxe.e (TZBSP_ERR_FATAL_SMMU_FAULT)", 2)
+
+    # The FD locator must reject the decoys it hits in a real FD: a bare GUID,
+    # a GUID with an absurd section size, and a section that is not LZMA.
+    g = guid_bytes("EE4E5898-3914-4259-9D6E-DC7BD79403CF")
+    assert find_fv(b"") is None
+    assert find_fv(b"\0" * 64 + g) is None
+    assert find_fv(b"\xff\xff\xff\x02" + g + b"\x18\x00\x01\x00" + b"\0" * 64) is None
+    # The SEC entry only ever puts the device tree in x0. Encode both shapes:
+    # attempt 17 and earlier did `ldr x0, =SecEntry; mov x1, x19; blr x0`.
+    save = 0xAA0003F3  # mov x19, x0
+    assert sec_entry_arg_ok([save, 0xAA1303E0, 0xD280001D, 0xD63F0020])[0] is True
+    assert sec_entry_arg_ok([save, 0xAA1303E1, 0xD280001D, 0xD63F0000])[0] is False
+    assert sec_entry_arg_ok([0xAA1303E0, 0xD63F0020])[0] is False
+
+    print("selftest: ok")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("log", help="analyse a sec_log/last_kmsg dump")
+    p.add_argument("file")
+    p.set_defaults(func=cmd_log)
+    p = sub.add_parser("fw", help="check the firmware volume against DXE.inc")
+    p.add_argument("--uefi", default=str(Path.home() / "a71/uefi"))
+    p.add_argument("--tree", help="assembled tree with UniXNUPkg/DarwinBootPkg "
+                                 "(default: newest UniXNU/out/a71/*/a71/tree)")
+    p.set_defaults(func=cmd_fw)
+    p = sub.add_parser("dts", help="check the board device tree against the live one")
+    p.add_argument("--dtb", required=True, help="live dtb (or dtc-decompiled .dts)")
+    p.set_defaults(func=cmd_dts)
+    p = sub.add_parser("map", help="check MemoryMapLib against the xbl.elf descriptor table")
+    p.add_argument("--xbl", required=True, help="BL xbl.elf from the firmware package")
+    p.add_argument("--dtb", help="live device tree, to confirm regions added after xbl")
+    p.set_defaults(func=cmd_map)
+    p = sub.add_parser("panel", help="check a panel XML against the live device tree")
+    p.add_argument("--dtb", required=True, help="live dtb (or dtc-decompiled .dts)")
+    p.add_argument("--node", required=True, help="panel node label in the live tree")
+    p.add_argument("--xml", required=True, help="panel XML file name under RawFiles/")
+    p.add_argument("--ref", required=True, help="panel XML already accepted by DisplayDxe")
+    p.set_defaults(func=cmd_panel)
+    p = sub.add_parser("bootimg", help="check a packed boot image against the built firmware")
+    p.add_argument("--image", required=True)
+    p.add_argument("--fd", required=True, help="SILICIUM_UEFI.fd that should be inside the kernel")
+    p.set_defaults(func=cmd_bootimg)
+    p = sub.add_parser("fd", help="check the FD that boot.img carries against FVMAIN.Fv")
+    p.add_argument("--fd", default=str(Path.home() / "a71/uefi/Build/a71Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"))
+    p.add_argument("--fv", default=str(Path.home() / "a71/uefi/Build/a71Pkg/DEBUG_CLANGPDB/FV/FVMAIN.Fv"))
+    p.set_defaults(func=cmd_fd)
+    p = sub.add_parser("payload", help="check the HakiOS XNUP payload against loader.efi")
+    p.add_argument("--board", default=str(Path(__file__).resolve().parent.parent / "board.toml"))
+    p.add_argument("--payload", help="override the path in board.toml")
+    p.add_argument("--loader", help="override the path in board.toml")
+    p.set_defaults(func=cmd_payload)
+    p = sub.add_parser("sec", help="check that the SEC entry passes its argument in x0")
+    p.add_argument("--efi", default=str(Path.home() / "a71/uefi/Build/a71Pkg/DEBUG_CLANGPDB/AARCH64/SiliciumPkg/Sec/Sec/DEBUG/Sec.efi"))
+    p.set_defaults(func=cmd_sec)
+    p = sub.add_parser("selftest")
+    p.set_defaults(func=cmd_selftest)
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
