@@ -158,13 +158,35 @@ settimeofday(const struct timeval *tv, const void *tz)
 	return (int)SC(SYS_settimeofday, tv, tz, 0, 0, 0, 0);
 }
 
-/* Sleep with select(): the kernel has no dedicated sleep system call. */
+/*
+ * Sleep by polling gettimeofday().
+ *
+ * ponytail: busy-wait until the kernel's decrementer IRQ is proven on A71
+ * (CNTV PPI 27 through the generic GICv3 path): a select() timeout wait
+ * never wakes there, while event waits do. gettimeofday only reads the
+ * counter, so it cannot block. Restore the select() sleep once timer
+ * interrupts are delivered.
+ */
 int
 usleep(unsigned microseconds)
 {
-	struct timeval tv = { .tv_sec = microseconds / 1000000, .tv_usec = (int)(microseconds % 1000000) };
+	struct timeval start, now;
+	unsigned long long target, t;
 
-	return (int)SC(SYS_select, 0, 0, 0, 0, &tv, 0);
+	if (gettimeofday(&start, NULL) != 0) {
+		return -1;
+	}
+	target = (unsigned long long)microseconds;
+	for (;;) {
+		if (gettimeofday(&now, NULL) != 0) {
+			return -1;
+		}
+		t = (unsigned long long)(now.tv_sec - start.tv_sec) * 1000000ULL +
+		    (unsigned long long)(now.tv_usec - start.tv_usec);
+		if (t >= target) {
+			return 0;
+		}
+	}
 }
 
 int

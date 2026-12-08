@@ -516,7 +516,7 @@ test_processes(void)
 	pid = fork();
 	if (pid == 0) {
 		execve(argv[0], argv, envp);
-		printf("  execve: %s\n", strerror(errno));
+		printf("  execve failed: %d\n", errno);
 		_exit(127);
 	}
 	check(pid > 1, "fork");
@@ -560,7 +560,7 @@ test_dynamic(void)
 	pid = fork();
 	if (pid == 0) {
 		execve(argv[0], argv, envp);
-		printf("  execve: %s\n", strerror(errno));
+		printf("  execve failed: %d\n", errno);
 		_exit(127);
 	}
 	if (pid > 0 && wait4(pid, &status, 0, NULL) == pid) {
