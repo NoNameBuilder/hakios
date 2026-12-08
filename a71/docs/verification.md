@@ -497,6 +497,39 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   partition or AP firmware) and bootimg is rebuilt with it. No device was
   attached (`adb devices` empty); nothing flashed.
 
+## Userdata re-verification + full build rerun (2026-12-09)
+
+- Image hashes re-measured in `tmp/ios-check/`, exact match:
+  `os.img` sha256 `9f430a582b86dd422bba74b66b16b1e0311af570a533b87e4b17014e996579a3`,
+  `systemos.img` `2279bf443856fcb6a3f00b1fa06a32ba02a66fdf6ab6b12019462c7498aafdd3`,
+  `app.img` `6b9d1f09e9b181cd4524df4cebe33be33000cb14bfd06ab4deb50590507a04e5`.
+  `apfs.py info`: os 1374208 blocks vol `SydneyF20F66.D22D221OS`;
+  systemos 665600 blocks `SydneyF20F66.D22D221SystemCryptex`;
+  app 2560 blocks `AppCryptex`. Sum 1374208+665600+2560 = 2042368 =
+  `SYSTEM_END` in `darwin-write.py` = `write_first` in `board.dts`
+  storage{} = kernel `UFS_WRITE_FIRST` source. Layout arithmetic exact.
+- Write-gate source audit (`drivers/board/ufs.c:662-675`,
+  `darwin/tools/darwin-write.py`): kernel gate checks write part, whole
+  blocks, `offset/nbs >= UFS_WRITE_FIRST`, bounds vs partition bytes with
+  short-circuit-safe subtraction; part indexing guarded before use
+  (`ufs.c:944`, `ufs_serve`). `darwin-write.py` candidate bugs examined and
+  disproven as unreachable on this phone: GPT `hsize` slice is bounded by
+  the 4096-byte header buffer, entry table capped at 64x128 by the 3-block
+  read, overlap check flags reversed ranges too. No code change.
+- `verify.py map` rerun against the restored stock `xbl.elf`
+  (`abd42e71…`, from the BL archive): `xbl descriptors: 65, map descriptors:
+  69`, `verdict: ok` — same counts as pre-deletion.
+- Full canonical `scripts/boot-test.sh build` rerun end to end (previous
+  run stopped at the stale fd probe): keys `all checks passed`, fw
+  `listed: 78, disabled: 2` `verdict: ok`, payload/sec/fd/bootimg all
+  `verdict: ok`, bootimg `inner 3146080 bytes, fd at 352`. Final image
+  `boot.img` 8478720 B sha256
+  `c494e96ee8c9169c10abcbcbc71595e4b633efbe51862c38209fcb05128b64b9`
+  (supersedes `5ce932b6…`; firmware rebuild is not byte-deterministic).
+  Saved as `tmp/boot-c494e96e.img`. DTB caveat unchanged: appended DTB
+  2748 B repo-compiled substitute, not stock. No device attached; nothing
+  flashed.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
