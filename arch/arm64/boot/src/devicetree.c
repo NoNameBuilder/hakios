@@ -28,11 +28,20 @@ dt_room(struct dt_writer *w, uint64_t n)
 static void
 dt_prop(struct dt_writer *w, const char *name, const void *data, uint32_t len)
 {
+	uint32_t name_len = str_len(name);
+
+	if (w->depth <= 0 || w->depth > 16) {
+		w->overflow = 1;
+		return;
+	}
 	if (!dt_room(w, 36 + (((uint64_t)len + 3) & ~3ULL))) {
 		return;
 	}
+	if (name_len > 32) {
+		name_len = 32;
+	}
 	memset(w->cur, 0, 32);
-	memcpy(w->cur, name, str_len(name));
+	memcpy(w->cur, name, name_len);
 	*(uint32_t *)(w->cur + 32) = len;
 	memset(w->cur + 36, 0, (len + 3) & ~3u);
 	memcpy(w->cur + 36, data, len);
@@ -86,9 +95,17 @@ static void
 dt_prop_padded(struct dt_writer *w, const char *name, const char *value, uint32_t size)
 {
 	uint8_t field[64];
+	uint32_t n = str_len(value);
 
+	if (size > sizeof(field)) {
+		w->overflow = 1;
+		return;
+	}
+	if (n > size) {
+		n = size;
+	}
 	memset(field, 0, sizeof(field));
-	memcpy(field, value, str_len(value));
+	memcpy(field, value, n);
 	dt_prop(w, name, field, size);
 }
 
@@ -128,6 +145,10 @@ dt_identity_one(struct dt_writer *w, const struct identity_prop *props, uint32_t
 static void
 dt_begin(struct dt_writer *w, const char *name)
 {
+	if (w->depth < 0 || w->depth >= 16) {
+		w->overflow = 1;
+		return;
+	}
 	if (w->depth > 0) {
 		w->counts[w->depth - 1][1]++;
 	}
@@ -144,5 +165,9 @@ dt_begin(struct dt_writer *w, const char *name)
 static void
 dt_end(struct dt_writer *w)
 {
-	w->depth--;
+	if (w->depth > 0) {
+		w->depth--;
+	} else {
+		w->overflow = 1;
+	}
 }

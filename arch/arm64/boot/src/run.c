@@ -197,11 +197,42 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (checkpoint == CHECKPOINT_SELFTEST) {
 		kernel_mpidr = this_mpidr;
 	}
+	if (ufs_requested >= 2 && kernel_mpidr == this_mpidr && checkpoint != CHECKPOINT_SELFTEST) {
+		/*
+		 * The block service is this core's watch loop (othercore_start.c): a kernel started
+		 * on this core jumps away from it (jump_to_kernel below) and its storage requests
+		 * are never answered -- the kernel times out after 20 s and the storage is off
+		 * (drivers/board/ufs.c, UFS_TIMEOUT_MS). ufs=2 without bootcpu= therefore puts the
+		 * kernel on an off core of its own, as bootcpu= would; the nearest off core, the
+		 * same search the cpus list below makes.
+		 */
+		for (int distance = 1; distance < PLAT->cores && kernel_mpidr == this_mpidr; distance++) {
+			for (int side = 0; side < 2 && kernel_mpidr == this_mpidr; side++) {
+				int core = side == 0 ? (int)(this_mpidr >> PLAT->core_shift) + distance :
+				                       (int)(this_mpidr >> PLAT->core_shift) - distance;
+				uint64_t mpidr = (uint64_t)core << PLAT->core_shift;
+				int64_t state;
+
+				if (core < 0 || core >= PLAT->cores) {
+					continue;
+				}
+				state = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
+				if (state == 1 || state == PSCI_NOT_SUPPORTED) {
+					kernel_mpidr = mpidr;
+					print("ufs=2: no bootcpu=: the kernel runs on core %x (this is core %x), "
+					    "so this core can answer its storage requests\n", mpidr, this_mpidr);
+				}
+			}
+		}
+		if (kernel_mpidr == this_mpidr) {
+			print("ufs=2: no other core is off for the kernel: its storage requests will not be answered\n");
+		}
+	}
 
 	/* where the kernel will show its signs of life, and how long it has said it will run */
 	const struct kernel_live *kernel_live = NULL;
 	uint64_t kernel_budget = 0;
-	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
+	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi - 17; q++) {
 		if (*q == KERNEL_LIVE_MAGIC) {
 			kernel_live = (const struct kernel_live *)q;
 			break;
@@ -217,7 +248,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 
 	/* Give the kernel the address of our return stub and the checkpoint to stop at. */
-	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
+	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi - 3; q++) {
 		if (*q == 0x545352444C554E58ULL /* "XNULDRST" */) {
 			q[1] = kernel_mpidr != this_mpidr ? (uint64_t)(uintptr_t)&other_cpu_return_stub :
 			    (uint64_t)(uintptr_t)&loader_return_stub;
