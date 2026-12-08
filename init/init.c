@@ -149,32 +149,52 @@ synthetic_dir(const char *path)
  * Mount a cryptex on /private/preboot/Cryptexes/NAME: container C (",c=N") of md0, or, when md0 has
  * no such container (EINVAL: the RAM part of the boot is the boot volume alone), the same container
  * of the device the Darwin volume came from.  Neither: said, and a check fails.
+ *
+ * A mount that merely succeeds is not enough, though: on a board whose loader publishes no md1
+ * (the A71's), md0's container 1 is this very image's small volume (stage0 mounted it on /hakios),
+ * so the OS cryptex's first candidate mounts fine and is the wrong volume.  A cryptex carries the
+ * system's files under System/; the small image has no System/.  A candidate without it is
+ * unmounted and the next source is tried.
  */
+static int
+looks_like_cryptex(const char *at)
+{
+	char marker[256];
+	struct stat st;
+
+	strcpy(marker, at);
+	strcpy(marker + strlen(marker), "/System");
+	return stat(marker, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+}
+
 static void
 mount_cryptex(const char *name, const char *container, const char *flashdev)
 {
-	char at[64], spec[200], what[200];
-	int err;
+	char at[64], spec[2][200], what[200];
 
 	strcpy(at, join("/private/preboot/Cryptexes/", name, ""));
-	strcpy(spec, join("/dev/md0", container, ""));
-	if (mount("apfs", at, MNT_RDONLY, (void *)spec) != 0) {
-		err = errno;
-		if (err != EINVAL) {
-			printf("  the %s cryptex from %s: %s\n", name, spec, strerror(err));
+	strcpy(spec[0], join("/dev/md0", container, ""));
+	strcpy(spec[1], join(flashdev, container, ""));
+	for (int i = 0; i < 2; i++) {
+		if (mount("apfs", at, MNT_RDONLY, (void *)spec[i]) != 0) {
+			if (!(i == 0 && errno == EINVAL)) {
+				printf("  the %s cryptex from %s: %s\n", name, spec[i], strerror(errno));
+			}
+			continue;
 		}
-		strcpy(spec, join(flashdev, container, ""));
-		if (mount("apfs", at, MNT_RDONLY, (void *)spec) != 0) {
-			printf("  the %s cryptex from %s: %s\n", name, spec, strerror(errno));
-			strcpy(what, join("the ", name, " cryptex: in neither md0 nor the flash"));
-			check(0, what);
-			return;
+		if (!looks_like_cryptex(at)) {
+			printf("  %s on %s has no System/: not the %s cryptex, unmounting it\n", spec[i], at, name);
+			(void)unmount(at, 0);
+			continue;
 		}
+		strcpy(what, join("the ", name, " cryptex ("));
+		strcpy(what, join(what, spec[i], ") on "));
+		strcpy(what, join(what, at, ""));
+		check(1, what);
+		return;
 	}
-	strcpy(what, join("the ", name, " cryptex ("));
-	strcpy(what, join(what, spec, ") on "));
-	strcpy(what, join(what, at, ""));
-	check(1, what);
+	strcpy(what, join("the ", name, " cryptex: in neither md0 nor the flash"));
+	check(0, what);
 }
 
 static void

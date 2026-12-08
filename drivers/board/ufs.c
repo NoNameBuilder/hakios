@@ -764,7 +764,9 @@ ufs_is_var(dev_t dev)
 static uint64_t
 ufs_var_bytes(void)
 {
-	return ufs_part_bytes((uint32_t)ufs_write_part) - UFS_VAR_FIRST * 4096;
+	uint64_t bytes = ufs_part_bytes((uint32_t)ufs_write_part);
+
+	return bytes > UFS_VAR_FIRST * 4096 ? bytes - UFS_VAR_FIRST * 4096 : 0;
 }
 
 /* Whole blocks: through this kernel's own driver when it is in, else through the loader (flushed, read back) */
@@ -2074,7 +2076,11 @@ hakios_ufs_init(void)
 	 * on. Its writes through this kernel's own driver into that window alone (ufs_var_native=0: through the
 	 * loader), when the driver is in and knows darwin's unit.
 	 */
-	if (ufs_write_part >= 0) {
+	if (ufs_write_part >= 0 && UFS_DARWIN_BLOCKS <= UFS_VAR_FIRST) {
+		printf("ufs: darwin has no room past block %llu for a data volume: /dev/ufs_darwin_var not published\n",
+		    UFS_VAR_FIRST);
+	}
+	if (ufs_write_part >= 0 && UFS_DARWIN_BLOCKS > UFS_VAR_FIRST) {
 		uint32_t native = 1;
 
 		(void)devfs_make_node(makedev(ufs_bmajor, UFS_VAR_MINOR), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "ufs_darwin_var");
