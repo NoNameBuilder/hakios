@@ -32,13 +32,14 @@ selections, firmware inputs, partition layout, and packaging.
 
 ## Checks
 
-From the main UniXNU checkout:
+From the packaging-tool checkout (`../UniXNU` on disk; this repo is HakiOS's
+`a71/` device package):
 
 ```sh
-./unixnu defconfig a71_defconfig -D ../UniXNU-a71
-./unixnu fetch -D ../UniXNU-a71
-./unixnu status --json -D ../UniXNU-a71
-./unixnu tree -D ../UniXNU-a71
-python3 scripts/porting-record.py check --device ../UniXNU-a71
-./unixnu release --no-deps --uefi ../uefi --unique-chip-id <hex> -D ../UniXNU-a71
+./unixnu defconfig a71_defconfig -D ../hakios-devices/a71
+./unixnu fetch -D ../hakios-devices/a71
+./unixnu status --json -D ../hakios-devices/a71
+./unixnu tree -D ../hakios-devices/a71
+python3 scripts/porting-record.py check --device ../hakios-devices/a71
+./unixnu release --no-deps --uefi ../uefi --unique-chip-id <hex> -D ../hakios-devices/a71
 ```

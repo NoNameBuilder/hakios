@@ -241,18 +241,25 @@ ufs=2 root_apfs=ufs_darwin -v
   a device name under `/dev/`, not an IOMedia. The `disk0` IOMedia the kernel also publishes
   for `darwin` is for MobileGestalt's disk capacity, not the root mount.
 
-Two build pieces for this path are still missing on the A71 (host work, next):
+Both build pieces for this path now exist on the host (2026-12-08, not yet run on the phone):
 
-1. The payload ramdisk must be a Boot volume whose `/sbin/launchd` is `stage0` (or `init`
-   itself), carrying the small image's `LaunchDaemons/`, `xpc/`, `hal/` and `empty/` trees that
-   `flash_root` binds in (`hakios/darwin/userland/root26-darwin.sh` builds both images on other
-   phones).
-2. `stage0` mounts the small image from `/dev/md1`, but this loader only publishes `md1` when a
-   resident image exists (fastboot/QEMU), which the A71 has no channel for. The small image
-   must instead ride as a second container of the payload ramdisk (`/dev/md0,c=1`, the form
-   `mount_cryptex` already falls back to), and `stage0` needs that fallback. Until then a
-   direct `rootdev=disk0` boot is unproven and bypasses the cryptex grafts, so the shared cache
-   would not be found.
+1. The payload ramdisk is a Boot volume whose `/sbin/launchd` is `stage0`, with the small image
+   (init, jobs, `xpc/`, `hal/`, `empty/`) as its second container:
+   `scripts/mk-ramdisk-userdata.py` builds both containers and concatenates them
+   (8 MiB total). The binaries are the dyld-less statics (`scripts/unixthread.py` converts the
+   `ld64` output); neither image carries a dyld or a libraries tree.
+2. `stage0` tries `/dev/md1` first, then falls back to `/dev/md0,c=1` (hakios `fb20d62`): this
+   loader only publishes `md1` when a resident image exists (fastboot/QEMU), which the A71 has
+   no channel for, so here the small image rides as the payload ramdisk's second container —
+   the same `,c=N` form `mount_cryptex` uses for a device's later containers.
+
+`scripts/repack-userdata.py` puts that ramdisk into `a71.payload` and appends
+`ufs=2 root_apfs=ufs_darwin` to its cmdline; `scripts/boot-test.sh build` then packs and
+verifies the boot image. If `ufs_darwin` is not there yet, `flash_root` fails soft: it prints
+the mount error, init's own checks still run on the RAM root, and `/etc/rc`'s
+`exec /sbin/launchd.darwin` fails and halts — so this image is also a safe incremental test
+of the stage0/init path before the partition is renamed. A direct `rootdev=disk0` boot remains
+unproven and would bypass the cryptex grafts, so the shared cache would not be found.
 
 `ufs_native=1` can be added once the loader path works: it reads through the kernel's own UFS
 driver instead, with the loader only enumerating. `ufs_write=1` stays off until the data

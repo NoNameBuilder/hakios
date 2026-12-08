@@ -311,10 +311,40 @@ section per the no-QEMU rule; its non-QEMU sections up to that point passed
 
 Also corrected in `docs/darwin-root.md`: the boot path is the designed stage0/`flash_root`
 flow (`ufs=2 root_apfs=ufs_darwin`, kernel root stays the RAM Boot volume, cryptexes grafted
-from flash containers 1/2), not a direct `rootdev=disk0` mount. Missing host-side pieces,
-both recorded there: a Boot+small payload ramdisk for the A71, and a `stage0` fallback to
-`/dev/md0,c=1` because the A71 loader publishes no `md1` without a resident image. Nothing
+from flash containers 1/2), not a direct `rootdev=disk0` mount. Nothing
 has been written to the phone's flash.
+
+### Deep audit: Boot+small ramdisk, stage0 fallback, userdata boot image (2026-12-09, host only)
+
+Both pieces the previous entry recorded as missing are now built and host-verified:
+
+- `stage0` (hakios `fb20d62`) mounts `/dev/md1`, else `/dev/md0,c=1`: the A71 loader
+  publishes no `md1` (no resident-image channel), so the small image rides as container 1
+  of the payload ramdisk. Error paths print the numeric errno.
+- The payload ramdisk is that two-container image: Boot volume (`/sbin/launchd` = stage0,
+  the `flash_root` mount points) + small image (init, demo job, `/etc/rc` =
+  `exec /sbin/launchd.darwin`), 4 MiB + 4 MiB, built by the now-committed
+  `scripts/mk-ramdisk-userdata.py` / `scripts/repack-userdata.py` /
+  `scripts/unixthread.py` (hakios-devices `2e03713`). Rerunning the repo scripts
+  reproduces the installed `a71.payload` byte-identical (kernel, loader, cmdline and
+  ramdisk entries all equal).
+- `flash_root`'s failure mode read in source: if `ufs_darwin` is absent it prints the
+  mount error and returns; init's checks still run on the RAM root and `/etc/rc`'s exec
+  fails and halts. So the userdata image is a safe incremental test of stage0/init before
+  the partition is renamed.
+- Two `boot-test.sh` bugs found and fixed: it ran `verify.py payload` with a cwd-relative
+  path (now cds to its own dir), and its build step omitted the packaging tool's
+  `payload` step, so a repacked `a71.payload` silently did not reach the boot image
+  (now `build firmware payload`). Only the payload step wraps changed payloads;
+  `bootimg` alone reuses the previous `payload.img` — the first packed candidate
+  (`f495a7ce…`) still carried the old single-container ramdisk and was discarded on
+  that evidence (`strings` on `payload.img` showed no `root_apfs`).
+- Final userdata boot image: 8,888,320 bytes, sha256
+  `0c4365461ca8f31b0f77f16f291dcce7df812782d6f9470049c29e6db52a11da`.
+  `verify.py bootimg` verdict ok (ramdisk 7,440,192 bytes compressed in 128 chunks;
+  the old image's was 7,427,944). It is **not flashed**: the earlier RAM image
+  (`a9c0434b…`, timer/execve question) goes first, then the partition rename and image
+  writes (explicit go-ahead), then this one.
 
 ## Not verified
 

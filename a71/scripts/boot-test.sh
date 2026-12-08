@@ -18,12 +18,14 @@ boot_part=/dev/block/by-name/boot
 part_bytes=$((64 * 1024 * 1024)) # SM-A715F boot partition
 tmp_img=/tmp/boot-a71.img
 
+cd "$here"  # verify.py payload resolves ../../hakios/... from the cwd
+
 log() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 build() {
   log "== firmware"
-  (cd "$unixnu" && ./unixnu build firmware --uefi "$uefi" -D "$here")
+  (cd "$unixnu" && ./unixnu build firmware payload --uefi "$uefi" -D "$here")
   "$here/scripts/keys-test.sh"
   python3 "$here/scripts/verify.py" fw --uefi "$uefi"
   python3 "$here/scripts/verify.py" payload
