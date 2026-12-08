@@ -7,8 +7,10 @@ find_log_partition(void)
 {
 	static const efi_guid part_guid = EFI_PARTITION_INFO_GUID;
 	static const efi_guid blk_guid = EFI_BLOCK_IO_GUID;
-	/* "logfs" is what Samsung names it on this board; the build-time name stays first for the other boards */
-	static const char16 *const wants[] = { LOG_PARTITION, u"logfs" };
+	/* Only the build-time name: a board whose log partition is called "logfs" passes
+	 * -DLOG_PARTITION='u"logfs"'. Naming it here as well would make every Samsung board
+	 * write its log over that partition, whose format is the vendor's own (A71: never write logfs). */
+	static const char16 *const wants[] = { LOG_PARTITION };
 	efi_handle *handles;
 	uint64_t count;
 
