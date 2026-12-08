@@ -2092,7 +2092,7 @@ class Repository(unittest.TestCase):
         # arch/arm64/boot/dts/ is the emulator's board and the templates
         import files                    # (tools/, on the path: git's list, or a release's)
         tracked = files.listed(['arch/arm64/boot/dts'], root=ROOT)
-        self.assertEqual(sorted({name.split('/')[4] for name in tracked}), ['README.md', '_template', 'qemu-virt'])
+        self.assertEqual(sorted({name.split('/')[4] for name in tracked}), ['README.md', '_template', 'qemu-virt', 'redmi-note-10-je'])
 
     def test_the_tests_phones_are_valid_packages(self):
         boards.MORE_DEVICES.append(ROOT / 'workbench/devices')
