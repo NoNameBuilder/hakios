@@ -685,7 +685,13 @@ def cmd_bootimg(args) -> int:
     tree = z.unused_data
     built = fd.read_bytes()
     at = inner.find(built)
-    check(len(inner) - len(built) == 272 and at == 272,
+    # The shim length is not a constant (the A71 shim carries a sec_log marker
+    # and an icache clean, 352 bytes). What must hold is the ARM64 header
+    # contract the bootloader reads: magic at 56, and the image-size quad at
+    # offset 16 equals shim + FD, i.e. the whole inner image.
+    shim_ok = (at > 0 and len(inner) - len(built) == at and inner[56:60] == b"ARM\x64"
+               and struct.unpack_from("<Q", inner, 16)[0] == len(inner))
+    check(shim_ok,
           "shim + firmware", f"inner {len(inner)} bytes, fd at {at}")
     check(at >= 0 and inner[at:at + len(built)] == built, "embedded firmware volume",
           hashlib.sha256(built).hexdigest()[:16])
@@ -789,7 +795,10 @@ def cmd_fd(args) -> int:
           "SEC entry-argument HOB")
 
     want = [
-        ("UniXNURamDiskDxe", "75CA63AD-FBAE-4A06-92A0-F937C671251D", b"UNIXNURAMDISK: enter"),
+        # Fork (gta4lunix/UniXNU) dropped the ": enter" log line; this string
+        # is in its UniXNURamDiskDxe.c entry path and in the built .efi, and
+        # the FILE_GUID / entry-arg HOB GUID contract is unchanged.
+        ("UniXNURamDiskDxe", "75CA63AD-FBAE-4A06-92A0-F937C671251D", b"UNIXNURAMDISK: no entry argument HOB"),
         ("UniXNUDxe", "29B950CF-586D-49EA-9D71-F88645CCDAF6", b"UniXNUDxe"),
         ("DarwinBoot", "1B64AF87-8415-4B57-9B16-680D70913B9F", b"DARWINBOOT"),
     ]
@@ -1036,6 +1045,44 @@ def cmd_selftest(_args) -> int:
     return 0
 
 
+def cmd_logstore(args) -> int:
+    """The loader must never write Samsung's logfs partition on the A71.
+
+    find_log_partition() matches partition names from its wants[] table.
+    A hardcoded u"logfs" entry there made the loader write its staged log
+    over logfs block 0 on every kernel return, whatever LOG_PARTITION the
+    board was built with (the A71 rule is logfs read-only, pulls via dd).
+    Only the build-time LOG_PARTITION name may be matched; a board that
+    wants logfs writes passes -DLOG_PARTITION='u"logfs"' explicitly.
+    """
+    src = Path(args.src)
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = (src / "logstore.c").read_text()
+    except OSError as exc:
+        print(f"FAIL  logstore.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    m = re.search(r"wants\[\]\s*=\s*\{([^}]*)\}", code)
+    check(m is not None, "wants[] table found")
+    if m:
+        entries = [e.strip() for e in m.group(1).split(",") if e.strip()]
+        check(entries == ["LOG_PARTITION"], "wants[] is the build-time name only",
+              ", ".join(entries) or "empty")
+    check('u"logfs"' not in code and '"logfs"' not in code.replace('u"logfs"', ""),
+          "no logfs literal in loader code")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1076,6 +1123,10 @@ def main() -> int:
     p = sub.add_parser("sec", help="check that the SEC entry passes its argument in x0")
     p.add_argument("--efi", default=str(Path.home() / "a71/uefi/Build/a71Pkg/DEBUG_CLANGPDB/AARCH64/SiliciumPkg/Sec/Sec/DEBUG/Sec.efi"))
     p.set_defaults(func=cmd_sec)
+    p = sub.add_parser("logstore", help="check the loader never writes the logfs partition")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src"),
+                   help="hakios loader source directory")
+    p.set_defaults(func=cmd_logstore)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()

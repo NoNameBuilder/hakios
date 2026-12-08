@@ -1,5 +1,5 @@
 diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
-index 4d20855..8cbd10e 100644
+index 4d208553..94d81fa1 100644
 --- a/BootShim/BootShim.S
 +++ b/BootShim/BootShim.S
 @@ -1,3 +1,6 @@
@@ -9,7 +9,16 @@ index 4d20855..8cbd10e 100644
  _Head:
    adr   x1, _Payload    /* Set _Entry address */
    b     _Start          /* Jump to the real code */
-@@ -31,11 +34,47 @@ _CopyLoop:
+@@ -7,7 +10,7 @@ _StackBase:
+   .quad FD_BASE         /* Text Offset */
+ 
+ _StackSize:
+-  .quad FD_SIZE         /* Image Size */
++  .quad FD_SIZE + (_Payload - _Head) /* Complete shim and payload */
+   .quad 0               /* Flags */
+   .quad 0               /* Reserved */
+   .quad 0               /* Reserved */
+@@ -31,11 +34,67 @@ _CopyLoop:
    ldr   x5, =FD_BASE
  
  _Entry:
@@ -46,6 +55,26 @@ index 4d20855..8cbd10e 100644
 +  dsb   sy
 +
 +_NoLog:
++  /* Publish the copied instructions before executing them (uefi-sheng). */
++  dsb   sy
++  mrs   x9, ctr_el0
++  ubfx  x9, x9, #16, #4
++  mov   x10, #4
++  lsl   x9, x10, x9
++  sub   x10, x9, #1
++  bic   x8, x5, x10
++  ldr   x7, =FD_SIZE
++  add   x7, x5, x7
++
++_CleanLoop:
++  dc    cvac, x8
++  add   x8, x8, x9
++  cmp   x8, x7
++  b.lo  _CleanLoop
++  dsb   sy
++  ic    iallu
++  dsb   sy
++  isb
    br    x5
  
  _Dead:
@@ -58,7 +87,7 @@ index 4d20855..8cbd10e 100644
  .align 4
  
 diff --git a/Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S b/Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S
-index 0c05ffa..41ecb5b 100644
+index 0c05ffa3..41ecb5b3 100644
 --- a/Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S
 +++ b/Silicon/Silicium/SiliciumPkg/Sec/AArch64/ModuleEntryPoint.S
 @@ -13,6 +13,12 @@
@@ -97,7 +126,7 @@ index 0c05ffa..41ecb5b 100644
    // Do Infinite Spin
    b     .
 diff --git a/Silicon/Silicium/SiliciumPkg/Sec/Sec.c b/Silicon/Silicium/SiliciumPkg/Sec/Sec.c
-index 8d586b3..1ecb64d 100644
+index 8d586b35..1ecb64d7 100644
 --- a/Silicon/Silicium/SiliciumPkg/Sec/Sec.c
 +++ b/Silicon/Silicium/SiliciumPkg/Sec/Sec.c
 @@ -90,7 +90,9 @@ InitializeMemory (VOID)
@@ -143,7 +172,7 @@ index 8d586b3..1ecb64d 100644
 +  SecMain (EntryArg);
  }
 diff --git a/Silicon/Silicium/SiliciumPkg/Sec/Sec.h b/Silicon/Silicium/SiliciumPkg/Sec/Sec.h
-index 092bda0..b8bf577 100644
+index 092bda03..b8bf5779 100644
 --- a/Silicon/Silicium/SiliciumPkg/Sec/Sec.h
 +++ b/Silicon/Silicium/SiliciumPkg/Sec/Sec.h
 @@ -9,6 +9,11 @@
@@ -159,7 +188,7 @@ index 092bda0..b8bf577 100644
  SecCommonExceptionEntry (
    IN UINT32 Type,
 diff --git a/Silicon/Silicium/SiliciumPkg/Sec/Sec.inf b/Silicon/Silicium/SiliciumPkg/Sec/Sec.inf
-index 79afd19..3a0a8a9 100644
+index 79afd196..3a0a8a97 100644
 --- a/Silicon/Silicium/SiliciumPkg/Sec/Sec.inf
 +++ b/Silicon/Silicium/SiliciumPkg/Sec/Sec.inf
 @@ -52,6 +52,7 @@
@@ -171,10 +200,11 @@ index 79afd19..3a0a8a9 100644
  [Pcd]
    gEfiMdeModulePkgTokenSpaceGuid.PcdFirmwareVersionString
 diff --git a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
-index 99cd697..1764c3a 100644
+index 465be4c1..7a9d2dba 100644
 --- a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
 +++ b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
-@@ -10,4 +10,8 @@
+@@ -9,6 +9,10 @@
+ 
  [Guids]
    gSiliciumPkgTokenSpaceGuid          = { 0x055720A6, 0xA739, 0x0047, { 0xBE, 0xC1, 0x67, 0xFC, 0x38, 0x34, 0x54, 0x53 } }
 +  #
@@ -183,3 +213,4 @@ index 99cd697..1764c3a 100644
 +  gSiliciumEntryArgHobGuid            = { 0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 } }
    gUsbControllerInitGuid              = { 0x1C0CFFCE, 0xFC8D, 0x4E44, { 0x8C, 0x78, 0x9C, 0x9E, 0x5B, 0x53, 0x0D, 0x36 } }
  
+   # From https://git.codelinaro.org/clo/la/abl/tianocore/edk2/-/tree/LA.VENDOR.14.3.4.c1-18300-ANORAK.0

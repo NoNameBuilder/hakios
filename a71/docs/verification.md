@@ -444,6 +444,59 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   re-pull (read-only): `xbl` partition, stock `boot` DTB, GPT backup,
   live DTS — restoring `artifacts/` — before the firmware rebuild.
 
+## Stock BL archive restores DXE binaries; boot image rebuilt (2026-12-09)
+
+- User supplied
+  `BL_A715FXXSBDXB1_A715FXXSBDXB1_MQB77793475_REV00_user_low_ship_MULTI_CERT.tar.md5.zip`
+  (48.6 MiB). `xbl.elf.lz4` (2752506 B) decompresses to `xbl.elf`
+  sha256 `abd42e71ecc2f73148ded6aa9f17c860f3dd1d3cded9bcd660653510dc8f3500`.
+  `scripts/extract-stock-drivers.py` on it: 42 drivers extracted,
+  `missing 0`; the 42 `.efi` files under `uefi/Binaries/a71/` are gitignored
+  extracts (only `.inf`/`.depex` tracked, 84 files). `xbl.elf` copied to
+  `artifacts/android/partitions/full-20261202/xbl.elf` (the `artifacts/`
+  dir lives beside the repos; restore the rest from the phone when back).
+- Critical bug found+fixed (loader log write): `logstore.c`
+  `find_log_partition()` hardcoded `u"logfs"` as a fallback name, so on the
+  A71 (log partition `logdump` absent) the loader wrote its staged log over
+  Samsung's `logfs` block 0 on every kernel return — direct violation of the
+  never-write-logfs rule. Fix: `wants[] = { LOG_PARTITION }` only; boards
+  wanting logfs pass `-DLOG_PARTITION='u"logfs"'` at build time
+  (hakios commit local). Loader rebuilt 92160 B; UTF-16 `logfs` hits in new
+  loader.efi: 0 (old payload loader: 1), `logdump` hits: 1. New harness
+  `scripts/verify.py logstore`: verdict ok on fixed source, and on a
+  re-broken copy `FAIL wants[]... verdict: 2 mismatches` (exit 1).
+- UEFI checkout (upstream Mu-Silicium main) BootShim lacked two uefi-sheng
+  behaviours the fork packaging assumes: `_StackSize` was `FD_SIZE`, not
+  `FD_SIZE + (_Payload - _Head)`, so `./unixnu bootimg` failed with
+  `the ARM64 image header does not describe the shim plus the firmware
+  volume`; and `_Entry` had no icache clean after the FD copy loop. Both
+  ported into `uefi/patches/handoff-and-seclog.patch` (regenerated, 216
+  lines; `git apply --check` clean against the pristine checkout).
+  Manual shim compile check: len 352, magic at 56, quads
+  `(0x9fc00000, 0x300160)`, match True.
+- Two stale harness probes fixed against the fork, contracts re-verified in
+  source: `verify.py fd` probed `UNIXNURAMDISK: enter` (fork dropped it);
+  new probe `UNIXNURAMDISK: no entry argument HOB` is in
+  `UniXNURamDiskDxe.c` and the built `.efi`; FILE_GUID
+  `75CA63AD-FBAE-4A06-92A0-F937C671251D` and HOB GUID `DAEE82E6-…` unchanged.
+  `verify.py bootimg` hardcoded shim length 272; now checks the ARM64 header
+  contract (magic at 56, image-size quad == shim+FD total) instead.
+- Boot image rebuilt host-side (firmware via `boot-test.sh build`, then
+  `unixnu bootimg` after the probe fix; full `boot-test.sh build` rerun
+  still owed once CPU is free): `boot.img` 8478720 B, sha256
+  `5ce932b60c8913e59a8c50414013708531478fd0fc117d3d119aa135b8ab6e55`.
+  Verdicts verbatim: keys `all checks passed`; fw `listed: 78, disabled: 2`
+  `verdict: ok`; payload `verdict: ok` (108 DIR64); sec `verdict: ok`;
+  fd `verdict: ok`; bootimg `ok shim + firmware — inner 3146080 bytes, fd at
+  352`, `ok ramdisk geometry — logical 0x8000000 chunk 1048576 chunks 128`,
+  `verdict: ok`. FAT payload re-read: `haki.payload` 26906952 B,
+  `root_apfs=ufs_darwin bootcpu=7` hit 1, UTF-16 `logfs` hits 0.
+  Caveat unchanged: appended DTB is 2748 B, compiled from this repo's
+  `dts/a71.dts`, NOT the stock 388050 B DTB (lost; BL archive has no boot
+  image). Do not flash-test until a stock DTB is pulled (device boot
+  partition or AP firmware) and bootimg is rebuilt with it. No device was
+  attached (`adb devices` empty); nothing flashed.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
