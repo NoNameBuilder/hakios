@@ -364,6 +364,27 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   loader and UEFI fixes above; `boot-test.sh build` EXIT=0, all verdicts ok).
   Still not flashed: RAM image `a9c0434b…` first (timer/execve question), then the
   partition rename and writes on explicit go-ahead, then this one.
+- Cryptex mount collision (2026-12-09): `init/init.c mount_cryptex` accepted any
+  APFS mount from `md0,c=1`; on the A71 that container is the small hakios image
+  (no md1), so the OS cryptex would have been the small image and the shared
+  cache never found. Fixed: candidate must contain `System/`, else unmount
+  (libmini SYS 159) and try flash. Userdata image with fix sha256
+  `2eb898704b1b90c27c61fd717a7dfa4c15da48a489a3f919b478c479eb59f877`.
+- Storage gate re-verified vs GPT backup (GUIDs, LBA 2475264–31218654,
+  write-first 2042368); libmini `usleep` borrow correct by u64 wraparound.
+- `thread_userstack` STATE64 cast fixed (`status.c:2386` read sp at offset 52
+  instead of 248). `kernel/verify.sh` verdict: `ok: xnu-12377.121.6 + 206
+  overlay files + 7 patches assemble and export back unchanged`. Rebuilt kernel
+  disassembly: STATE64 branch `ldr x8, [x2, #0xf8]`. Image with fix sha256
+  `4852a95418e83a54881cade26dff3636cb5171fdfc221aa0481a4adfc88f5f56`.
+- Recovery note (2026-12-09): the whole `a71/` tree was deleted on the host and
+  both checkouts re-cloned from GitHub (`common 4e77fac5`, `devices ce1004d1`);
+  the four local-only commits above were reapplied by hand (hakios `648380fd`,
+  `f8ca4a1`). Lost with the tree: `artifacts/` (partition backups — GPT values
+  above survive in `board.dts`/docs), the uefi checkout, xnu tree+deps,
+  `tmp/ios-check` images (re-extractable from oneios-delivery tar), built
+  payload/boot images. Nothing was flashed from the lost tree unrecorded:
+  images `a9c0434b…`, `729168f8…`, `2eb89870…`, `4852a954…` hashes recorded here.
 
 ## Not verified
 
