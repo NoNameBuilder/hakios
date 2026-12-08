@@ -1,0 +1,70 @@
+diff --git a/scripts/unixnu/payload.py b/scripts/unixnu/payload.py
+index 4edec4d5..4fde13c5 100644
+--- a/scripts/unixnu/payload.py
++++ b/scripts/unixnu/payload.py
+@@ -208,11 +208,65 @@ def compressor(ctx):
+     raise Error('[payload] compress needs EDK II BaseTools: pass --uefi/--edk2 or set UNIXNU_COMPRESSOR')
+ 
+ 
++def build_hakios_only(ctx, spec, hakios):
++    """HakiOS-only payload: EFI/HakiOS files plus a menu whose one entry starts
++    HakiShim from the firmware volume (board.toml [payload.hakios] only = true).
++    No UniXNU kernel, ADT or Data seed goes into the volume. The loader itself
++    travels inside haki.payload (its first XNUP entry); the loose loader.efi
++    copy is packed too for inspection, HakiShim does not read it."""
++    payload = expand(ctx.device / hakios['payload']) if not Path(hakios['payload']).is_absolute() else Path(hakios['payload'])
++    if not payload.is_file():
++        raise Error(f'hakios payload not found: {payload}')
++    loader = None
++    if hakios.get('loader'):
++        loader = expand(ctx.device / hakios['loader']) if not Path(hakios['loader']).is_absolute() else Path(hakios['loader'])
++        if not loader.is_file():
++            raise Error(f'hakios loader not found: {loader}')
++    out, image, report = paths(ctx)
++    stage = out / 'stage'
++    shutil.rmtree(stage, ignore_errors=True)
++    hos = stage / 'EFI/HakiOS'
++    hos.mkdir(parents=True)
++    shutil.copyfile(payload, hos / 'haki.payload')
++    if loader:
++        shutil.copyfile(loader, hos / 'loader.efi')
++    theme = (getattr(ctx.args, 'boot_menu_theme', None) or os.environ.get('UNIXNU_BOOT_MENU_THEME') or spec.get('boot_menu_theme') or 'default').lower()
++    if theme not in ('default', 'oc-like'):
++        raise Error(f'boot_menu_theme must be default or oc-like, got {theme!r}')
++    ui_block = f'[ui]\ntheme = "{theme}"\n' if theme != 'default' else ''
++    config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "hakios"\n{ui_block}[kits]\nautoload = false\n'
++              f'[[entry]]\nid = "hakios"\ntitle = {json.dumps(hakios.get("title", "HakiOS"))}\ntype = "efi"\n'
++              f'path = "fv:{hakios["shim_guid"]}"\n'
++              '[[entry]]\nid = "reset"\ntitle = "Restart"\ntype = "action"\naction = "reset"\n'
++              '[[entry]]\nid = "shutdown"\ntitle = "Power off"\ntype = "action"\naction = "shutdown"\n')
++    if spec.get('tools'):
++        config += '[[entry]]\nid = "tools"\ntitle = "Tools"\ntype = "action"\naction = "tools"\n'
++    (stage / 'EFI/UniXNU').mkdir(parents=True, exist_ok=True)
++    (stage / 'EFI/UniXNU/unixnu.toml').write_text(config)
++    for path in [stage, *stage.rglob('*')]:
++        os.utime(path, (EPOCH, EPOCH))
++    size = int(spec.get('size_mib', 192))
++    content = sum(p.stat().st_size for p in stage.rglob('*') if p.is_file())
++    if content > size * 1024 * 1024:
++        raise Error(f'the payload files take {content >> 20} MiB; raise size_mib (now {size}) in board.toml [payload]')
++    write_volume(stage, image, spec.get('volume', 'UNIXNU')[:11], size)
++    data_report = {'hakios_payload_sha256': sha256_file(payload),
++                   'hakios_loader_sha256': sha256_file(loader) if loader else None,
++                   'payload_sha256': sha256_file(image), 'payload_bytes': image.stat().st_size,
++                   'hardware_tested': False}
++    report.write_text(json.dumps(data_report, indent=2) + '\n')
++    shutil.rmtree(stage)
++    log(f'payload: {image} ({image.stat().st_size >> 20} MiB)')
++    return image
++
++
+ def build(ctx, kernel=None):
+     log('payload')
+     spec = ctx.board.get('payload')
+     if not spec:
+         raise Error('board.toml has no [payload]')
++    if spec.get('hakios', {}).get('only'):
++        return build_hakios_only(ctx, spec, spec['hakios'])
+     compression = spec.get('compress')
+     args = ctx.args
+     kernel = expand(kernel or getattr(args, 'kernel', None) or ctx.work / 'kernel/kernel.macho')

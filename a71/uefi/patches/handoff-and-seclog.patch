@@ -174,14 +174,12 @@ diff --git a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec b/Silicon/Silicium/Sil
 index 99cd697..1764c3a 100644
 --- a/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
 +++ b/Silicon/Silicium/SiliciumPkg/SiliciumPkg.dec
-@@ -9,6 +9,10 @@
- 
+@@ -10,4 +10,8 @@
  [Guids]
    gSiliciumPkgTokenSpaceGuid          = { 0x055720A6, 0xA739, 0x0047, { 0xBE, 0xC1, 0x67, 0xFC, 0x38, 0x34, 0x54, 0x53 } }
 +  #
 +  # SEC publishes the previous stage's x0 (device tree address) here.
 +  #
 +  gSiliciumEntryArgHobGuid            = { 0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 } }
+   gUsbControllerInitGuid              = { 0x1C0CFFCE, 0xFC8D, 0x4E44, { 0x8C, 0x78, 0x9C, 0x9E, 0x5B, 0x53, 0x0D, 0x36 } }
  
- [Protocols]
-   gKeypadDeviceProtocolGuid           = { 0xA412C1AC, 0x0295, 0x4AE3, { 0xB5, 0x9F, 0x52, 0x23, 0x1F, 0x26, 0x55, 0x4D } }

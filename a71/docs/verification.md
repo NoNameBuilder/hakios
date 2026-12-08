@@ -401,6 +401,49 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   a71 build does not use it). `artifacts/` (xbl.elf, live.dts, partition
   backups) remains lost; GPT values survive in `board.dts`/docs above.
 
+## Boot-image rebuild after tree deletion (2026-12-09, host only)
+
+- Packaging tool is `gta4lunix/UniXNU` `main` (`5bf5fe8d`), not Droid-VM:
+  only the fork has `soc` feed kind, schema-2 ADT, and `uefi-chunks` bootimg
+  ramdisk encoding. Twelve submodule pins there were force-pushed away
+  upstream (ArmCpu, ArmDTPlatform, ArmVirtPlatform, DarwinBoot,
+  GopFramebuffer, SoftwareAES, kits/AdrenoFirmware, AdrenoPM4, AirNir,
+  ArmSmmu4K, VerifiedRoot, XnuPrelink); repinned to remote HEADs in the local
+  UniXNU clone only (staged, uncommitted; pins not recorded upstream).
+- Hakios-only payload support was a lost local patch; rewritten minimally in
+  the UniXNU clone (`build_hakios_only` in `scripts/unixnu/payload.py`,
+  70-line diff saved as `scripts/unixnu-payload-hakios.patch` in this repo).
+  Resulting FAT payload verified with mtools: volume `A71ENTRY`,
+  `EFI/HakiOS/haki.payload` 26907464 B, `EFI/HakiOS/loader.efi` 92672 B,
+  `EFI/UniXNU/unixnu.toml` 435 B with the single `hakios` efi entry
+  `fv:64478724-56DA-44F8-A2D8-0ADCE48D4F4D`, `timeout = -1`.
+- UEFI checkout is upstream `Project-Silicium/Mu-Silicium` `main`
+  (`f00902f7`), whose `BootShim.S` blob `4d20855` matches the preimage of
+  `uefi/patches/handoff-and-seclog.patch`. The `SiliciumPkg.dec` hunk context
+  was stale (upstream added `gUsbControllerInitGuid`); fixed in the patch.
+  `scripts/install-uefi-platform.py` then applies cleanly:
+  `applied handoff-and-seclog.patch`.
+- Firmware build is BLOCKED on lost stock DXE binaries: `EnvDxe.efi` and the
+  other prebuilt PE32 files under `uefi/Binaries/a71/` were untracked
+  extracts from the stock `xbl.img` and died with the deleted tree (only
+  `.inf`/`.depex` are tracked). Build error verbatim:
+  `EnvDxe.efi is not found in packages path`. No copy exists on this host
+  (bounded search; the only other `xbl.img` is SM-S931B, wrong device).
+  Recovery needs a read-only pull of the `xbl` partition from the phone,
+  then `scripts/extract-stock-drivers.py`.
+- The appended stock DTB (`scripts/a71-stock-dtb.dtb`, 388050 B from the
+  stock boot image) is likewise lost with `artifacts/`. A DTB compiled from
+  this repo's own `dts/a71.dts` + `socs/sm7150/dts/sm7150.dtsi` (2.6 KiB,
+  `dtc -I dts -O dtb -i socs/sm7150/dts -i dts dts/a71.dts`) is a labelled
+  substitute only: the fork bootimg patches `/chosen` initrd nodes into
+  whatever DTB is supplied, but this is NOT the hardware-confirmed stock
+  DTB and must be replaced by a re-pulled stock DTB before any flash test.
+  sm7150-mainline DTS was tried for size and discarded at user direction;
+  no mainline values are in the boot path.
+- No image was built or flashed this cycle. Next device session must first
+  re-pull (read-only): `xbl` partition, stock `boot` DTB, GPT backup,
+  live DTS — restoring `artifacts/` — before the firmware rebuild.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
