@@ -385,6 +385,21 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `tmp/ios-check` images (re-extractable from oneios-delivery tar), built
   payload/boot images. Nothing was flashed from the lost tree unrecorded:
   images `a9c0434b…`, `729168f8…`, `2eb89870…`, `4852a954…` hashes recorded here.
+- Recovery rebuild (2026-12-09, after the deletion): checkouts restored
+  (`hakios`, `hakios-devices`, `UniXNU`, Mu-Silicium fork `uefi-sheng` +
+  submodules Mu/Mu_OEM_Sample/Mu_Basecore/Silicon). iOS 16.5 images
+  re-extracted, sha256 match records exactly. Identity blob recovered by
+  HTTP range-extraction of `DeviceTree.j120ap.im4p` from iPadOS 17.7.11 IPSW
+  (6.8 GB file, zip64 central directory); blob 3972 bytes, exact pre-deletion
+  size. Kernel rebuilt (18421856 B, STATE64 disassembly `ldr x8, [x2, #0xf8]`),
+  loader rebuilt with real identity (92672 B), init/child/stage0/var_store
+  rebuilt to identical pcs (`0x10000bbb4`/`0x1000052d4`/`0x1000052fc`/
+  `0x100009330`), ramdisk 8388608 B (Boot 4194304 + small 4194304), payload
+  26907464 B with identical entry sizes, `verify.py payload` verdict ok.
+  UniXNU submodule `drivers/NativeMetal` pinned commit was force-pushed away
+  upstream; repinned locally to HEAD `e6fc480` (external tool checkout only,
+  a71 build does not use it). `artifacts/` (xbl.elf, live.dts, partition
+  backups) remains lost; GPT values survive in `board.dts`/docs above.
 
 ## Not verified
 
