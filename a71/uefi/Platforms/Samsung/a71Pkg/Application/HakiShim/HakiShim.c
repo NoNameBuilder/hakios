@@ -39,7 +39,6 @@
 #include <Library/SerialPortLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
-#include <Protocol/LoadedImage.h>
 #include <Protocol/SimpleFileSystem.h>
 
 //
@@ -51,7 +50,6 @@
 #define HAKIOS_PAYLOAD_MAX   (0x04000000ULL)
 
 #define HAKIOS_PAYLOAD_PATH  L"\\EFI\\HakiOS\\haki.payload"
-#define HAKIOS_LOADER_PATH   L"\\EFI\\HakiOS\\loader.efi"
 
 //
 // The screen cannot scroll back and a hang leaves only the last line.  Every
@@ -206,7 +204,27 @@ ReadPayload (
   }
 
   Trace ("payload: read begin");
-  Status = File->Read (File, &Size, (VOID *)(UINTN)Base);
+  {
+    UINTN  Off;
+
+    Off = 0;
+    while (Off < Size) {
+      UINTN  Chunk;
+
+      Chunk  = Size - Off;
+      Status = File->Read (File, &Chunk, (VOID *)(UINTN)(Base + Off));
+      if (EFI_ERROR (Status) || (Chunk == 0)) {
+        break;
+      }
+
+      Off += Chunk;
+    }
+
+    if (!EFI_ERROR (Status) && (Off != Size)) {
+      Status = EFI_INVALID_PARAMETER;
+    }
+  }
+
   File->Close (File);
   if (EFI_ERROR (Status)) {
     gBS->FreePages (Base, Pages);
@@ -225,9 +243,9 @@ ReadPayload (
 
 //
 // The XNUP payload carries the very loader this shim starts, as its first
-// entry.  LoadImage gets that in-memory copy and no file path at all: an
-// in-memory image needs no device path, and skipping it also skips the volume
-// lookup and the FAT read that stopped an earlier build at "LoadImage begin".
+// entry.  StartLoaderMapped maps that in-memory copy by hand; no file path,
+// volume lookup or FAT read for the loader itself (the second read is what
+// stopped an earlier build at "LoadImage begin").
 //
 #define HAKIOS_XNUP_MAGIC  0x50554E58U  /* "XNUP" */
 #define HAKIOS_XNUP_HEADER 24U          /* 16-byte name, length, reserved */
@@ -325,10 +343,31 @@ StartLoaderMapped (
   Coff = (EFI_IMAGE_FILE_HEADER *)((UINT8 *)Loader + Dos->e_lfanew + sizeof (UINT32));
   Opt  = (EFI_IMAGE_OPTIONAL_HEADER64 *)((UINT8 *)Coff + sizeof (EFI_IMAGE_FILE_HEADER));
   if ((Coff->Machine != 0xAA64) || // IMAGE_FILE_MACHINE_ARM64
-      (Opt->Magic != EFI_IMAGE_NT_OPTIONAL_HDR64_MAGIC))
+      (Opt->Magic != EFI_IMAGE_NT_OPTIONAL_HDR64_MAGIC) ||
+      (Coff->SizeOfOptionalHeader < sizeof (EFI_IMAGE_OPTIONAL_HEADER64)))
   {
     Trace ("loader: not a PE32+ AArch64 image (machine %x magic %x)", Coff->Machine, Opt->Magic);
     return EFI_UNSUPPORTED;
+  }
+
+  //
+  // Every table read below stays inside the entry's own bytes, and the image
+  // is capped at the payload window: a corrupt header must fail here, not
+  // copy or relocate wild while mapping.
+  //
+  {
+    UINTN  SecOff;
+
+    SecOff = (UINTN)Dos->e_lfanew + sizeof (UINT32) + sizeof (EFI_IMAGE_FILE_HEADER) +
+             Coff->SizeOfOptionalHeader;
+    if ((SecOff > LoaderSize) ||
+        ((UINTN)Coff->NumberOfSections * sizeof (EFI_IMAGE_SECTION_HEADER) > LoaderSize - SecOff) ||
+        (Opt->SizeOfHeaders > LoaderSize) ||
+        (Opt->SizeOfImage == 0) || (Opt->SizeOfImage > HAKIOS_PAYLOAD_MAX))
+    {
+      Trace ("loader: headers/sections past the %u-byte entry, or image size %x absurd", (UINT32)LoaderSize, Opt->SizeOfImage);
+      return EFI_INVALID_PARAMETER;
+    }
   }
 
   Trace (
@@ -359,7 +398,9 @@ StartLoaderMapped (
   Section = (EFI_IMAGE_SECTION_HEADER *)((UINT8 *)Opt + Coff->SizeOfOptionalHeader);
   for (Index = 0; Index < Coff->NumberOfSections; Index++) {
     if ((Section[Index].SizeOfRawData > 0) &&
-        ((UINTN)Section[Index].PointerToRawData + Section[Index].SizeOfRawData <= LoaderSize))
+        ((UINTN)Section[Index].PointerToRawData + Section[Index].SizeOfRawData <= LoaderSize) &&
+        ((UINTN)Section[Index].VirtualAddress <= Opt->SizeOfImage) &&
+        ((UINTN)Section[Index].SizeOfRawData <= Opt->SizeOfImage - Section[Index].VirtualAddress))
     {
       CopyMem (
         (VOID *)((UINTN)Base + Section[Index].VirtualAddress),
@@ -381,6 +422,15 @@ StartLoaderMapped (
     Trace ("loader: reloc dir va=%x size=%x delta=%x", Dir->VirtualAddress, Dir->Size, (UINT64)Delta);
     if ((Dir->VirtualAddress == 0) || (Dir->Size == 0)) {
       Trace ("loader: no relocation directory but delta != 0");
+      gBS->FreePages (Base, Pages);
+      return EFI_UNSUPPORTED;
+    }
+
+    if (((UINTN)Dir->VirtualAddress > Opt->SizeOfImage) ||
+        ((UINTN)Dir->Size > Opt->SizeOfImage - Dir->VirtualAddress))
+    {
+      Trace ("loader: relocation directory past the image: refusing");
+      gBS->FreePages (Base, Pages);
       return EFI_UNSUPPORTED;
     }
 
@@ -392,7 +442,9 @@ StartLoaderMapped (
       UINTN   Count;
       UINTN   At;
 
-      if (Reloc->SizeOfBlock < sizeof (EFI_IMAGE_BASE_RELOCATION)) {
+      if ((Reloc->SizeOfBlock < sizeof (EFI_IMAGE_BASE_RELOCATION)) ||
+          ((UINTN)Reloc->SizeOfBlock > (UINTN)(RelocEnd - (UINT8 *)Reloc)))
+      {
         break;
       }
 
@@ -401,8 +453,16 @@ StartLoaderMapped (
       for (At = 0; At < Count; At++) {
         if ((Entry16[At] >> 12) == EFI_IMAGE_REL_BASED_DIR64) {
           UINT64  *Target;
+          UINTN   AtVa;
 
-          Target  = (UINT64 *)((UINTN)Base + Reloc->VirtualAddress + (Entry16[At] & 0xFFF));
+          AtVa    = (UINTN)Reloc->VirtualAddress + (Entry16[At] & 0xFFF);
+          if ((AtVa > Opt->SizeOfImage) || (sizeof (UINT64) > Opt->SizeOfImage - AtVa)) {
+            Trace ("loader: relocation target past the image: refusing");
+            gBS->FreePages (Base, Pages);
+            return EFI_UNSUPPORTED;
+          }
+
+          Target  = (UINT64 *)((UINTN)Base + AtVa);
           *Target = (UINT64)((INT64)*Target + Delta);
           Fixed++;
         }
@@ -420,6 +480,13 @@ StartLoaderMapped (
   Entry  = (LOADER_ENTRY)((UINTN)Base + Opt->AddressOfEntryPoint);
   Status = Entry (ImageHandle, gST);
   Trace ("loader: entry returned %r", Status);
+
+  //
+  // The loader is done. Free its pages so a retry from the menu can claim
+  // the fixed address again instead of failing AllocateAddress on our own
+  // earlier mapping.
+  //
+  gBS->FreePages (Base, Pages);
   return Status;
 }
 
@@ -471,6 +538,7 @@ HakiShimEntry (
   Status = ReadPayload (Root, &Payload, &PayloadSize);
   if (!EFI_ERROR (Status)) {
     Status = StartLoader (ImageHandle, Payload, PayloadSize);
+    gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Payload, EFI_SIZE_TO_PAGES (PayloadSize));
   }
 
   Root->Close (Root);

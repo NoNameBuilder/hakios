@@ -189,6 +189,10 @@ PowerRead (
   *Pressed = 0xFF;
   Status   = mPon->GetPonRtStatus (0, 0, Pressed);
   TraceRead (0, "power", Status, *Pressed, (*Pressed != 0xFF) ? (*Pressed != 0) : 0);
+  if (!EFI_ERROR (Status) && (*Pressed == 0xFF)) {
+    return EFI_NOT_READY;  // success without a value: never read as pressed
+  }
+
   return Status;
 }
 
@@ -211,6 +215,10 @@ VolumeDownRead (
   *Pressed = 0xFF;
   Status   = mPon->GetPonRtStatus (0, 1, Pressed);
   TraceRead (1, "voldn", Status, *Pressed, (*Pressed != 0xFF) ? (*Pressed != 0) : 0);
+  if (!EFI_ERROR (Status) && (*Pressed == 0xFF)) {
+    return EFI_NOT_READY;  // success without a value: never read as pressed
+  }
+
   return Status;
 }
 
@@ -242,6 +250,10 @@ VolumeUpRead (
   TraceRead (2, "volup", Status, Level, (Status == EFI_SUCCESS) ? ((Level != 1) ? 1 : 0) : 0);
   if (EFI_ERROR (Status)) {
     return Status;
+  }
+
+  if (Level == 0xFF) {
+    return EFI_NOT_READY;  // untouched sentinel: never read as pressed
   }
 
   *Pressed = (Level != 1) ? 1 : 0;

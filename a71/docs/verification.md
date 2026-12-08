@@ -346,6 +346,25 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   (`a9c0434b…`, timer/execve question) goes first, then the partition rename and image
   writes (explicit go-ahead), then this one.
 
+- Loader/UEFI deep audit (2026-12-09, host-only): `ufs=2` without `bootcpu=` put the
+  kernel on the loader's own core, where the block service (the loader core's watch
+  loop) can never answer it — 20 s timeout, storage off. The loader now picks the
+  nearest off core itself; the payload also carries explicit `bootcpu=7`.
+  DT writer depth/name/padded bounds and the return-slot/kernel-live scans are
+  bounded. HakiShim's manual PE map now bounds headers, sections and relocations
+  against the image, reads the payload in a loop, and frees its fixed-address pages
+  so a menu retry can re-enter; A71KeysDxe no longer reads an untouched `0xFF`
+  sentinel as a press. `verify.py fw` had three harness holes: the assembled-tree
+  search was one directory short (4 INFs unresolved, 73 listed instead of 77),
+  unresolved enabled INFs did not fail the verdict, and `!else`/inactive `!if`
+  branches in `DXE.inc` were never checked (SimpleFbDxe unlisted, the two banned
+  drivers unchecked). Now: 78 listed, 2 disabled, verdict ok.
+- Superseding userdata boot image: sha256
+  `729168f828138af7a8fdefef7c1f6fc436cef81144d62ef256792ae2029cb366` (carries the
+  loader and UEFI fixes above; `boot-test.sh build` EXIT=0, all verdicts ok).
+  Still not flashed: RAM image `a9c0434b…` first (timer/execve question), then the
+  partition rename and writes on explicit go-ahead, then this one.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

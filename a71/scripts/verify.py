@@ -155,14 +155,19 @@ def listed_infos(inc: Path, defines: dict) -> list[tuple[str, bool]]:
             expr = line[4:]
             m = re.fullmatch(r"\$\((\w+)\)\s*==\s*(\w+)", expr)
             cond = bool(m) and defines.get(m.group(1)) == m.group(2)
-            stack.append(active)
+            stack.append((active, cond))
             active = active and cond
             continue
+        if line.startswith("!else"):
+            if stack:
+                parent, cond = stack[-1]
+                active = parent and not cond
+            continue
         if line.startswith("!endif"):
-            active = stack.pop() if stack else True
+            active = stack.pop()[0] if stack else True
             continue
         enabled = line.startswith("INF ") and active
-        if enabled or line.startswith("# INF "):
+        if line.startswith("INF ") or line.startswith("# INF "):
             out.append((line.split("INF ", 1)[1], enabled))
     return out
 
@@ -185,7 +190,12 @@ def cmd_fw(args) -> int:
     # only place their INFs exist. Without it the loader stack was never checked.
     tree = Path(args.tree).resolve() if args.tree else None
     if tree is None:
-        found = sorted((dev.parent / "UniXNU/out/a71").glob("*/a71/tree"))
+        # dev is <root>/hakios-devices/a71; the packaging tool is a sibling of
+        # the uefi checkout under <root>. (dev.parent alone is hakios-devices,
+        # one level short: that hid the four UniXNU/DarwinBoot INFs for weeks.)
+        found = sorted((dev.parent.parent / "UniXNU/out/a71").glob("*/a71/tree"))
+        if not found:
+            found = sorted((uefi.parent / "UniXNU/out/a71").glob("*/a71/tree"))
         tree = found[-1] if found else None
 
     roots = [uefi, uefi / "Mu_Basecore", uefi / "Common/Mu",
@@ -197,13 +207,17 @@ def cmd_fw(args) -> int:
         roots.append(tree / "package")
         roots += [p for p in (tree / "drivers").glob("*") if p.is_dir()]
 
-    want, banned = [], []
+    want, banned, missing = [], [], []
     for rel, enabled in listed_infos(pkg / "Include/DXE.inc", defines):
         inf = next((r / rel for r in roots if (r / rel).is_file()), None)
         if inf is None and tree is not None and tree.is_dir():
             inf = next(iter(tree.rglob(rel)), None)
         if inf is None:
-            print(f"FAIL unresolved INF (not in the tree or the checkout): {rel}")
+            if enabled:
+                print(f"FAIL unresolved INF (not in the tree or the checkout): {rel}")
+                missing.append(rel)
+            else:
+                print(f"skip disabled INF not in tree: {rel}")
             continue
         guid = inf_guid(inf)
         if guid is None:
@@ -211,7 +225,7 @@ def cmd_fw(args) -> int:
             continue
         (want if enabled else banned).append((rel, guid))
 
-    missing = [n for n, g in want if guid_bytes(g) not in blob]
+    missing += [n for n, g in want if guid_bytes(g) not in blob]
     stale = [n for n, g in banned if guid_bytes(g) in blob]
     for n in missing:
         print(f"FAIL missing from FV: {n}")
