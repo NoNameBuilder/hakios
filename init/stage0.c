@@ -7,6 +7,11 @@
  * in the small image that travels with the kernel (the second RAM disk,
  * /dev/md1), an APFS container (tools/apfs/mkapfs.py). This program
  * mounts it on /hakios and hands over.
+ *
+ * A loader with no resident-image channel (the A71's: no fastboot gadget)
+ * never publishes /dev/md1. There the small image rides as the second
+ * container of the payload ramdisk itself, mounted as /dev/md0,c=1 (the
+ * form init's mount_cryptex already uses for a device's later containers).
  */
 #include "mini.h"
 
@@ -24,11 +29,12 @@ main(int argc, char **argv, char **envp)
 		close(fd);
 	}
 
-	if (mount("apfs", "/hakios", MNT_RDONLY, (void *)"/dev/md1") != 0) {
-		printf("stage0: cannot mount /dev/md1 on /hakios: %s\n", strerror(errno));
+	if (mount("apfs", "/hakios", MNT_RDONLY, (void *)"/dev/md1") != 0 &&
+	    mount("apfs", "/hakios", MNT_RDONLY, (void *)"/dev/md0,c=1") != 0) {
+		printf("stage0: cannot mount the small image (md1 or md0,c=1) on /hakios: error %d\n", errno);
 	} else {
 		execve(init_argv[0], init_argv, envp);
-		printf("stage0: cannot run %s: %s\n", init_argv[0], strerror(errno));
+		printf("stage0: cannot run %s: error %d\n", init_argv[0], errno);
 	}
 	reboot(0x08 /* RB_HALT */);
 	return 1;
