@@ -2849,6 +2849,42 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Candidate from the previous build22
   image remains current (`tmp/boot-3c609811.img`).
 
+## IMU area-6 audit: orientation index, mount, scales (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/imu.c` (1070 lines);
+  contracts `orientation_core.h` (detector returns), `sensors_core.h`,
+  `sensor_axes_core.h` (mount/scale), `lsm6dso_core.h`/`bmi160_core.h`
+  (range tables), `tlmm.h` (pin offsets), `boards.py` imu validation
+  (pins distinct 0..255, address 0x08..0x77, full_scale in set,
+  mounting a permutation).
+- Candidates examined, disproven with numbers:
+  - `orientation_names[now]`: `orient_update` returns only
+    `d->current`; current is set from ORIENT_UNKNOWN or candidate ∈
+    {FACE_UP 5, FACE_DOWN 6, LANDSCAPE 3/4, PORTRAIT 1/2, current} —
+    always 0..6 inside the 7-entry table.
+  - `sensor_mount_ok` `seen[axis]`: axis is `uint8_t`, so `> 2`
+    refuses every invalid value 3..255; no negative index exists.
+    boards.py generates only axis permutations of 0..2.
+  - `sensor_to_darwin` division: accel den = counts_per_g(range) ∈
+    {16384, 8192, 4096, 2048} for every code either chip's `range()`
+    returns (tables match 1:1); gyro den is the constant
+    180·113·1000. No zero denominator reachable.
+  - `regs_read` buffers: count 1 into 1-byte locals at every call
+    site except `sample()`'s count 12 into `out[OUTPUT_BYTES]`.
+  - sysctl texts: accel worst "%d %d %d" = 35 chars < 48; sample's
+    second snprintf gated on the first length.
+  - pins: board-validated 0..255 distinct; GPIO offset
+    0x1000·255+4 = 0xff004 < TLMM_SIZE 0x100000.
+  - LSM6DSO reset wait bounded at waited==10 with read-failure exit;
+    BMI160 loops bounded by their *_MS constants (small products).
+- Harness `tmp/work/imu_audit_test.py` (kept): `HARNESS ok`,
+  `verdict: ok`. Host workbench (kernel-view setup in
+  `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `imu_driver_test` 62 scenarios ok; `orientation_test` 27 checks,
+  0 failed; `sensor_axes_test` 27 checks, 0 failed; `sensors_test`
+  6 checks, 0 failed.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
