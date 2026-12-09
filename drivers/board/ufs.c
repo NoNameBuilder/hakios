@@ -1433,6 +1433,9 @@ ufs_bench(__unused void *arg, __unused wait_result_t wr)
 	}
 	if (dst == NULL || part == BLOCK_MAX_PARTS) {
 		printf("ufs: bench: no partition darwin, or no memory\n");
+		if (dst != NULL) {
+			kfree_data(dst, ufs_buffer_size);
+		}
 		return;
 	}
 	for (unsigned z = 0; z < sizeof(sizes) / sizeof(sizes[0]); z++) {
@@ -1704,6 +1707,15 @@ ufs_native_check(void)
 	ufs_cmp_x = kalloc_data(UFS_CMP_BUFFER, Z_WAITOK);
 	ufs_cmp_y = kalloc_data(UFS_CMP_BUFFER, Z_WAITOK);
 	if (h == NULL || ufs_cmp_x == NULL || ufs_cmp_y == NULL) {
+		if (h != NULL) {
+			kfree_data(h, 4096);
+		}
+		if (ufs_cmp_x != NULL) {
+			kfree_data(ufs_cmp_x, UFS_CMP_BUFFER);
+		}
+		if (ufs_cmp_y != NULL) {
+			kfree_data(ufs_cmp_y, UFS_CMP_BUFFER);
+		}
 		printf("ufs: native check: no memory\n");
 		return;
 	}
