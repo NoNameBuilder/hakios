@@ -3088,6 +3088,37 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `verdict: ok`.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## SCMI-perf area-6 audit: shmem words, domains (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/scmi_perf.c` (321 lines);
+  callers `thermal.c` (domain/set wrappers), `boards.py`
+  scmi_perf generation (driver itself refuses bad doorbell).
+- Candidates examined, disproven with numbers:
+  - Request words: `nin > SCMI_WORDS` (25) refused; writes at
+    `0x1c+4i` for i<25 end at 0x7c, inside the 0x80 shmem.
+  - Answer words: length gate 8..0x68, 4-aligned ⇒ words ≤24;
+    reads at `0x20+4i` end at 0x7c. Copy bounded by
+    `min(nout, words)`; every caller's nout matches its buffer
+    (1/1/4/1/2/0).
+  - `words` out-param: set only on the path returning the
+    firmware status; every read is gated in the same expression
+    (`status != 0 || words < 1` / `== 0 && words >= n`), so it
+    is never read after an early-return channel error.
+    `attr[]`/`level`/`limits` reads likewise gated (attr[2..3]
+    additionally on `words >= 4`).
+  - Domain arrays [4]: count capped by
+    `MIN(attrs & 0xffff, 4)`; stores only as a prefix
+    (`domain == scmi_domains`); both exported entry points
+    refuse `domain >= scmi_handed`. Internal `scmi_set` relies
+    on its two bounded callers (init prefix loop, wrapper).
+  - Doorbell offset refused when > mailbox−4 or unaligned,
+    before any ring; shmem/mailbox bases must be nonzero.
+- Harness `tmp/work/scmi_perf_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `scmi_perf_test` 37 scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
