@@ -1392,6 +1392,34 @@ set_times(const struct entry *e)
 static char not_made_dir[MAX_PATH];
 
 /*
+ * Every directory on the way to path (the global) below ROOT is a real directory here, not a
+ * symbolic link: whole_path keeps the name inside ROOT, but a link made by an earlier entry of
+ * this same archive (or one the skeleton put there) as a parent component would carry the
+ * creation out of ROOT -- O_NOFOLLOW on the final name does not stop that. An entry whose
+ * parents are not all directories here is read past, not made.
+ */
+static int
+parents_are_dirs(void)
+{
+	size_t rootlen = sizeof(ROOT) - 1;
+
+	for (size_t i = rootlen + 1; path[i] != 0; i++) {
+		if (path[i] == '/') {
+			struct stat st;
+			int ok;
+
+			path[i] = 0;
+			ok = lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+			path[i] = '/';
+			if (!ok) {
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
+
+/*
  * One entry out of the archive and into /private/var. make: with 0, the entry is only read past
  * (the first pass, which proves the archive's checksum before anything is made).
  */
@@ -1480,6 +1508,11 @@ unpack_one(int make)
 			make = 0;
 			skipped_load++;
 		}
+	}
+	if (make && !parents_are_dirs()) {
+		printf("var_store: %s is under something here that is not a directory: left out\n", path);
+		make = 0;
+		skipped_load++;
 	}
 	if (make) {
 		switch (e.kind) {
