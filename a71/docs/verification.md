@@ -7007,3 +7007,51 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   F80697E9; added pushes are satisfied early (SimpleFb boots
   prove). stock_fv_audit_test.py extended with this check,
   verdict ok.
+- APRIORI NAMED DIFF stock(73) vs cand9(71), full GUID->name map via
+  Binaries+EDK2 infs: relative order DAL(10/11)<ChipInfo(12/13)<
+  Clock(20/21)<Display(62/61) identical both (+1 shift ours = extra
+  Pcd apriori idx1). Stock-only apriori named: FvSimpleFileSystem,
+  Qcom Variable 2B0ECDCE, QcomWDog 040E1E61, ResetRuntime 3AE17DB7,
+  ASN1 C2F9A4F5, SecRSA 32C71E68, VerifiedBoot A25F5839,
+  EmbeddedMonotonic(stock GUID 37795BA0; ours EDK2 variant),
+  Font ED15FFD5, QcomBds 5A50AA81, Samsung Ccic/Muic/RidAdc/Chg/
+  GpioExp, SimpleTextInOutSerial(857A8741; ours EDK2 same-name),
+  88ABF42E-EFA7-4D72-A9C8-8B29ACDCF64F = DEAD stock apriori entry
+  (occurs once in whole stock FV, at apriori idx65; no module file
+  with that GUID exists - nothing to add). Ours-only apriori:
+  Pcd, VariableRuntime, ResetSystemRuntime, SecurityStub,
+  EmbeddedMonotonic(EDK2), BdsDxe, Vib, UsbBus/UsbKb/
+  UsbMassStorage/UsbMsd/UsbDevice, Limits, DDRInfo,
+  SimpleTextInOutSerial - all proven to complete entry on device
+  in SimpleFb-era boots (same apriori set).
+- CPR FUSE-TIMING HYPOTHESIS ELIMINATED (new): ChipInfoDxe is
+  apriori idx12 stock / idx13 ours (relative order identical), so
+  DAL device 0x200006f (FUN_3120/DAT_d4f4 provider) registers
+  before CPRDxe DEPEX dispatch in both. F=real fuse value both,
+  not 0-fallback. stock_fv_audit_test.py extended (DAL<ChipInfo<
+  Clock<Display order + ChipInfo-DAL gap 2 both), verdict ok.
+- XBL SMEM473 WRITER TRACED (capstone, xbl.elf):
+  0x148500e4 = blob builder: selectors 0x101/0x100/0x401/0x400 ->
+  serializer 0x14851238, 0x102/0x103 -> 0x14851074; object lookup
+  0x14850150 (idx via 0x1484f7d8 over registry at 0x14882680,
+  count byte [reg+8], ptr array [reg+0x20], obj[0]=selector;
+  objects 64B stride from base slot [0x14882680+0x18]);
+  serializers call SMEM473 get-or-alloc 0x1484fde4 (only callers:
+  0x148510b0, 0x14851284) then 0x14851140 writes object fields
+  {+0,+4,+0xc,+0x10,+0x14,+0x18u16,*(+0x28)}; 0x14851238 variant
+  appends per-subrecord rows (+0x38 array, 16B records:
+  u32,u16,u16,u16,byte,u16...). Registry populated runtime by
+  XBL init cluster 0x1484e308..0x14850cb8 (24 adrp refs to
+  0x14882000 measured). DECISIVE: identical stock xbl.elf runs
+  before abl in BOTH chains (DefaultBDSBootApp=LinuxLoader), so
+  SMEM473 blob content is byte-identical stock-vs-ours on same
+  unit; CPR row/fuse match proven true-by-stock-boot (last_kmsg
+  x3 incl CPRDxe). CPR area now closed host-side modulo the
+  already-fixed apriori deviation.
+- DOUBLE-INIT OBSERVATION (recorded, no fix): stock DisplayDxe
+  runs inside XBL UEFI phase before LinuxLoader in both chains;
+  our FD DisplayDxe is therefore a SECOND init on live MDP/DSI
+  hardware (stock runs it once). Rounds 1-33 entry audits +
+  bounded GDSC poll (250, round33) cover known waits; no
+  host-provable unbounded/divergent wait found for already-on
+  state. Runtime-only residual, same class as CPR fuse was.
