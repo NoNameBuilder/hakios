@@ -5067,6 +5067,33 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `ec05ff44bf439e4bcaf9836045e17426d04bf8a6f4b8b5d6f909e44547a26e38`
   at `tmp/boot-ec05ff44.img` CURRENT (bc95982e deleted).
 
+## Area 6 continuation fresh: ufs write gate (2026-12-09) — zero confirmed bugs
+
+- Scope re-read fresh: `drivers/board/ufs.c` write paths
+  (gate at 657-718, var window 735-839, setup refusal at 1992),
+  `drivers/board/ufshc.c` write refusal/window (330-407,
+  1076-1119). Loader-side gate (own_partition) was Area 1 this
+  cycle; the three gates share board storage{} write_first.
+- Numbers (harness sims mirroring C short-circuit order,
+  nbs=4096, WF=2042368, partition 28743391 blocks): first
+  writable block ok; last cryptex block (WF−1) EROFS; block 0
+  EROFS; last partition block ok; len past end EROFS (offset ≤
+  bytes checked before bytes−offset, no wrap); offset past end
+  EROFS. Native window [3145728, +8388608 blocks): edges inside
+  ok; F−1, E, E−10+11, and lba=2^64−1 all refused (lba ≥ end
+  short-circuits before end−lba). `ufshc_set_write_window`
+  refuses lun ≥ 8, end ≤ first, end > 2^32, and any second
+  differing window (EPERM); no-board UFS_WRITE_FIRST =
+  UINT64_MAX refuses every write here even before the setup
+  refusal at ufs.c:1992 (loader page write_first mismatch).
+- Harness `tmp/work/ufshc_audit_test.py` (kept, extended this
+  cycle with the gate sims): verbatim `HARNESS ok`,
+  `verdict: ok`, EXIT=0. Regressions run fresh this cycle
+  (Area 5 rebuild): init_overflow/darwin/timer_exec/boot/uefi
+  audit tests each `verdict: ok`.
+- No code changed, no rebuild. Candidate
+  `tmp/boot-ec05ff44.img` remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
