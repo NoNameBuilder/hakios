@@ -2556,6 +2556,66 @@ Still unproven (device): the whole sensors path on hardware
 lookups/attributes/streams, ALS reporting into backlight) — gated
 off on A71 today by the commented-out adsp block and `sensors=1`.
 
+## UFS area-6 audit: loader-offer validation (2026-12-09)
+
+- Files read in full fresh: `drivers/board/ufs.c` (2148 lines),
+  `drivers/board/ufshc.c` (1770), `ufshc.h` (39); loader side
+  `ufs_service.c` offer + request gate and `block_page.h` contract;
+  `board.dts` storage{} (`write-first = 2042368`).
+- Bugs fixed (hakios, ufshc.c +4/−3, ufs.c +12):
+  1. `hc_uefi_slot0` bound `ucd + 32 > pa + size` wraps when the
+     descriptor address from UEFI's list words is near 2^64: the
+     check passed and the copy read outside the one mapped page.
+     Now subtraction form `ucd - pa > size - 32` after the
+     `ucd < pa` short-circuit.
+  2. `ufshc_probe` area fit `area_size < ucd_offset + 32*ucd_size`
+     computed in u32: a sum past 2^32 wrapped small and admitted a
+     tiny claimed area (slot pointers would land outside the map).
+     Now widened to u64; real loader values (4096 + 32·2048 = 69632
+     ≤ 69632) pass unchanged.
+  3. `ufshc_probe` end check `area_pa + area_size - 1` could wrap;
+     now refuses `area_pa > ~0ULL - area_size` first.
+  4. Leaks: `ufs_bench` returned without freeing `dst` when darwin
+     was missing; `ufs_native_check` returned without freeing
+     buffers allocated before a NULL sibling (up to 32 MB). Both
+     now free what they hold.
+- Harness `tmp/work/ufshc_audit_test.py` (kept): old forms admit
+  ucd=2^64−16 and the wrapping area sum; new forms refuse both and
+  accept the boundary vectors (4064 ok / 4065 refused) —
+  `HARNESS ok`, `verdict: ok`, exit 0; pre-fix source gives
+  6 mismatches, exit 1.
+- Host workbench (kernel-view setup in `tmp/work/wbufs`, host cc +
+  ASan/UBSan, NO QEMU): `ufs_driver_test` 52 scenarios ok,
+  `ufs_whitelist_test` 10 ok, `ufs_native_read_test` 17 ok.
+- Candidates examined, disproven: write gate end-to-end (loader
+  `BLOCK_WRITE_FIRST` from board storage, kernel `UFS_WRITE_FIRST`
+  equality checked at init, `ufs_write` division-form bounds,
+  native window `end ≤ 2^32` + per-command `hc_write_refusal`
+  judged twice in `hc_place`); `hc_make_read/write` truncation —
+  callers cap blocks at `per = slot_buffer/4096` ≤ 1024 before the
+  CDB casts; PRD count vs `ucd_size` — probe requires
+  `ucd_size ≥ 1024 + 16·(slot_buffer/PRD_MAX + 1)`, loader offers
+  2048 for a 4 MB slot buffer's 16 entries; read-queue `q[32]`
+  holds at most the 31 free slots; poller/timeout slot retirement
+  (timed-out slot never reused, `hc_dead` sticks); probe slot-buffer
+  failure path leaks earlier buffers only under OOM at probe time
+  (single call, kernel continues on the mailbox) — accepted.
+- Rebuild build19: kernel 18421856 B sha256
+  `11d933877cb2bf56ff0e06fe02f418b19662ae9edd4574a621806e7376063381`,
+  payload 26908488 B sha256
+  `c32fe3cf6935813d6d04c75f6f45f37ee36710e65355840eea13299007b59251`
+  (non-kernel identical asserted, backup
+  `tmp/work/a71.payload.bak-area6ufs` kept), full
+  `boot-test.sh build` EXIT=0 (keys/glue `all checks passed`, fw
+  `listed: 78, disabled: 2`, six `verdict: ok`), candidate
+  `tmp/boot-66f4f64d.img` 8863744 B sha256
+  `66f4f64de6523a19eacead07facc570504eb80285f8414642c39978f9ad185be`
+  (build18 candidate deleted). Regressions fresh: smemwalk,
+  gmuwalk, frpcmap, cpufreqmap, bootwalk, apfsguard, ufsbench,
+  map, dts, fw all `verdict: ok`; wifi/camera/adreno/init/mpss/
+  adsp/fastrpc/ssc/ufshc harnesses `HARNESS ok`; `SYSCHECK ok`;
+  darwin_gpt_test ok. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
