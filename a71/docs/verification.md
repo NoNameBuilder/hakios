@@ -6513,3 +6513,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   0x1d9/CPR def, all three candidate image shas re-verified
   intact in-harness. displaydxe_audit_test verdict ok;
   boot_audit_test verdict ok.
+- Hang audit round 16 (host harnesses, no QEMU): new
+  display_candidate_diff_test.py verdict ok — candidate5 vs 7:
+  BootShim identical, payload identical (26910000 B), appended
+  DTB == stock DTB in both, FD shas 3fa55a2b (5) / db92cd71 (7),
+  FV FFS counts 92 vs 93, only7 == CPRDxe GUID
+  1B52138D-3FA3-4E50-B958-20887353F809, only5 empty, DisplayDxe
+  + HakiShim in both. verify.py fd on extracted candidate7 FD
+  verdict ok (built FVMAIN embedded offset 8, sha 961c6df2).
+  Single-variable CPR difference proven at image level.
