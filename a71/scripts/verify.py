@@ -998,23 +998,33 @@ def cmd_payload(args) -> int:
               f"entry {entry_rva:#x}, image {image_size:#x}")
         check(image_base == 0xA1000000, "loader linked at 0xA1000000",
               f"image base {image_base:#x}")
+        headers_size = struct.unpack_from("<I", copy, opt + 60)[0]
+        check(0 < headers_size <= image_size and headers_size <= len(copy),
+              "SizeOfHeaders fits the image and the file (the shim refuses past it)",
+              f"headers {headers_size:#x}, image {image_size:#x}, file {len(copy):#x}")
 
         rel_rva, rel_size = struct.unpack_from("<II", copy, opt + 152)
         targets = set()
+        tiled = rel_size == 0
         for va, vsz, ra, rsz in sections:
             if rel_rva and va <= rel_rva < va + max(vsz, rsz):
                 cur = ra + (rel_rva - va)
                 stop = min(cur + rel_size, len(copy))
+                tiled = (cur + rel_size <= len(copy))
                 while cur + 8 <= stop:
                     page, block = struct.unpack_from("<II", copy, cur)
-                    if block < 8:
+                    if block < 8 or cur + block > stop:
+                        tiled = False
                         break
                     for e in range(cur + 8, min(cur + block, stop) - 1, 2):
                         entry = struct.unpack_from("<H", copy, e)[0]
                         if entry >> 12 == 10:  # IMAGE_REL_BASED_DIR64
                             targets.add(page + (entry & 0xFFF))
                     cur += block
+                tiled = tiled and cur == stop
                 break
+        check(tiled, "relocation blocks exactly tile the directory (the shim refuses otherwise)",
+              f"dir {rel_size:#x} bytes at RVA {rel_rva:#x}")
         missing = []
         for va, _vsz, ra, rsz in sections:
             for f in range(ra, min(ra + rsz, len(copy)) - 7, 8):

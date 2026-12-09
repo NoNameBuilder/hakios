@@ -912,6 +912,37 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   (appended DTB still the 2748 B repo-DTS substitute, not stock).
   Not flashed; no device.
 
+## UEFI area-2 audit: HakiShim header/reloc refusals (2026-12-09)
+
+- Confirmed gaps fixed in `HakiShim.c StartLoaderMapped` (device copy):
+  (a) `SizeOfHeaders` was checked against the file size but not against
+  `SizeOfImage`; a header claiming more than the image copies past the
+  allocation at the header `CopyMem` — the function's own contract is
+  that a corrupt header fails there. Added `SizeOfHeaders <=
+  SizeOfImage` to the refusal condition (`:363-368`).
+  (b) An invalid relocation block (shorter than a block header, or
+  running past the directory) silently `break`ed the walk and the
+  entry point was called with a partially relocated image. Now refused
+  (`EFI_UNSUPPORTED`, pages freed), and at least a block header must
+  remain before `SizeOfBlock` is read.
+- Harness extended: `verify.py payload` now also checks
+  `SizeOfHeaders fits the image and the file — headers 0x400, image
+  0xf9b000, file 0x16e00` and `relocation blocks exactly tile the
+  directory — dir 0xe8 bytes at RVA 0xf9a000`, `verdict: ok`.
+- Full fresh read of `HakiShim.c` (549 lines): `e_lfanew` negative or
+  huge is refused by the u64 comparisons; section copies bounds-checked
+  both sides (`:402-405`); reloc targets bounds-checked (`:461`);
+  XNUP entry walk cannot pass `End` (`:282`).
+- Regression: `verify.py fw` `listed: 78, disabled: 2` `verdict: ok`;
+  `verify.py map --xbl …/xbl.elf` `xbl descriptors: 65, map
+  descriptors: 69`, `verdict: ok`; `verify.py config` `compared 30
+  shared keys`, `verdict: ok`; `verify.py sec` `verdict: ok`;
+  `verify.py selftest` `selftest: ok`. Full `boot-test.sh build`
+  EXIT=0, 0 FAIL lines. New candidate `tmp/boot-9af72479.img` 8478720 B
+  sha256 `9af724796e4720d9ea3c811ee5f2a28fba8ff4e1a91d25a451fcd197471b4f9b`
+  (appended DTB still the 2748 B repo-DTS substitute, not stock).
+  Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

@@ -362,7 +362,7 @@ StartLoaderMapped (
              Coff->SizeOfOptionalHeader;
     if ((SecOff > LoaderSize) ||
         ((UINTN)Coff->NumberOfSections * sizeof (EFI_IMAGE_SECTION_HEADER) > LoaderSize - SecOff) ||
-        (Opt->SizeOfHeaders > LoaderSize) ||
+        (Opt->SizeOfHeaders > LoaderSize) || (Opt->SizeOfHeaders > Opt->SizeOfImage) ||
         (Opt->SizeOfImage == 0) || (Opt->SizeOfImage > HAKIOS_PAYLOAD_MAX) ||
         (Opt->AddressOfEntryPoint == 0) ||
         ((UINTN)Opt->AddressOfEntryPoint >= Opt->SizeOfImage))
@@ -444,10 +444,13 @@ StartLoaderMapped (
       UINTN   Count;
       UINTN   At;
 
-      if ((Reloc->SizeOfBlock < sizeof (EFI_IMAGE_BASE_RELOCATION)) ||
+      if (((UINTN)(RelocEnd - (UINT8 *)Reloc) < sizeof (EFI_IMAGE_BASE_RELOCATION)) ||
+          (Reloc->SizeOfBlock < sizeof (EFI_IMAGE_BASE_RELOCATION)) ||
           ((UINTN)Reloc->SizeOfBlock > (UINTN)(RelocEnd - (UINT8 *)Reloc)))
       {
-        break;
+        Trace ("loader: relocation block does not fit the directory: refusing");
+        gBS->FreePages (Base, Pages);
+        return EFI_UNSUPPORTED;
       }
 
       Count  = (Reloc->SizeOfBlock - sizeof (EFI_IMAGE_BASE_RELOCATION)) / sizeof (UINT16);
