@@ -1209,6 +1209,89 @@ int main(void){
     return 0 if not fails else 1
 
 
+def cmd_loglive(args) -> int:
+    """The loader must not dereference a hung kernel's log description unchecked.
+
+    kernel_log_believable() gates every reader of struct kernel_live's log
+    fields: sizes bounded (no sum wrap), and the log, log_len, log_ring_at
+    and log_wrapped addresses all inside the kernel's RAM window after the
+    slide. Checked by extracting the shipped function and struct verbatim,
+    compiling on the host, and running window/overflow cases.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  othercore.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    mstruct = re.search(r"struct kernel_live \{.*?\n\};", body, re.S)
+    mfn = re.search(r"static int\nkernel_log_believable\(const struct kernel_live \*live, uint64_t slide\)\n\{.*?\n\}\n", body, re.S)
+    check(mstruct is not None, "struct kernel_live found")
+    check(mfn is not None, "kernel_log_believable(live, slide) found")
+    try:
+        start_body = Path(args.src).with_name("othercore_start.c").read_text()
+    except OSError:
+        start_body = ""
+    calls = body.count("kernel_log_believable(live, slide)") + start_body.count("kernel_log_believable(live, slide)")
+    check(calls >= 3, "all three log readers gate on it", f"{calls} call sites")
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    check(cc is not None, "host C compiler available")
+    if not (mstruct and mfn and cc):
+        print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+        return 0 if not fails else 1
+    head = ('#include <stdio.h>\n#include <string.h>\n#include <stdint.h>\n'
+            '#define KERNEL_LOG_MOST (64ull << 20)\n#define PANIC_LOG_RESERVE 0x100000ULL\n'
+            'static uint64_t win_base, win_size;\n')
+    tail = r'''
+static struct kernel_live L;
+static uint64_t SLIDE = 0x40000000ULL;
+static void sane(void){
+  memset(&L,0,sizeof L);
+  L.log=0x40001000ULL; L.log_len=0x40002000ULL; L.log_ring_at=0x40002004ULL; L.log_wrapped=0x40002008ULL;
+  L.log_head=1000; L.log_ring=2000;
+}
+static int chk(const char *name, int want){
+  int got=kernel_log_believable(&L,SLIDE);
+  printf("%s %s want %d got %d\n", got==want?"ok":"FAIL",name,want,got);
+  return got!=want;
+}
+int main(void){
+  win_base=0x80000000ULL; win_size=0x4000000ULL;
+  int fails=0;
+  sane(); fails+=chk("sane",1);
+  sane(); L.log_head=KERNEL_LOG_MOST+1; fails+=chk("head-too-big",0);
+  sane(); L.log_head=KERNEL_LOG_MOST; L.log_ring=KERNEL_LOG_MOST; fails+=chk("sum-overflow",0);
+  sane(); L.log=0x1000ULL; fails+=chk("log-below-window",0);
+  sane(); L.log=~0ULL; fails+=chk("log-slide-wraps",0);
+  sane(); L.log_len=0x1000ULL; fails+=chk("log_len-below-window",0);
+  sane(); L.log_wrapped=0x43efffffULL; fails+=chk("wrapped-near-top-in",1);
+  sane(); L.log=0x43f00000ULL; L.log_head=0x300000ULL; L.log_ring=0x300000ULL; fails+=chk("log-runs-past-ram",0);
+  sane(); win_size=0x80000ULL; fails+=chk("window-smaller-than-reserve",0);
+  printf(fails?"%d case(s) failed\n":"all 9 cases\n",fails);
+  return fails!=0;
+}
+'''
+    with tempfile.TemporaryDirectory() as td:
+        c = Path(td) / "t.c"; exe = Path(td) / "t"
+        c.write_text(head + mstruct.group(0) + "\n" + mfn.group(0) + tail)
+        r = subprocess.run([cc, "-o", str(exe), str(c)], capture_output=True, text=True)
+        check(r.returncode == 0, "extracted kernel_log_believable compiles", r.stderr.strip()[:200])
+        if r.returncode == 0:
+            r = subprocess.run([str(exe)], capture_output=True, text=True)
+            check(r.returncode == 0, "kernel_log_believable cases", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "")
+            if r.returncode != 0:
+                print(r.stdout)
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1261,6 +1344,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/init/var_store.c"),
                    help="hakios var_store.c")
     p.set_defaults(func=cmd_varstore)
+    p = sub.add_parser("loglive", help="check hung-kernel log readers validate sizes and window")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src/othercore.c"),
+                   help="hakios othercore.c")
+    p.set_defaults(func=cmd_loglive)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()

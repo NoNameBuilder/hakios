@@ -641,6 +641,34 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   (supersedes `2a238481…`). DTB caveat unchanged (2748 B substitute).
   Nothing flashed; no device attached.
 
+## Bootloader hung-kernel log readers (2026-12-09, area 1)
+
+- Confirmed by source: `note_kernel_progress` (othercore_start.c) and
+  `compose_live_log` (othercore.c) read a hung kernel's log pointer, sizes
+  and field pointers with no validation; only `log_of_hung_kernel` had the
+  size check, and that check never verified the addresses lie in the
+  kernel's RAM window. A corrupt `struct kernel_live` (stale scan hit,
+  half-written by a dying kernel) sent the loader reading arbitrary memory.
+- Fix (hakios, local): `kernel_log_believable(live, slide)` extended —
+  sizes bounded with no sum wrap, and `log`, `log_len`, `log_ring_at`,
+  `log_wrapped` (post-slide, overflow-checked) all inside
+  `[win_base, win_base + win_size - PANIC_LOG_RESERVE)`, log extent too.
+  All three readers gate on it; `win_base/win_size` declared before use.
+- Harness `scripts/verify.py loglive`: extracted function compiled
+  host-side, 9 cases. Verbatim: `ok kernel_log_believable cases — all 9
+  cases`, `verdict: ok`. Gate-removed copy: `verdict: 1 mismatches`, exit 1.
+- Loader rebuilt with real identity (identity.h unchanged): 93184 B
+  sha256 `1b42664873e72d91f9635a8fd7784997450381b4693d172822bc34d87fb43bd8`,
+  UTF-16 `logfs` hits 0 (logfs fix intact). Payload repacked 26907976 B
+  (kernel/cmdline/identity/ramdisk byte-identical, new loader only),
+  `verify.py payload` `verdict: ok` (108 DIR64).
+- Full `boot-test.sh build` (UNIXNU_DTB = repo-DTS 2748 B substitute):
+  keys `all checks passed`, fw `listed: 78, disabled: 2` `verdict: ok`,
+  payload/sec/fd/bootimg `verdict: ok`, 0 FAIL lines. New candidate
+  `tmp/boot-33ed77f4.img` 8478720 B sha256
+  `33ed77f42968eeada2ccc2386a5979ece3ce323dcca61a574b7a2e896b4c7715`
+  (supersedes `37a372e1…`). DTB caveat unchanged. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
