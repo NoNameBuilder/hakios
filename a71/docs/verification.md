@@ -4355,6 +4355,61 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No device code changed, no rebuild. Build27 candidate
   remains current.
 
+## Audio area-6 audit: /dev/hakios-audio write path (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/audio.c` (360
+  lines) + `include/board/audio.h`; both sinks
+  (virtio_sound `sound_play`, sound.c `darwin_sink`) and
+  both recording callers (sound.c fed kept frames, mic.c
+  240-frame chunks) checked in their own files.
+- Candidates examined, disproven with numbers:
+  - `audio_write`: chunk clamped to 4096 B then rounded
+    down to whole frames (≥4 B whenever resid ≥4);
+    uiomove either consumes those bytes or errors — the
+    loop always progresses. `audio_play` count ≤1024;
+    its peak scan reads count·2 ≤2048 samples inside
+    frames[2048].
+  - `audio_record`: frames-cap and
+    rec_used+16+count·4 ≤ rec_size both refused before
+    any memcpy. seconds is clamped to 1200 first
+    (size ≤ ~233 MB, frames ≤57.6M), count·4 < 2^34 in
+    u64, so the fit sum cannot wrap; header blocks (u32)
+    cannot wrap before the frames cap stops recording
+    (≤57.6M blocks; ≤14M by size at 0-frame writes).
+    Callers bounded: play ≤1024, sound fed ≤960
+    (nonzero-guarded kept), mic fed ≤240/chunk.
+  - Sinks: both return taken = min(count, room) ≤ count,
+    so the lost-frames subtraction cannot underflow.
+  - `audio_report`: rate division guarded by
+    lasted ≥1 s; frames ≥ latest by construction
+    (both reset in the same locked snapshot; the next
+    play sets frames=latest=count from 0); peak ≤32768
+    so peak·100 fits u32; lost·1000 would need
+    >1.8e16 lost frames (~12000 years) to wrap u64.
+    stretch_last is set before the first report arm in
+    the same locked section.
+  - ioctl: below >960 (BELOW_MOST) refused EINVAL before
+    storing — sound.c double-guards the same bound at
+    its sum (:1564); the 8-byte volume struct is one
+    kernel-copied ioctl buffer (static-asserted), no
+    user TOCTOU.
+  - Recording init: alloc failure leaves rec_base NULL
+    and loader_sound zeroed — recording no-ops and
+    loader_return's cache-clean loop runs zero
+    iterations. rec_sound_fed/rec_sound_mic exclusive.
+  - Peak scan: −(int32_t)INT16_MIN = 32768 fits int32.
+  - Residuals accepted: any local user may write (sink
+    drops when full, never blocks — the audio.h design)
+    and set volume within the clamped range (0666 node
+    by design); generation u32 wraps after 2^32
+    settings (cosmetic; sound.c re-reads regardless).
+- Harness `tmp/work/audio_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `audio_device_test`
+  15 scenarios ok.
+- No code changed, no rebuild. Build27 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
