@@ -3119,6 +3119,43 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `scmi_perf_test` 37 scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Virtio-net area-6 audit: queue rings, frame lengths (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/virtio_net.c` (289 lines);
+  contracts `virtio.h` (register offsets, slot size 0x200),
+  `net.c` (transmit caller gates `length <=
+  HAKIOS_NET_FRAME_MAX` at :149 and passes
+  `mbuf_pkthdr_len`; input_unit refuses >1514 itself).
+  QEMU-only driver: gated on `virtio_net=1` + board `virtio`
+  feature, absent on A71. No QEMU run attempted (standing
+  order); no workbench test exists for this file.
+- Candidates examined, disproven with numbers:
+  - Transmit copy: sole caller caps length at 1514, so
+    12-byte header + frame = 1526 ≤ 2048 buffer; the u32 desc
+    length cast is exact at that bound.
+  - Receive: device-supplied id taken `% QUEUE_SIZE` before
+    buffer indexing; length must satisfy
+    `12 < length ≤ 2048` before `hakios_net_input` (which
+    refuses >1514 itself). Frame end fits the buffer.
+  - Transmit reclaim: free-list push refused at
+    `free_count >= 64` (duplicate used entries dropped, `seen`
+    still advances); pop refused at 0. Indices stay <64 into
+    `free[64]`.
+  - Ring page: desc 64·16=0x400 ends at avail; avail 4+128 ends
+    before used at 0x800; used 4+64·8=516 ends <0x1000. One
+    PAGE_SIZE allocation holds all three.
+  - Slot scan refusal (`slot == VIRTIO_SLOTS`) present;
+    transports/base are trusted generated board data (same
+    trust as every driver's MMIO bases) and the feature gate
+    keeps this off boards without a `virtio` section.
+  - `queue_make` partial-allocation failure leaks the rings
+    page at boot-init time only (init then refuses the
+    interface; DRIVER_OK is never set, so the device cannot
+    DMA into the half-made queue). Leak only, no corruption.
+- Harness `tmp/work/virtio_net_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
