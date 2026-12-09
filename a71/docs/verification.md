@@ -6474,3 +6474,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (FUN_35d4) and CPR measurement range match (FUN_2c6c with
   DAT_d4ec=0, DAT_d4f4 from protocol op+0xd8 else 0). Candidate 7
   device result is the decider.
+- Hang audit round 11 (host REA): DisplayDxe FUN_9b08 (FE-packet
+  path handler) loop bounded by param_1[9] pipe count, failures
+  log + return 5 (fail-soft). FUN_25e28/FUN_219a0 zero loops.
+  GOP mode globals (DAT_44cb4 family) not referenced in entry
+  FUN_156c or mode-query FUN_6c64 pseudo; ConOut-mismatch ->
+  SetMode question stays open statically, but every callee on
+  that path is fail-soft bounded (rounds 1-2). No SMEM ELF on
+  disk to prove item 0x1d9 (artifacts hold only xbl.elf).
