@@ -45,9 +45,10 @@
   INF Binaries/a71/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
 !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
-  # CPRDxe's entry LocateProtocol()s the clock protocol and dead-loops forever
-  # if it is dispatched first, so it must sit after ClockDxe in both orders.
-  INF Binaries/a71/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
+  # ponytail: CPRDxe omitted on purpose. Its entry dead-loops forever when the
+  # clock protocol is absent or gx_gdsc acquire fails; with it omitted
+  # DisplayDxe still dispatches (its DEPEX has no CPR GUID) and ClockDxe votes
+  # gx_gdsc itself. Re-add after ClockDxe only once the acquire path is proven.
 !endif
   INF Binaries/a71/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
