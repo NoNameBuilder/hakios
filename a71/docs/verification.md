@@ -7210,3 +7210,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   base-identical -> variant selected is the same in stock
   and cand9 chains by construction. Input provenance
   closed; register values themselves runtime-only.
+- CONTEXT POINTER PROVENANCE CLOSED (llvm-objdump):
+  sole caller of setter FUN_2597c is 0x69e0 inside MDP init:
+  linear scan (max 10 entries) of static table @0x2ca4c
+  {u32 chipset_id, u32 base}: entries (0x56,0xae00000),
+  (0x57,0xae00000), (0x5c,0xae00000), (0x60,0xae00000), rest
+  zero. Key w21 = [sp+0x1c] from FUN_15664 output struct.
+  On match [0x4ceb8] = 0xae00000 (MDSS base, MemoryMapLib
+  identical stock-vs-ours). FUN_1aa3c therefore reads the
+  single hardware word at 0xAE94000 in both chains.
+  No-match path (0x6a0c): prints, returns error 2, init
+  aborts before any use - fail-soft, no null deref.
+  Static table is in the identical binary both chains.
