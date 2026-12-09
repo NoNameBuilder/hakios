@@ -6501,3 +6501,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   storage (runtime handle), publisher scan moot. SMEM 0x1d9
   presence remains host-unprovable; CPR FUN_2c6c range value
   likewise. No new reachable hang found.
+- Hang audit round 14 (host): EFISmem.h and Qualcomm include
+  tree contain no SMEM item 473 / CPR image definition; item
+  0x1d9 stays host-unprovable. Candidate files re-verified on
+  disk: boot-displaydxe7 0eccd4ab (8654848 B, matches flashed
+  sha), boot-displaydxe5 3ad72e94, boot-dyldenv 9a2b7b31,
+  /home/signalss/boot.img == displaydxe7.
