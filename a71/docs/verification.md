@@ -2328,6 +2328,110 @@ QRTR conversations, rmtfs/tftp serving against the real modem, IPA
 firmware load + IRAM readback against the phone's actual
 `yupik_ipa_fws.*` sizes).
 
+## ADSP area-6 audit (2026-12-09)
+
+Files read in full fresh: `drivers/board/adsp.c` (3395 lines) plus the
+shared headers its safety depends on (`mdt.h`, `glink_queue.h`,
+`qrtr_frame.h`, `cmd_db.h`, `ipc.h`, `smp2p.h`, `plug_watch_core.h`)
+and the APR/FastRPC callers (`sound.c`, `mic.c`, `fastrpc.c` call
+sites). No strcpy/strcat/sprintf anywhere in adsp.c (0 hits); 35
+memcpy/strlcpy/snprintf sites inventoried. Note the A71 board.dts
+`adsp { }` block is commented out (reserved memory `0x97f00000` +
+`0x02800000` named in the comment), so `hakios_adsp_init` returns
+before touching hardware on this board today; the fixes below are
+the same latent class as prior cycles and apply where adsp is on.
+
+Bug fixed (1): `apr_input` (`adsp.c:2573`) stored at most
+`sizeof(apr_answer.words)` (256 B) of payload but set
+`apr_answer.length = payload` uncapped. GLINK APR intents reach
+`0x2000`, so a long answer packet made `answer->length` (copied out
+by `hakios_adsp_apr`) claim up to ~8 KB inside a 256 B `words[64]`;
+any caller copying `length` bytes out of `words` over-reads the
+struct. The events path in the same function already capped its
+length. Now `length` is capped at the stored bytes; the copy above
+it already was. Existing callers read only `words[0..1]` and print
+`length` (`sound.c`/`mic.c` `command()`), and `step_apr`'s loop
+already bounds `i < 64`, so behavior is unchanged there.
+
+Harness `tmp/work/adsp_audit_test.py` (kept): pre-fix line from git
+`19eee6dd`, fixed line from tree; ASan/UBSan caller-copy simulation
+on a 300 B payload — fixed length (256) copies clean, pre-fix length
+(300) heap-buffer-overflows the 256 B destination.
+`HARNESS ok`, `verdict: ok` EXIT=0. Host test (run.sh's own setup,
+host-only compile, full run.sh NOT run; QEMU forbidden):
+`adsp_driver_test` scenarios intent_answer_own_channel,
+intent_told_again, dsp_gives_up, dsp_text_filtered, qrtr_hello_again
+all ok under ASan/UBSan.
+
+Rebuild: kernel 18421856 B sha256
+`6f5441f58aad2aba01bf1a1cce846f2f96c2906ae4a139e8698c960a62a6dc1c`,
+payload 26908488 B sha256
+`9df7e2c69f41ed536bf806738abcf7959f39ca3ef8b62ded60a0655b28abddd2`
+(non-kernel entries identical asserted; backup
+`tmp/work/a71.payload.bak-area6adsp` kept). Full `boot-test.sh build`
+EXIT=0 (build16): candidate `tmp/boot-2f40892b.img` 8863744 B sha256
+`2f40892bcc653d15dce2c75e7b3311301fb9acfe0afee95e142533bed0eb1f92`
+(supersedes build15 `boot-b3926c9e.img`, deleted), six `verdict: ok`,
+keys/glue `all checks passed`, fw `listed: 78, disabled: 2`.
+Regressions fresh each `verdict: ok`: smemwalk, gmuwalk, frpcmap,
+cpufreqmap, bootwalk, apfsguard, map (`65` xbl / `69` map
+descriptors), dts (`checked 13 own nodes, 342 live units`),
+wifi/camera/adreno/init/mpss/adsp harnesses, `SYSCHECK ok` (54
+numbers, 0 mismatches).
+
+Candidates examined and disproven (numbers):
+- `mdt_segment_count(header, size, 48, PAGE_SIZE)` refuses
+  `size > PAGE_SIZE` and `count > 48` (`mdt.h`), so the
+  `step_header` page copy fits and `image.segment[48]` indices stay
+  0..47; `mdt_within` (u64) requires `file_size <= memory_size` and
+  the segment wholly inside the reserved memory, which also bounds
+  `highest` (no u32 wrap) and `cleared` in `step_image`.
+- `step_image` refuses a segment whose `at` or `memory_size` is not
+  a multiple of 8 before writing; `segment_word` copies at most
+  `file_size` bytes per 8-byte step.
+- `show_partition` line build: 12 entries × max 24 chars
+  (`" %u (%u)"`, two u32s) = 288 < `line[320]`, no truncation, so the
+  `at` advance cannot pass the buffer. `show_words` is guarded by
+  `at < sizeof(line) - 40` against ~29-char worst-case appends.
+  `rail_position` text: name literals are 7 chars, address ≤10 hex
+  digits, 16 levels × `" 65535"` (6) = 127 < 160.
+- `root_file` refuses `va_data_size > ADSP_MEMORY_SIZE` before the
+  `(int)` cast in `vn_rdwr`; this board's reserved size is
+  `0x02800000` (40 MB), far under INT_MAX.
+- `glink_pump`: `whole` is u64 and refused past `theirs_size - 8`
+  before `waiting < length`; OPEN name peek is `min(param2, 31)`
+  into a zeroed `name[33]`; INTENT peek offsets stay inside the
+  bounded message; DATA `intent = param2 - 1` wraps to `0xffffffff`
+  at `param2 == 0` and is refused by `intent >= our_intent_count`;
+  `words[0] > intent.size - fill` is safe since `fill <= size` is
+  invariant (fill grows only past that check, resets on drop/done).
+- `glink_queue_put`/`peek` index `(head % size + i) % size`: every
+  read/write stays inside the queue allocation whatever the DSP
+  advertises; `glink_send`'s u32 length sum can wrap only toward a
+  `padded` the queue arithmetic keeps in bounds, and APR (≤256 B)
+  and QRTR (≤8192 B) callers cap length before it.
+- `qrtr_frame` (shared header) guarantees `at <= length` and
+  `header.size <= length - at` before `qrtr_input` reads
+  `data + at` or passes `header.size` to a port's receive callback;
+  `qrtr_out_packet` refuses `length > 8192` before allocating.
+- `mailbox_send` writes only after `qmp_box_usable` (no wrapping
+  add: `box <= block && size <= block - box`) and a zero length
+  word; `our_item_make`'s entry walk breaks on the u64 sum past
+  `free_uncached`, entries advancing ≥16 B.
+- `battmgr_input` copies `min(length, sizeof(m))` into a zeroed
+  message, so the short-message word reads are zeros, and
+  `battmgr_get` refuses answers shorter than the full message;
+  `battmgr_charge_uah` divides by a divisor that init sets only
+  when nonzero (default 1).
+- `step_queues` peek/name reads are bounded by `head < theirs_size`
+  and the 32-byte name cap, and `printable` NUL-terminates in
+  place; at most 8 shown iterations whatever `param2` says.
+
+Still unproven (device): the whole ADSP path on hardware (firmware
+load/start, SMP2P/GLINK/QRTR/APR conversations, battmgr rounds) —
+and on A71 it is not even enabled until the board.dts `adsp { }`
+block is uncommented with the phone's firmware in place.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
