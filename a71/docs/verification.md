@@ -7055,3 +7055,38 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   bounded GDSC poll (250, round33) cover known waits; no
   host-provable unbounded/divergent wait found for already-on
   state. Runtime-only residual, same class as CPR fuse was.
+- FV FILE GUID REFS (Display/CPR/Clock binaries vs all 104+92 FV
+  file GUIDs): each binary references ONLY its own file GUID
+  (image GUID struct @.data base). Zero references to stock-only
+  FV files (panel FREEFORM XMLs, BMP logos, menu cfgs, FAT12
+  image) and no firmware-file lookup path. stock_fv_audit_test.py
+  extended with this check, verdict ok.
+- OURS-ONLY FV MODULES FULLY NAMED (24): Pcd, VariableRuntimeDxe,
+  EmbeddedMonotonicCounter(EDK2), SimpleTextInOutSerial(EDK2),
+  ResetSystemRuntimeDxe, A71KeysDxe, UsbBusDxe, UsbKbDxe,
+  UsbMassStorageDxe, BdsDxe, HakiShim(app), RamManagerDxe,
+  SmbiosDxe+SmBiosTableDxe, BootGraphicsResourceTableDxe,
+  SetupBrowserDxe, BootManagerMenuApp, MsBootPolicy, UFP app
+  (643D4788=PerformUFPBootApp), CC680C97 app, FB14ECD8 app
+  (FrameBufferBltLib), type2 Logo/BMPs (7BB28B99, 1554FBBE,
+  1201F964). All EDK2-generic or platform apps; entry completion
+  of apriori subset device-proven in SimpleFb era. No display
+  driver among them, no duplicate Display publisher.
+- STOCK-ONLY type2 CONTENT ID'd: 92FA25C1 = BOE panel XML
+  (d_plus_dsc_cmd.xml, BOE AMOLED alt-SKU; A71 S6E3FA9 XML stays
+  embedded in DisplayDxe), ~82KB files = BMP boot logos
+  (3E5584ED, 4753E815+), 7A53216A = 16KB FAT12 image, small files
+  = menu cfgs (Clock_Menu.cfg/Usb_Menu.cfg strings). None
+  consumed by Display/CPR/Clock (ref scan above).
+- DISPATCHER SEMANTICS PROVEN from Mu source
+  (MdeModulePkg/Core/Dxe/Dispatcher/Dispatcher.c CoreDispatcher
+  :437-569): do { drain mScheduledQueue ENTIRELY; scan discovered
+  list, DEPEX-schedulable -> scheduled } while(ReadyToRun).
+  Apriori drivers are pre-scheduled (Dependent=FALSE :1434 area)
+  so the WHOLE apriori queue (incl ChipInfo idx13 ours, Clock
+  idx21) drains before ANY DEPEX evaluation. Therefore CPRDxe
+  (DEPEX=DAL only) cannot dispatch mid-apriori in cand9: at CPR
+  entry, ChipInfo DAL dev 0x200006f and Clock protocol are both
+  already published. Stock Qcom dispatcher is same EDK2 lineage
+  and stock boots prove the same interleave. CPR timing now
+  proven stock-safe host-side, not just order-plausible.
