@@ -743,7 +743,8 @@ def load(problems=None):
             if len(touch['votes']) != 5 or any(not 0 <= bit <= 31 for bit in touch['votes']) or len(set(touch['votes'])) != 5:
                 problems.add(f'{rel} [touch]', 'votes are five different bits of the vote register, 0 to 31')
             if not 0 < touch['serial_engine'] < 0x100000000 or touch['serial_engine'] & 0xfff:
-                problems.add(f'{rel} [touch]', 'serial_engine is where the engine\'s registers are: a page\'s address, '\n                             'not 0, and fitting the 32 bits it is generated into')
+                problems.add(f'{rel} [touch]', 'serial_engine is where the engine\'s registers are: a page\'s address, '
+                             'not 0, and fitting the 32 bits it is generated into')
         wired = data.get('touch_i2c')
         if wired is not None:
             wires = [wired[key] for key in ('sda', 'scl', 'interrupt', 'reset')] + \
