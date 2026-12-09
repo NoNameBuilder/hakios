@@ -6377,3 +6377,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   are ClockDxe-internal target-config list. DisplayDxe FUN_24a14
   callees (2478c/254a8/237d8/254fc/26c94/24848) all zero loops.
   Harness extended (CPR GUID/gx_gdsc/rails): verdict ok.
+- Hang audit round 4 (host REA): TLMMDxe ops are thin wrappers
+  (op+0x8 FUN_134c -> inner vtable+0x48, op+0x20 -> +0x50, single
+  DAL call, no loops). Remaining DisplayDxe callees FUN_224e8,
+  FUN_23900 (SetupAutoRefresh), FUN_246ac, FUN_25dd4, FUN_22924 all
+  zero loops. Concrete deadloop candidate found in ClockDxe clock
+  enable FUN_3b34: clocks with flags&0x28000==0x8000 resolve source
+  "/arc/client/rail_xo" (FUN_3d48 bounded search); not found ->
+  FATAL + FUN_7eb4 infinite loop. String evidence ambiguous:
+  rail_cx/rail_mx descriptors at ClockDxe file 0x32b20/0x32c60,
+  rail_xo descriptor slot also exists at 0x360c0 (name ptr
+  0x12f4c), so resolve may succeed; trigger (mdss clock carrying
+  0x8000 flag) unproven host-side. SimpleFbDxe contains no Clock
+  GUID/mdss refs, so SimpleFb boots do not exclude this path.
+  If candidate 7 is black after full minute, this is the prime
+  suspect; candidate fix is a same-length string patch in
+  ClockDxe.efi (/arc/client/rail_xo -> /arc/client/rail_mx) —
+  NOT built until device result decides.
