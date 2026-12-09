@@ -36,6 +36,7 @@ import binascii
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -73,7 +74,19 @@ def load_identity():
     except OSError:
         sys.exit(f'darwin-write: no {path}: which partition darwin is on this phone is written there when the '
                  f'port is set up (lun, partition, first, last, type, unique, node)')
-    return (d['lun'], d['partition'], d['first'], d['last'], d['type'].upper(), d['unique'].upper(), d['node'])
+    try:
+        lun, partn, first, last = d['lun'], d['partition'], d['first'], d['last']
+        typ, uniq, node = d['type'].upper(), d['unique'].upper(), d['node']
+    except (KeyError, AttributeError):
+        sys.exit(f'darwin-write: {path} does not hold a whole darwin identity '
+                 f'(lun, partition, first, last, type, unique, node)')
+    # node and the unit name from it go into shell commands on the phone: refuse anything that is not a plain device path number-shaped identity
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (lun, partn, first, last)) or \
+            not re.fullmatch(r'[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}', typ) or \
+            not re.fullmatch(r'[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}', uniq) or \
+            not re.fullmatch(r'/dev/block/[A-Za-z0-9]+', node):
+        sys.exit(f'darwin-write: {path} is not sane darwin identity data (plain numbers, GUIDs and a /dev/block/... node expected)')
+    return lun, partn, first, last, typ, uniq, node
 
 
 LUN, PARTN, FIRST, LAST, TYPE, UNIQUE, NODE = load_identity()
