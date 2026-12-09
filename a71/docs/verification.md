@@ -6564,3 +6564,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   -> FUN_155e8 -> SPMI proto (fa5f306b) op+0x18. Zero loops at
   every PmicDxe level. SPMIDxe op trace pending (REA provider
   java-timeout; host objdump route next).
+- Hang audit round 23 (host): candidate7 FV FFS PE32 sections
+  byte-identical to stock Binaries .efi for DisplayDxe
+  (d4c6d9b0, 323584 B), CPRDxe (ae8037be, 61440 B), ClockDxe
+  (e0605665, 278528 B) — build did not corrupt drivers.
+  SPMI write op (PmicDxe FUN_155e8 -> SPMI proto op+0x18) is
+  exercised by PmicDxe init in every booting SimpleFb image,
+  so arbiter transaction terminates on this hardware.
+  Harness gained PE32==stock checks, verdict ok.
