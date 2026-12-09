@@ -5280,6 +5280,96 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - Still device-only: PPI27 runtime delivery, exec EFAULT root cause
   (numeric errno from rebuilt init on device). Host chains proven.
 
+## Area 5 fresh re-audit (second pass): init/libmini (2026-12-09) — 2 bugs fixed
+
+- Inventory read IN FULL this pass: `init/init.c` (2531), `init/var_store.c`
+  (2276+), `lib/libmini/mini.c` (644), `mini.h` (202), `start.S` (60),
+  `init/child.c` (20), `init/stage0.c` (41), `init/stage0dsu.c` (50),
+  `tools/apfs/mkvarapfs.py` (62), `drivers/iokit/build_date.h` (129, clock
+  floor input), `scripts/mk-ramdisk-userdata.py` (85), `scripts/unixthread.py`,
+  `userland/userland/build.sh` build section. Cross-repo: xnu
+  `bsd/sys/stat.h` __DARWIN_STRUCT_STAT64 + `_types.h` widths,
+  `bsd/sys/dirent.h` __DARWIN_STRUCT_DIRENTRY, built
+  `bsd/sys/syscall.h` (458 defines, DEVELOPMENT_ARM64_BCM2837 obj +
+  EXPORT_HDRS identical), `drivers/board/ufs.c` var claim/write gate
+  (prior cycles re-read; gate constants unchanged). Disk hunt for mirrors:
+  `hakios-devices/init/var_store.c` + `workbench/var_store_test.c` exist
+  (stale mirrors, not synced per standing pattern); UniXNU/uefi trees hold
+  no var_store/init source (only copied scripts under out/).
+- BUG 1 (fixed, hakios `f31c3353`): `launchservices_settle()`
+  (var_store.c:207 pre-fix) wrote the kept image-id with
+  `O_WRONLY|O_CREAT|O_TRUNC` as root, following symlinks. Chain end-to-end:
+  pack_one stores an ENT_SYMLINK at `db/hakios-image-id` faithfully;
+  unpack_one restores it via `symlink(target, path)` (1676); settle then
+  truncates+writes through it (or through a symlinked `db` parent) to an
+  arbitrary target. Fix: parents checked with `parents_are_dirs()` (the
+  unpacking guard), name unlinked, recreated `O_EXCL|VS_O_NOFOLLOW`.
+  `path` global definition moved above settle + forward decl.
+- BUG 2 (fixed, same commit): `gather_names()` treated a getdirentries
+  error (n<0) as end-of-directory, so a save could pack a partial
+  directory under a valid archive CRC. Fix: n<0 resets arenas to marks
+  and returns -1, failing the save loudly (the slot holding the
+  directory stays), matching the oversize-dir policy at pack_tree.
+- Syscall cross-check (corrected source): all 54 mini.h enum values match
+  built `bsd/sys/syscall.h` exactly (0 mismatches); fork=2, pipe=42 match
+  start.S use. (Prior pass's syscalls.master regex was wrong-format and
+  is discarded; numbers in master lines 3,4,6,12,41,90,153,154,197,234,
+  240,274,339,344 independently spot-checked identical.)
+- struct stat (mini.h) matches stat64 field-for-field: dev i32, mode u16,
+  nlink u16, ino u64, uid/gid u32, rdev i32, 4×timespec{long,long},
+  size i64, blocks i64, blksize i32, flags/gen u32, lspare i32,
+  qspare i64[2]; offsets 0,4,6,8,16,20,24,32…128, size 144.
+  struct dirent matches __DARWIN_STRUCT_DIRENTRY (ino/seekoff u64,
+  reclen/namlen u16, type u8, name[1024]).
+- Candidates disproven with numbers: mount_cryptex join→strcpy worst
+  lengths at≤30<64, spec≤94<200 (devpath ≤90 by flash_root:211 refusal),
+  what≤148<200, marker≤37<256; flash_root apps to≤277<400, from≤570<800.
+  test_files loop: body breaks on n≤0, so done+=n increment never sees
+  negative. read_whole size-1 underflow unreachable (callers 4096/16384/
+  65536 fixed). own/copy/graft recursion bounded by 512-B path buffers
+  (depth ≤ ~256 worst, realistic image depth <20; own image only).
+  list_tree: names copied before recursion, fd closed first, depth≤3.
+  var_apfs_format: head.blocks*4096 overflow impossible (1134 product
+  check ⇒ floor(prod/4096)*4096 ≤ prod ≤ UINT64_MAX); mkvarapfs body
+  layout (runs table then run bytes in order) matches data_at walk;
+  hash covers exactly the bytes init re-reads by pread.
+  clock_raise_to: kernel+315532800 cannot overflow i64 (kernel from
+  build_date_floor ≤ ~4.2e9). bplist: exponent<0 never evaluates the
+  shift (ternary); known gate exponent≤40 bounds shift ≥12; delta
+  unsigned-safe (new_head ≤ head monotone, +2rs). configure_vnodes
+  compares in u64 before int cast. run_command argv[64] guard at 63.
+  vdprintf width: every literal format in tree single-digit (%2 %8 %02
+  %08). usleep setback wrap needs ~1.8e13 s. whole_path bound
+  13+1009<1024; parents_are_dirs prefixes bounded by whole_path.
+  unpack_one namelen≥1024/vlen>256KiB skipped via bounded in_skip.
+  link_name probe bounded LINKS=8192, remember guarded <256.
+  pack_one readlink truncation is data-only (n≤1024 read from target
+  buffer, never OOB). bootok fnv over 48 B = struct minus sum field at
+  offset 48, arithmetically correct for its own layout.
+  dup2(fd<0) at console open in stage0/stage0dsu/init main: EBADF no-op,
+  inherited fds remain; fail-safe, not memory-unsafe.
+  watch clock-setback fires bootok early (cosmetic).
+- Residuals recorded, not bugs on host evidence: (a) boot_state loader
+  counterpart (`common/flash/bundlefmt.py` per comment) not present in
+  any on-disk checkout (hakios/hakios-devices/UniXNU greps empty) —
+  layout cross-check owed when tree found/device returns; var_store
+  side self-consistent. (b) init tree walks (own/copy/graft/list) treat
+  readdir n<0 as EOF — partial-copy checks only, no archive written.
+- Harness `tmp/work/init_audit_test.py` extended (syscall/layout/bounds/
+  fix asserts): pre-fix verbatim 5 FAILs (exactly the settle+gather fix
+  asserts), `verdict: FAIL`; post-fix verbatim `FAILURES: none`,
+  `verdict: ok` EXIT=0. Regressions fresh, each `verdict: ok` EXIT=0:
+  init_overflow_test, darwin_audit_test, timer_exec_audit_test,
+  boot_audit_test, uefi_audit_test.
+- Rebuild: var_store recompiled xnu-clang (build.sh flags), unixthread
+  pc 0x100009440; init/child/stage0 recompiled identical inputs (init pc
+  0x10000bd40 unchanged); mk-ramdisk 8388608 B OK; repack asserted kernel
+  identical, loader/cmdline/identity byte-identical, only ramdisk
+  changed; payload 26908968 B sha256 `a72d0a59…`; full
+  `boot-test.sh build` EXIT=0, 6× `verdict: ok`; boot.img 8863744 B
+  sha256 `c4011a5ad83759f9642062f85edbf7bc35d727580951746706a2b60d1202aa94`
+  at `tmp/boot-c4011a5a.img` CURRENT (ec05ff44 deleted).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
