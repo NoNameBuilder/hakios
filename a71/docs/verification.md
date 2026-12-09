@@ -4945,6 +4945,48 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   still lacks `d9301f88`+`3c03921e`+this fix; canonical use is
   from the hakios checkout per `docs/darwin-root.md`.
 
+## Area 4 fresh audit: timer/exec (2026-12-09) — zero confirmed host bugs
+
+- Scope read this cycle: `init/init.c` exec sites (536-594,
+  2260-2313), clock floors (1623-1655, 1990-2010), `test_time`
+  (2383-2396); `init/child.c` + `init/stage0.c` in full;
+  `lib/libmini/mini.c` in full (644), `mini.h` syscall numbers +
+  timeval, `start.S` fork/syscall stubs; patch 0002 timer hunks
+  (hakios_timebase, ml_set/get_decrementer, CNTKCTL mask), patch
+  0006 errtrace/exec hunks; xnu tree `pe_identify_machine.c:174`
+  (timebase24 set) and `osfmk/arm64/cpu.c:1193` (wfe_mode gate,
+  upstream). Sections of init.c outside exec/time/clock paths not
+  re-read this cycle (Area 5 territory, audited there).
+- Numbers: libmini `usleep` elapsed math is exact mod 2^64 for all
+  sec/usec combinations tested (signed subtractions cast per-term;
+  cross-second negative usec diff wraps to the correct total);
+  200 ms boundary case exact. Decrementer set `(dec*4+4)/5` never
+  early (`hw*5 >= dec*4` checked to 2^31-1, 64-bit mul no overflow);
+  get-back `hw + hw/4` roundtrip error over dec 0..200000 is only
+  {0: 160001, +1: 40000} — at most one 24 MHz tick overstated,
+  ≤41 ns, harmless. init `test_time` formula: cross-second
+  truncation toward zero rounds 199.5 ms to 200 ms, inside the
+  [190,1000) check window. errtrace name copy bounded
+  (`colon-spec > MAXCOMLEN` refused before memcpy).
+- Built-kernel evidence re-read fresh (unstripped kernel,
+  llvm-objdump): `_ml_set_decrementer` at fffffff007579ff0 computes
+  `(x0<<2)+4` scaled by magic 0x3334... (unsigned /5), `csel` gated
+  on the `hakios_timebase_24` byte; `_ml_get_hwclock` returns
+  `hw + (hw>>2)` gated on the same byte. Matches patch source.
+- Sidesteps confirmed in tree: libmini usleep busy-waits on
+  gettimeofday with a `ponytail:` comment (restore select() sleep
+  when PPI27 delivery is proven); `wfe_mode=0` boot arg gates idle
+  WFE in upstream cpu.c. Exec errno path: both init exec sites
+  print numeric errno (`execve failed: %d`), so the device photo
+  after flash gives the EFAULT root-cause number directly.
+- Harness `tmp/work/timer_exec_audit_test.py` (kept): verbatim
+  `FAILURES: none`, `verdict: ok`, EXIT=0 (two initial harness
+  expectation errors corrected: test_time cross-sec rounding,
+  wfe_mode located in xnu cpu.c not patch 0002). No code changed,
+  no rebuild. Candidate `tmp/boot-bc95982e.img` remains current.
+- Still device-only (unchanged): PPI27 runtime delivery, exec
+  EFAULT root cause (numeric errno from rebuilt init on device).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
