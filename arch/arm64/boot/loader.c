@@ -98,6 +98,13 @@ efi_main(efi_handle image, efi_system_table *st)
 		print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	}
 	print("platform %s\n", PLAT->name);
+	/* Early alive marker: flush what the loader has said so far to the log
+	 * partition now, before the kernel runs. If a later boot never returns
+	 * from the kernel (or the screen stays black), the staged log on the
+	 * partition still proves the loader ran, instead of showing the
+	 * previous run's log unchanged. */
+	print("LOADER_ALIVE\n");
+	flush_log();
 
 	install_exception_hook();
 	wdt_arm();
