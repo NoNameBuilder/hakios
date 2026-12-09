@@ -6984,3 +6984,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   BltVideoFill string xref = FUN_ce84 BMP-draw helper (locates GOP,
   loops bounded by image dims), not GOP Blt implementation. No new
   unbounded loop found host-side.
+- CONFIGMAP vs STOCK uefiplatLA.cfg (embedded text in xbl.elf
+  ~0xc4772): every numeric key identical to our ConfigurationMapLib
+  (NumCpusFuseAddr 0x5C04C, SharedIMEMBaseAddr 0x146AA000,
+  NumCpus 4, NumActiveCores 8, MaxCoreCnt 8, EarlyInitCoreCnt 1,
+  EnableDisplayThread 0, TzApps 0x86D00000+0x04B00000, SecurityFlag
+  0xC4, all GPIO/USB/hotkey keys). Stock-only string keys
+  (SpecialLogPartition, DefaultChargerApp, DefaultBDSBootApp=
+  LinuxLoader, OsTypeString) are consumed by stock QcomBds, absent
+  in our generic BdsDxe (BootOrder path proven in SimpleFb boots).
+  DisplayDxe queries only SharedIMEMBaseAddr/EnableLogFsSyncInRetail/
+  EnableDisplayThread - all stock-identical. Our two extra keys
+  (EnableUfsIOC=0, UfsSmmuConfigForOtherBootDev=0) are queried by
+  UFSDxe.efi (strings present); device-proven values in SimpleFb
+  era (UFS root worked), left unchanged.
