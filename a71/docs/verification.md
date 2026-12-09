@@ -1816,6 +1816,40 @@ slot buffer (≤1024); `hc_place` PRD count is bounded by the probe's `ucd_size`
 check; `hc_uefi_slot0`'s `ucd + 32` wrap needs a descriptor pointer within 32 B
 of 2^64 in the loader-noted UEFI list — firmware state, not kernel input, left.
 
+## Area 4 audit — timer PPI27 + execve EFAULT (2026-12-09)
+
+Host-side only; both owed proofs still need the phone (runtime PPI27 delivery,
+numeric execve errno). Fresh disassembly of the built kernel
+(`mach.development.bcm2837.unstripped`, llvm-nm/objdump this cycle):
+
+- Timer: `_gic_v3_irq_cpu_init` + `_gic_irq_handler` + `_rtclock_intr` are in the
+  binary. Source chain read fresh: GICv3 redistributor enables PPI27
+  (`mine = 1u << GIC_INTID_VTIMER`, IGROUPR0/IGRPMODR0/ISENABLER0, priority
+  default), CPU interface PMR=0xff, IGPRPEN1 on; handler acks ICC_IAR1, on
+  VTIMER sets `cpu_decrementer = -1` and calls `rtclock_intr(TRUE)` →
+  `timer_intr` reprograms via `setPop` → `ml_set_decrementer`.
+  `_ml_set_decrementer` disasm: stores raw dec, scales `(dec*4+4)/5` (magic
+  umulh …3334) only when `hakios_timebase_24`, writes CNTV_TVAL_EL0.
+  `hakios_timebase_24` is set in `pe_identify_machine.c` when CNTFRQ reads
+  19.2 MHz (tb24=1 default): counter ticks are 19.2 MHz, kernel timebase
+  emulated 24 MHz (`hw + hw/4`), decrementer inverse-scaled — directions
+  consistent, never-early rounding (+4 before /5). `deadline_to_decrementer`
+  clamps [DECREMENTER_MIN, DECREMENTER_MAX].
+- Exec: `IS_64BIT_PROCESS` candidate re-examined — `#ifdef __arm__` would stub
+  it to 0, but disasm of `_IS_64BIT_PROCESS` in the built kernel shows the real
+  test (`ldrb w8,[x0,#0x46c]; tbnz #2` = P_LP64), so `__arm__` is not defined
+  for this build and ptr_size=8 path is live. `thread_userstack` disasm shows
+  flavor 6 (ARM_THREAD_STATE64) reading `sp` at `[x2,#0xf8]` (and unified
+  64-bit at `#0x100`): the STATE64 handling is in the shipped kernel.
+  `exec_extract_strings` chain read fresh: copyinptr over argv/envv entries
+  then copyinstr per string; any bad user address surfaces as EFAULT=14
+  before image activation, matching the on-device symptom. No host-side fault
+  found in these chains; the rebuilt init prints numeric errno
+  (`init.c:539`), so the next device boot separates argv-array copyin failure
+  (fork-child VM/stack copy) from string copyinstr failure.
+
+No code changed; candidate unchanged.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
