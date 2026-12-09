@@ -326,7 +326,11 @@ one_reader(void)
 	fake_other_pid = 300;
 	fake_pid = 400;
 	CHECK(fake_dev_open(NODE, FREAD) == EBUSY, "and it is now the reader");
-	CHECK(fake_dev_close(NODE) == 0, "the node's last close");
+	CHECK(fake_dev_close(NODE) == 0, "a close by one who never read it (a writer, root's rwtouch)");
+	CHECK(fake_dev_open(NODE, FREAD) == EBUSY, "the reader is still pid 300 after it");
+	fake_pid = 300;
+	CHECK(fake_dev_close(NODE) == 0, "the reader's own close");
+	fake_pid = 400;
 	CHECK(fake_dev_open(NODE, FREAD) == 0, "after it, whoever opens it first");
 }
 
