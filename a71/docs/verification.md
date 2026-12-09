@@ -969,6 +969,27 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
 - No boot-image change (host tool + harness only); candidate unchanged
   (`tmp/boot-9af72479.img`). Not flashed; no device.
 
+## Timer/exec area-4 audit, second pass (2026-12-09)
+
+- Fresh reads, no confirmed bug, no code change:
+  `gic_irq_handler` (`gic_v3_irq.c:330-369`) masks INTID to 24 bits,
+  breaks only on 1020-1023, dispatches PPI27 to `rtclock_intr`, EOIRs
+  with the acknowledged IAR; `_enable_virtual_timer`
+  (`machine_routines.c:2812-2816`) writes `CNTV_CTL_EL0_ENABLE` with
+  IMASK clear; `deadline_to_decrementer` (`rtclock.c:373-385`) clamps to
+  `DECREMENTER_MIN..MAX` (0xA..0x7FFFFFFF); `ml_set_decrementer` takes
+  the 32-bit value and converts (dec*4+4)/5 without overflow at that max.
+- Exec `EFAULT=14` re-traced one level deeper: `exec_save_path`
+  (`kern_exec.c:563-595`) bounds the path copy by
+  `MIN(MAXPATHLEN, ip_strspace)` and `copyinstr` fails only on an
+  unmapped user address; the fork-child argv/envp arrays and strings
+  live on the inherited stack mapping. No truncation or bounds source
+  found in the shipped kernel paths; the failing copy still needs the
+  device numeric errno (init prints it) to localize.
+- Regression: `verify.py selftest` `selftest: ok`, `verify.py payload`
+  `verdict: ok` (108 DIR64). Boot candidate unchanged
+  (`tmp/boot-9af72479.img`). Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
