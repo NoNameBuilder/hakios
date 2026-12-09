@@ -6550,3 +6550,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   -> check_support vtable+0x8a0, no match -> last panel
   fallback. All bounded; no hang reachable statically.
   Embedded panel names include sec/S6E3FA9 AMB667UM06 entries.
+- Hang audit round 21 (host REA): FUN_3120 returns 0 when
+  DAT_d4c0 null (FUN_1b14 -> -1); DAT_d4c0 xrefs only at
+  0x1a04/0x1adc/0x1afc/0x1b1c (CPR init region). FUN_2c6c
+  predicate re-confirmed: entry type 5 or DAT_d4ec(=0) and
+  min<=DAT_d4f4<=max. CPR measurement-match deadloop remains
+  data-driven only (SMEM 0x1d9 image + range value).
