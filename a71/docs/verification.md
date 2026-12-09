@@ -3263,6 +3263,45 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `HARNESS ok`, `verdict: ok`.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Buttons area-6 audit: SPMI channels, key state (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/buttons.c` (616 lines);
+  contracts `spmi.h` (shared arbiter: `hakios_spmi_read` refuses
+  count 0/>8, channel caps per version), `boards.py` buttons
+  validation (0 < id ≤ 0xfff, low byte nonzero, pon ≠ volume_up).
+  Inactive on A71 as shipped: no `buttons-pmic` feature and no
+  buttons section in A71 `board.dts`.
+- Candidates examined, disproven with numbers:
+  - Every `spmi_read` count is 1, 2 or 8 and matches its buffer
+    (`status` 1, `is[2]`, `r[8]`, `more[2]`, `c[8]`); spmi.h
+    refuses 0/>8 before any bus write as a second gate.
+  - Channel scan `n < arb.channels`: v5 clamps channels to 512
+    (core table offset 0x900+4·511 ends 0x1100 = mapping size;
+    owner table ends exactly at 0x1000); v7 caps before+channels
+    at 512 (table ends 0x2800 = mapping); v8 ≤8192 with tables
+    mapped at that count. `p->channel` (uint16) fits all caps.
+  - Transfers only for found peripherals: `identify` refuses
+    `!found` before reading; step-4/poll only for identified,
+    usable keys. Step-4 index use: `r[0..5]`, `more[0..1]`,
+    `c[0..7]` incl. pull/enable offsets 2/6 — all inside 8.
+  - PON subtype range 1..9 from `identify`, then accepted only
+    1/4/9 with bit constants 0x01/0x02 or 0x80/0x40 — nonzero,
+    so `__builtin_ctz` is defined.
+  - Release-held time: `now - since` reachable only when
+    `down` is true, and `down` is set only together with
+    `since = now` in the press branch; unread/give-up paths
+    clear `down` before any later release. `unread` saturates
+    at LET_GO_LOOKS=62 (`+= unread < 62`).
+  - `now_text` is snprintf-bounded (64 B); worst realistic
+    line ~33 B. Bus counters are touched only by the single
+    buttons thread. `tick` wraps after ~2.2 years at 16 ms —
+    only the periodic summary is skipped once.
+- Harness `tmp/work/buttons_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `buttons_driver_test` 32 scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
