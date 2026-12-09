@@ -10,6 +10,11 @@ note_kernel_progress(const struct kernel_live *live, uint64_t slide, uint64_t se
 		print("%d s\n", seconds);
 		return;
 	}
+	if (!kernel_log_believable(live, slide)) {
+		print("%d s: the kernel describes its log as %x + %x bytes: not read\n", seconds, live->log_head,
+		    live->log_ring);
+		return;
+	}
 	log = (const char *)(live->log + slide);
 	/* its first words are written with the caches off: look at memory */
 	flush_dcache(live->log_len + slide, live->log_len + slide + 4);
