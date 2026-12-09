@@ -7235,3 +7235,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (no hang, no null deref). Publishers are the identical
   ChipInfoDxe/PlatformInfoDxe binaries, apriori-before-
   Display proven both FVs (cycle 23) -> same id both chains.
+- CAND9 INDEPENDENT LAYOUT CROSS-CHECK (fresh parser,
+  not verify.py): ANDROID! page 2048, kernel_size 8649926,
+  inner 30055680. Shim prefix == BootShim.bin (464 B);
+  header qwords at +8/+16 = 0x9fc00000 / 0x300000
+  (FD_BASE/FD_SIZE). FD at inner+464 sha a2fec53d OK.
+  Embedded payload: prefix byte-identical to canonical
+  a71-5.payload (0f17af04), plus 8 trailing zero bytes;
+  XNUP size word 26909472 == len(canon)-8 (mkboot assert
+  convention). DTB: gzip unused_data == stock DTB exactly
+  (388050 B, d00dfeed), kernel_size == consumed+dtb.
+  Image sha 844ecf16 re-confirmed. All consistent; first
+  probe mismatches were parser offsets, resolved here.
