@@ -6958,3 +6958,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   display_candidate_diff_test.py... incl. cand78_fd_diff_test.py in
   loop count), no regressions from APRIORI CPR removal. Cand9
   844ecf16... remains verified-not-flashed, awaits explicit user go.
+- PE32 vs STOCK FV GROUND TRUTH (all Binaries, section-byte compare):
+  42/42 inf drivers section-identical to xbl FVMAIN files (.text/
+  .data/.reloc EQ), incl. DisplayDxe (323584 B, all sections EQ) and
+  TzDxeLA (TzDxe.efi, EQ). No phoenix-substitute binary in shipped
+  set. (ffs_pe32 first-hit trap: apriori file also contains module
+  GUIDs; walk-based extraction used.)
+- STOCK-ONLY MODULES NAMED (36): type7 = SecRSADxe, ASN1X509Dxe,
+  VerifiedBootDxe, Qcom VariableDxe, EmbeddedMonotonicCounter,
+  SimpleTextInOutSerial, ResetRuntimeDxe, FontDxe, QcomWDogDxe,
+  FvSimpleFileSystem, QcomBds (stock BDS, ours EDK2 generic),
+  SamsungDxe Ccic/Muic/RidAdc/Chg/GpioExp; type9 app EEE9C2B1;
+  type2 data files incl. 92FA25C1 boe panel FREEFORM (multi-SKU
+  panel data in stock FV; A71 S6E3FA9 XML is embedded in
+  DisplayDxe). No additional display driver in stock FV.
