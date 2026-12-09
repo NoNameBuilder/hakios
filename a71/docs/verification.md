@@ -6972,3 +6972,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   type2 data files incl. 92FA25C1 boe panel FREEFORM (multi-SKU
   panel data in stock FV; A71 S6E3FA9 XML is embedded in
   DisplayDxe). No additional display driver in stock FV.
+- NEW HARNESS stock_fv_audit_test.py verdict ok (tmp/work): stock FV
+  104 files, DisplayDxe+CPRDxe modules present, stock apriori
+  Display idx62 / CPR absent, cand9 apriori n=71 Display idx61 CPR
+  module-in-FV-not-apriori, all 42 Binaries PE32 section-identical
+  to stock FV, DEPEX pair zero publishers in stock FV, FV-order
+  inversions stock-vs-ours only CPRDxe/Vib pairs. Suite now 65.
+  (Earlier naive apriori parse garbage superseded by validated walk.)
+- GOP PATH spot-check (REA/capstone DisplayDxe): MDPSetMode fail
+  loop bounded 2 displays calling FUN_7160 (audited); DisplayUtils
+  BltVideoFill string xref = FUN_ce84 BMP-draw helper (locates GOP,
+  loops bounded by image dims), not GOP Blt implementation. No new
+  unbounded loop found host-side.
