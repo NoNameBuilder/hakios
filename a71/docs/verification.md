@@ -876,6 +876,42 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   Boot candidate unchanged (`tmp/boot-277aac89.img`). Not flashed;
   no device.
 
+## Bootloader area-1 audit: firmware_epoch (2026-12-09)
+
+- Confirmed bug fixed (`devicetree.c:78-88`): `firmware_epoch()` range-
+  checked year/month only. `t.day == 0` made `(t.day - 1)` wrap to a huge
+  u64 in the days sum, feeding a wrapped `boot-epoch` DT property
+  (`run.c:489-492`); day 32..255, hour 24..255, minute/second overflows
+  silently produced wrong dates. Added day 1..31, hour <= 23,
+  minute <= 59, second <= 60 (leap second) refusal.
+- Confirmed bug fixed (same function): the timezone was added
+  (`secs += tz*60`, comment "local = UTC - timezone"). UEFI defines
+  `EFI_TIME.TimeZone` as minutes of local-minus-UTC, so UTC epoch is
+  local minus tz — sign flipped. On stock Qualcomm firmware the field
+  is expected to read 0x7FF (unspecified, path inert); where a firmware
+  does state it, the epoch was shifted twice the offset the wrong way.
+- New harness `scripts/verify.py epoch`: extracts `firmware_epoch`
+  verbatim, host-compiles against a stubbed `get_time`, 16 cases:
+  `ok firmware_epoch cases (16) — all 16 cases`, mutated copy (checks
+  removed, sign flipped) `ok mutated copy is caught by the cases`,
+  `verdict: ok`.
+- Candidates disproven: DT writer length wrap (`dt_room` is u64 and
+  the writer always has `end` set, `run.c:419`); logstore compose
+  clamp underflow (log_buf is 32768 B, out_buf 2 MiB,
+  `2MiB-32767-34344 > 0`); `block_keep_last` parts-1 underflow (all
+  four callers in `ufs_service.c` increment parts immediately before,
+  with BLOCK_MAX_PARTS headroom reserved).
+- Loader rebuilt (93696 B, identity md5 `a5f45a0d…`, UTF-16 logfs
+  hits 0), payload repacked (kernel/ramdisk/cmdline byte-identical),
+  full `boot-test.sh build` EXIT=0, 0 FAIL lines: keys `all checks
+  passed`, glue `all checks passed`, fw `listed: 78, disabled: 2`
+  `verdict: ok`, payload/fd/bootimg `verdict: ok`. Regression:
+  `verify.py epoch` `verdict: ok`, `verify.py selftest` `selftest: ok`.
+  New candidate `tmp/boot-d69f73df.img` 8478720 B sha256
+  `d69f73dfa16ad20b06b033fe8035ff35827d0403c277c907927a0c86ccfab040`
+  (appended DTB still the 2748 B repo-DTS substitute, not stock).
+  Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

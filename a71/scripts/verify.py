@@ -1298,6 +1298,112 @@ int main(void){
     return 0 if not fails else 1
 
 
+def cmd_epoch(args) -> int:
+    """firmware_epoch() must refuse impossible RTC fields and apply the timezone right.
+
+    The loader writes the firmware clock as the DT boot-epoch property. The
+    day/hour/minute/second fields were never range-checked: day 0 made
+    (day - 1) wrap to a huge u64, and the timezone was added where UEFI
+    defines it as local-minus-UTC, so a stated zone shifted the epoch the
+    wrong way. Extracted function, host-compiled against a stubbed
+    get_time; a mutated copy (checks removed, sign flipped) must fail.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  devicetree.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    mfn = re.search(r"static uint64_t\nfirmware_epoch\(void\)\n\{.*?\n\}\n", body, re.S)
+    check(mfn is not None, "firmware_epoch(live) found in devicetree.c")
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    check(cc is not None, "host C compiler available")
+    if not (mfn and cc):
+        print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+        return 0 if not fails else 1
+    import calendar
+    tg = lambda y, mo, d, h=0, mi=0, s=0: calendar.timegm((y, mo, d, h, mi, s, 0, 0, 0))
+    U = 0x7FF
+    cases = [
+        ("valid-2024", (2024, 1, 1, 0, 0, 0, U), tg(2024, 1, 1)),
+        ("valid-2026", (2026, 12, 9, 12, 34, 56, U), tg(2026, 12, 9, 12, 34, 56)),
+        ("leap-second-60", (2026, 12, 9, 12, 0, 60, U), tg(2026, 12, 9, 12, 1, 0)),
+        ("feb29-2024", (2024, 2, 29, 0, 0, 0, U), tg(2024, 2, 29)),
+        ("tz-plus120", (2026, 1, 1, 0, 0, 0, 120), tg(2026, 1, 1) - 7200),
+        ("tz-minus300", (2026, 1, 1, 0, 0, 0, -300), tg(2026, 1, 1) + 18000),
+        ("tz-zero", (2026, 6, 15, 8, 30, 0, 0), tg(2026, 6, 15, 8, 30, 0)),
+        ("day-zero", (2026, 12, 0, 12, 0, 0, U), 0),
+        ("day-32", (2026, 12, 32, 12, 0, 0, U), 0),
+        ("hour-24", (2026, 12, 9, 24, 0, 0, U), 0),
+        ("minute-60", (2026, 12, 9, 12, 60, 0, U), 0),
+        ("second-61", (2026, 12, 9, 12, 0, 61, U), 0),
+        ("month-0", (2026, 0, 9, 12, 0, 0, U), 0),
+        ("month-13", (2026, 13, 9, 12, 0, 0, U), 0),
+        ("year-2023", (2023, 12, 9, 12, 0, 0, U), 0),
+        ("year-2100", (2100, 1, 1, 0, 0, 0, U), 0),
+    ]
+    head = ('#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\n'
+            'struct efi_time { uint16_t year; uint8_t month, day, hour, minute, second, pad1;'
+            ' uint32_t nanosecond; int16_t timezone; uint8_t daylight, pad2; };\n'
+            'typedef unsigned long efi_status;\n'
+            'struct efi_rt { efi_status (*get_time)(struct efi_time *, void *); };\n'
+            'struct efi_st { struct efi_rt *rt; };\n'
+            'static struct efi_time CUR;\n'
+            'static efi_status fake_get_time(struct efi_time *t, void *c) { *t = CUR; return 0; }\n'
+            'static struct efi_rt RT = { fake_get_time };\n'
+            'static struct efi_st STOBJ = { &RT };\n'
+            '#define ST (&STOBJ)\n'
+            '#define EFI_ERROR(s) ((long)(s) < 0)\n')
+    body_lines = "".join(
+        f'  fails += chk("{name}", run({", ".join(str(v) for v in vals)}), {want}ULL);\n'
+        for name, vals, want in cases)
+    tail = ('static int chk(const char *name, uint64_t got, uint64_t want){\n'
+            '  printf("%s %s got %llu want %llu\\n", got==want?"ok":"FAIL",name,'
+            '(unsigned long long)got,(unsigned long long)want);\n'
+            '  return got!=want;\n}\n'
+            'static uint64_t run(int y,int mo,int d,int h,int mi,int s,int tz){\n'
+            '  memset(&CUR,0,sizeof CUR);\n'
+            '  CUR.year=y; CUR.month=mo; CUR.day=d; CUR.hour=h; CUR.minute=mi; CUR.second=s;\n'
+            '  CUR.timezone=(int16_t)tz;\n'
+            '  return firmware_epoch();\n}\n'
+            'int main(void){ int fails=0;\n' + body_lines +
+            '  printf(fails?"%d case(s) failed\\n":"all %d cases\\n", fails ? fails : ' + str(len(cases)) + ');\n'
+            '  return fails!=0;\n}\n')
+    fn = mfn.group(0)
+    with tempfile.TemporaryDirectory() as td:
+        c = Path(td) / "t.c"; exe = Path(td) / "t"
+        c.write_text(head + fn + tail)
+        r = subprocess.run([cc, "-o", str(exe), str(c)], capture_output=True, text=True)
+        check(r.returncode == 0, "extracted firmware_epoch compiles", r.stderr.strip()[:200])
+        if r.returncode == 0:
+            r = subprocess.run([str(exe)], capture_output=True, text=True)
+            check(r.returncode == 0, f"firmware_epoch cases ({len(cases)})",
+                  r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "")
+            if r.returncode != 0:
+                print(r.stdout)
+        mut = fn
+        mut = re.sub(r"\s*\|\| t\.day < 1 \|\| t\.day > 31", "", mut)
+        mut = re.sub(r"\s*\|\| t\.hour > 23 \|\| t\.minute > 59 \|\| t\.second > 60", "", mut)
+        mut = mut.replace("secs -= (int64_t)t.timezone", "secs += (int64_t)t.timezone")
+        check(mut != fn and "t.day < 1" not in mut and "secs +=" in mut,
+              "mutated copy differs (validation removed, sign flipped)")
+        if mut != fn:
+            c.write_text(head + mut + tail)
+            r = subprocess.run([cc, "-o", str(exe), str(c)], capture_output=True, text=True)
+            bad = subprocess.run([str(exe)], capture_output=True, text=True).stdout if r.returncode == 0 else ""
+            check("FAIL day-zero" in bad and "FAIL tz-plus120" in bad,
+                  "mutated copy is caught by the cases")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_devpath(args) -> int:
     """The loader must not walk a firmware device path past a sanity bound.
 
@@ -1549,6 +1655,10 @@ def main() -> int:
     p.add_argument("--identity", help="override the darwin.json path")
     p.add_argument("--board-dts", default=str(Path(__file__).resolve().parent.parent / "board.dts"))
     p.set_defaults(func=cmd_darwin)
+    p = sub.add_parser("epoch", help="check firmware_epoch RTC validation and timezone sign")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src/devicetree.c"),
+                   help="hakios devicetree.c")
+    p.set_defaults(func=cmd_epoch)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()
