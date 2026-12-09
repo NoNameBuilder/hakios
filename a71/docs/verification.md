@@ -3822,6 +3822,64 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build24 candidate remains
   current.
 
+## Battery area-6 audit: charger-word plausibility gates (2026-12-09, one bug fixed)
+
+- Files read in full fresh: `drivers/board/battery.c`
+  (489 lines), `drivers/board/battery_core.h` (228 lines),
+  the loader producer `arch/arm64/boot/src/othercore.c`
+  battery block (cache at an aligned(0x2000) physical page,
+  struct 56 B, so the kernel's one-page map always contains
+  it), and `run.c`'s pass of the shared address. Two sources:
+  the loader's UEFI charger cache, and the audio DSP's
+  battery manager (adsp.c producer audited earlier).
+- CONFIRMED BUG (fixed, hakios `052fa47c`): the loader
+  cache's `voltage_mv` was passed unchecked — only the
+  VOLTAGE_VALID flag gated it — then multiplied by 1000 for
+  Darwin (`state.voltage_uv`) and had the resistance drop
+  added in `bat_ocv_mv`. A firmware word >2,147,483 mV
+  overflowed int32 (UB in the add; and `mv+1600` wrapped in
+  the estimate). This is the same unchecked-word class the
+  file already guards for temperature (`battery_plausible_c`,
+  −40..100) and current (±20000 mA, BAT_MOST_MA). Fix: the
+  voltage is taken only for 0..20000 mV, else none (−1),
+  exactly like the other two words. Latent on sane firmware
+  (3.0–4.8 V); the gate is the same shape as its siblings.
+- Candidates examined, disproven with numbers:
+  - Snapshot seqlock: 4 retries, requires even+stable
+    sequence; failure counts and retries next poll. Sample
+    gated on magic/version/`size >= sizeof`/VALID/soc
+    0..100 before any use.
+  - Current clamped ±20000 mA in `tell_ios` before *1000 and
+    before the estimate; `bat_time_look` re-refuses beyond
+    ±20000·1000 µA. Temperature hundredths bounded
+    [−27300, 10000] by plausible_c.
+  - `percent_hundredths = shown_tenths*10`: shown comes from
+    gated soc (≤1000) or the OCV table (≤1000); override
+    ≤1000 (100*10). `percent + 50` on the DSP path: the
+    sole producer computes soc*100 from a 0..100 gauge.
+  - DSP temperature range-gated before the ±50 rounding;
+    voltage_uv/1000 and current_ua/1000 cannot overflow.
+  - battery_core: interpolation denominators are table
+    deltas >0; `bat_time_charge_uah` percent gated 0..10000
+    with the product in long long; `bat_time_minutes`
+    left*60 in long long, rate ≥20000 gate before divide;
+    covered_ms/dt bounded by the TAU reset branch.
+  - Quiet logic: `now > fresh_at` unsigned compare precedes
+    the subtraction; atomics are relaxed u64/bool loads.
+    Single carry-retry there is accuracy only.
+    (`voltage_mv` remains the one live firmware word whose
+    plausibility now matches its siblings.)
+- Harness `tmp/work/battery_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `battery_driver_test`
+  36 scenarios ok.
+- Rebuild: kernel 18421824 B sha256 `e688da5e…`; swapped
+  into payload (non-kernel entries byte-identical), payload
+  26908456 B sha256 `abc4da87…`; full `boot-test.sh build`
+  verdict ok. Build25 boot image `ef9edca4…` at
+  `tmp/boot-ef9edca4.img` (8863744 B) is the current
+  candidate (build24 superseded).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
