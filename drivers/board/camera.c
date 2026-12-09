@@ -1019,7 +1019,7 @@ ctab_load(void)
 
 	ctab = (const struct ctab_head *)hakios_wifi_file(hw->tab, &ctab_size);
 	if (ctab == NULL || ctab_size < sizeof(*ctab) || memcmp(ctab->magic, "RWCTAB02", 8) != 0 || ctab->modes == 0 ||
-	    ctab->modes > 16) {
+	    ctab->modes > 16 || ctab_size < sizeof(*ctab) + (uint64_t)ctab->modes * sizeof(struct ctab_mode)) {
 		say("camera: no %s (RWCTAB02) in fw/ of the small image (made from fw-camera/ when it is built)\n", hw->tab);
 		ctab = NULL;
 		return false;
@@ -2006,8 +2006,14 @@ static bool
 frames_alloc(uint32_t width, uint32_t height, uint32_t stride, uint32_t source)
 {
 	struct cam_header *h;
-	uint32_t frame_bytes = stride * height;
+	uint64_t frame = (uint64_t)stride * height;
+	uint32_t frame_bytes;
 
+	if (frame > 0xffffffffu) {        /* (a mode's numbers, from its table: past this the frame is not representable here) */
+		say("camera: a frame of %u bytes a line by %u lines is not taken\n", stride, height);
+		return false;
+	}
+	frame_bytes = (uint32_t)frame;
 	frames_bytes = round_page(CAM_HEADER_BYTES + (uint64_t)CAM_FRAMES * frame_bytes);
 	if (keep != 0 && keep_bytes >= frames_bytes) {
 		frames = keep;                  /* (the piece taken at boot: hakios_camera_init()) */
@@ -2111,6 +2117,11 @@ smmu_up(void)
 	uint64_t *root, *second, table_root;
 	uint32_t thirds = (uint32_t)((frames_bytes + 0x1fffff) >> 21), pages = (uint32_t)(frames_bytes >> 12);
 
+	if (thirds > 512) {               /* (one second-level table of 512 entries maps the frames' memory) */
+		say("camera: %llu KB of frames is more than one SMMU second-level table maps\n", frames_bytes >> 10);
+		give_up("frames too large for the SMMU tables");
+		return false;
+	}
 	lck_mtx_lock(&hakios_smmu_lock);
 	if (!smmu_find()) {
 		lck_mtx_unlock(&hakios_smmu_lock);
