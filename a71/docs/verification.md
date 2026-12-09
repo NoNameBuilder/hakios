@@ -6659,3 +6659,4 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   AOP loaded by XBL before abl in both chains, stock CPRDxe
   entry completes (last_kmsg). Asserts unreachable on our chain.
   Harness section 10 verdict ok.
+- Round 29 correction: section 10 first run had 1 FAIL (bl opcode vs b in btarget helper); helper fixed to accept both, rerun verdict ok.
