@@ -1224,6 +1224,14 @@ def cmd_varstore(args) -> int:
     check(gate >= 0, "unpack_one gates creation on it")
     check(gate >= 0 and gate < body.index("case ENT_DIR:"),
           "gate precedes the ENT_DIR creation switch")
+    gather = body.find("gather_names(int dir_fd")
+    gcheck = body.find("if (d->d_reclen == 0)", gather)
+    check(gather >= 0 and gcheck >= 0 and gcheck < body.index("i += d->d_reclen;", gather),
+          "gather_names breaks on a zero-length dirent before advancing")
+    ls = body.find('strcmp(what, "ls") == 0')
+    lcheck = body.find("d_reclen == 0", ls)
+    check(ls >= 0 and lcheck >= 0 and lcheck < body.index('printf("var_store: ls: %s/%s', lcheck),
+          "the ls walk breaks on a zero-length dirent before printing")
     if not m:
         print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
         return 0 if not fails else 1
