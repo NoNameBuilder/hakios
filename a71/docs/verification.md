@@ -6647,3 +6647,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cfgptr=0, so SetRate branch taken instead (freq!=0 entries:
   gcc_disp_hf_axi_clk, disp_cc_mdss_mdp_clk variants only).
   Harness displaydxe_audit_test.py section 9 verdict ok.
+- Hang audit round 29 (host objdump CPRDxe): FUN_52b4 populate
+  semantics resolved. FUN_4fec loops FUN_50ec(selector 6) while
+  counter < byte at blob+1; on match calls FUN_52b4(x0=blob,
+  x1=entry, x2=cursor, x3=config-desc, w4=orig idx), else assert
+  477 deadloop (0x5084). FUN_52b4 asserts 913/914/915/918 are
+  self-branch sites (0x53c4/53f8/542c/5460) guarding CPR-internal
+  config built by FUN_3a70 (count byte +8!=0, array ptr +0x10!=0,
+  idx<count). All inputs are CPR-built structures + AOP blob;
+  binary byte-identical stock (round 23), blob written by stock
+  AOP loaded by XBL before abl in both chains, stock CPRDxe
+  entry completes (last_kmsg). Asserts unreachable on our chain.
+  Harness section 10 verdict ok.
