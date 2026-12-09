@@ -4127,6 +4127,57 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build26 candidate remains
   current.
 
+## Sec_ts area-6 audit: Samsung Y771 touch (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/sec_ts.c` (720
+  lines). This is A71's shipped touch driver (feature
+  touch-sec-ts; gated on boot-arg touchscreen≠0, −1 =
+  looking-only). Hand-driven I2C (i2c_gpio.h bounds audited
+  in the ft5x06 cycle), DVDD via an SPMI PMIC GPIO (spmi.h
+  bounds audited in the buttons cycle). File header: NOT
+  RUN ON A PHONE, model-tested only.
+- Candidates examined, disproven with numbers:
+  - `coordinate()`: finger id (≤15 from the event) refused
+    when 0 or > contacts; contacts is gated 1..10 at init
+    before the thread starts, so contact[id−1] is always
+    inside contact[10]. x/y are 12-bit (≤4095);
+    x·65535 ≤2.7e8 fits u32; panel_x/y gated 1..0x1000
+    before any divide.
+  - `read_events()`: waiting count is event[7]&0x1f (≤31);
+    >30 clears the stack instead of reading; the loop
+    reads at most left+1 ≤31 events, each a fixed 16-byte
+    regs_read into event[16]. Empty/non-report first
+    events refuse before the loop. regs_read counts at
+    every call site (3/1/16) match their buffers.
+  - Init gates: touchscreen present+nonzero, tlmm≠0,
+    sda≠scl, address≠0, contacts 1..10, panel 1..0x1000.
+    boards.py pins touch_i2c pins 0..255 distinct and
+    address 0x08..0x77 (goodix/ft5x06 cycles), so
+    ADDRESS≪1 fits u8 and the pin macros cannot be −1.
+  - DVDD: channel scan bounded by arb.channels (spmi.h
+    caps per version); zero maps skipped; the GPIO is
+    written only when system-owned; writes retry dropped
+    ×3 with readback compare.
+  - Bus record/restore: pins recorded once (atomic
+    bus_found) at the first take — always in the board's
+    original order, since the pin swap happens only
+    after a failed take on those pins; restore is by pin
+    number.
+  - Thread loop: 375 consecutive read failures end
+    polling (reset on any success); waits abort on
+    leaving; quiesce spin bounded 100×1 ms, then stops the
+    bus and unwedges. Residual accepted: a run's end
+    between the AVDD pin read and the powered store can
+    leave the pin driven (loader_return context, same
+    shape as ft5x06; no memory effect). tick wraps after
+    ~397 days — cosmetic.
+- Harness `tmp/work/sec_ts_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `touch_sec_ts_test`
+  12 scenarios ok.
+- No code changed, no rebuild. Build26 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
