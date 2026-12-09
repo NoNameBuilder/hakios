@@ -2885,6 +2885,44 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   6 checks, 0 failed.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Haptic area-6 audit: waveform file, gain (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/haptic.c` (1054 lines);
+  contracts `boards.py` haptic validation (pins distinct 0..255,
+  `f0_calibration` 0..0x3f), `mic.c` pretend callers (constants
+  0/20000 only).
+- Candidates examined, disproven with numbers:
+  - `choose_tap` entry reads: loop guard `5 + 4ull*w <= size`
+    makes the last read byte `5+4*(w-1)+3 = 4w+4 <= size-1`.
+    Harness mirrors the walk over 4000 random headers: reads
+    never past end.
+  - `load_waveforms`: `size >= 8` checked before any read;
+    `length = size-4`, so `file+4+at+n <= file+size` for every
+    chunk; write chunks ≤32, readback chunks ≤ `sizeof(back)`=64,
+    `memcmp` length `n` inside both.
+  - `gain_for`: top = `android_regs[AW_PLAYCFG2]` = 0x80, low =
+    5/8·top = 80, third = 32767/3 = 10922. Below third the product
+    `(128-80)·peak ≤ 48·10921` fits u32 by two orders of
+    magnitude; at/above third the top branch returns 128. Result
+    always in [80,128] for any u32 peak (harness sweep 0..39999
+    plus 2^32−1).
+  - `haptic_write`: `bytes` clamped to `sizeof(samples)`=512
+    and made even before `uiomove`; loop `i < bytes/2 ≤ 256`
+    stays inside `samples[256]`; `first` starts at `bytes/2`
+    and only takes `i < bytes/2`, so
+    `onset_frames = before + bytes/2 - (onset ? first : 0)`
+    never underflows.
+  - `hakios_haptic_pretend`: sole callers pass 0/20000
+    (mic.c); peak only compared/stored, no shifts or indexing.
+  - `tap_gain` boot-arg clamped to Android gain at parse
+    (haptic.c:1025); `f0_calibration` board-validated to six
+    bits before generation.
+- Harness `tmp/work/haptic_audit_test.py` (kept): `HARNESS ok`,
+  `verdict: ok`. Host workbench (kernel-view setup in
+  `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `haptic_driver_test` 35 scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
