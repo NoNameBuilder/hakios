@@ -6228,3 +6228,44 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   shows; the selected limits cannot be checked without a charge test.
 - The SD card GPIO config keys (`Sdc1/2GpioConfigOn/Off`) have no consumer source
   in the tree, so their values are not corroborated either way.
+
+## DisplayDxe never dispatched: two DEPEX protocols have no publisher in our FD (2026-12-09)
+
+- Device fact (read-only pulls from TWRP, boot partition head sha256-verified
+  `9f97105f…` = no-CPRDxe candidate): staged/panic log shas still
+  `72716e4b…`/`8ea41547…` after every DisplayDxe boot. Consistent with
+  DisplayDxe never dispatching (no GOP, boot proceeds invisibly, kernel never
+  returns so loader never flushes logs) — not only with a firmware hang.
+- Stock `DisplayDxe.depex` decoded fresh: 9 PUSH (opcode 0x02) + 8 AND (0x03)
+  + END (0x08): `157A5C45` PlatformInfo, `B0760469` ChipInfo, `5BEF7C41`,
+  `C1BFF82D`, `A966CC4F`, `47861DFF`, `AD9AEC18` TLMM, `B27AE8B1` I2C,
+  `241AFAE6` Clock.
+- Publisher scan (bytes_le over all 42 `Binaries/a71` .efi, over 305 built
+  Build .ffs/.efi/.depex files, and text grep over uefi+feed INF/DEC/H):
+  `A966CC4F-EE6C-424D-A762-8ED3B5A4A501` and
+  `47861DFF-556F-4269-9B28-062EC3ECB30D` occur ONLY in DisplayDxe's own FFS
+  DEPEX section. No publisher anywhere in our build: DisplayDxe can never
+  dispatch. Other-device stock FV dumps (worthdoingbadly qcomxbl: lenovo,
+  crosshatch, taimen, marlin) show the same 9-GUID DEPEX, so the publishers
+  exist in full stock FVs but are not in the `Binaries/a71` set we ship.
+  Stock A71 `abl` pulled read-only for reference (sha256
+  `16d28246…`): its FV holds Samsung SECAPPs (Odin/LinuxLoader/QuestSOD),
+  DXE FVMAIN nested compressed inside LinuxLoader — not yet extracted.
+- `DisplayDxe.efi` itself contains only 6 of the 9 GUIDs (157A5C45, B0760469,
+  5BEF7C41, AD9AEC18, B27AE8B1, 241AFAE6; zero hits for C1BFF82D, A966CC4F,
+  47861DFF): the two missing ones are ordering-only DEPEX deps, never
+  LocateProtocol'd by DisplayDxe code.
+- Fix (devices, canonical Binaries copy installed by
+  `install-uefi-platform.py`): `DisplayDxe.depex` rewritten with only the 7
+  GUIDs that have publishers in our FD (126 B: 7 PUSH + 6 AND + END). Stock
+  `.efi` binary untouched. CPRDxe stays omitted (single-variable test vs
+  `9f97105f…`). Rebuilt FD sha256 `3fa55a2b…`; built DisplayDxe FFS verified:
+  g5/g6 count 0, kept GUIDs present. `verify.py fd` ok.
+- Candidate `boot-displaydxe4.img` sha256
+  `418a4eb6d32f82b55313d988ce63e064a4cc3a4b59eb0373de428a91e851c454`
+  (8640512 B, FD `3fa55a2b…` + payload `a71-2` with dyld env fix), round-trip
+  front/payload/dtb exact, header v1. Device proof pending flash.
+- If still black: DisplayDxe dispatches but entry/panel-init fails soft
+  (next trace: FUN_6714 MDP init return paths, FUN_6ba4, FUN_7b6c XML parse)
+  or CPRDxe omission itself breaks gx_gdsc clock voting (test: restore CPR
+  after ClockDxe with the fixed DEPEX).
