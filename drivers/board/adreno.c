@@ -1378,7 +1378,7 @@ block_new(struct gpu_space *space, struct gpu_block *block, uint64_t address, ui
 
 /*
  * A second view of a block without this processor's cache in between, for memory that both
- * sides write a word at a time. Only blocks of one page of ours: those are in one piece.
+ * sides write a word at a time. Only blocks whose pages are in one piece come back.
  */
 static vm_offset_t
 block_uncached(const struct gpu_block *block)
@@ -1686,8 +1686,8 @@ step_zap_signature(void)
  * reaches through the SMMU, at addresses the firmware file names: a file of blocks, each "this
  * goes at address A" or, with no data, "I need N bytes at address A" (vendor's
  * adreno_a6xx_gmu.c: a6xx_gmu_parse_fw, a6xx_gmu_load_fw). Besides those, where the vendor's
- * driver puts them: 16K for the firmware's log and a page for the table and queues of the
- * message protocol ("HFI").
+ * driver puts them: 16K for the firmware's log and the table and queues of the
+ * message protocol ("HFI") — the vendor's HFIMEM_SIZE (table + 16 + 3 queues of 4K).
  */
 #define GMU_ITCM_ADDRESS        0x00000000u
 #define GMU_DTCM_ADDRESS        0x10004000u     /* a6xx_gmu_fw_load: the 650 family's */
@@ -1695,6 +1695,7 @@ step_zap_signature(void)
 #define GMU_LOG_ADDRESS         0x60002000u     /* after the two pages the firmware asks for at 0x60000000 */
 #define GMU_LOG_SIZE            0x4000u
 #define GMU_HFI_ADDRESS         0x60006000u
+#define GMU_HFI_SIZE            0x4000u         /* table + 3 queues of 4K (vendor HFIMEM_SIZE: 12928 bytes) */
 #define GMU_STREAM              5
 #define GMU_MATCH               1               /* entry of the stream table; 0 is kept for the 3D core */
 
@@ -1750,7 +1751,7 @@ step_gmu_space(void)
 		}
 	}
 	if (!block_new(&gmu_space, &gmu_log, GMU_LOG_ADDRESS, GMU_LOG_SIZE, PTE_GMU) ||
-	    !block_new(&gmu_space, &gmu_hfi, GMU_HFI_ADDRESS, PAGE_SIZE, PTE_GMU)) {
+	    !block_new(&gmu_space, &gmu_hfi, GMU_HFI_ADDRESS, GMU_HFI_SIZE, PTE_GMU)) {
 		return false;
 	}
 
@@ -2144,7 +2145,7 @@ static uint32_t
 gmu_data(uint32_t address)
 {
 	for (unsigned i = 0; i < gmu_block_count; i++) {
-		if (address - (uint32_t)gmu_blocks[i].address < gmu_blocks[i].size - 3) {
+		if ((uint64_t)(address - (uint32_t)gmu_blocks[i].address) + 3 < gmu_blocks[i].size) {
 			vm_offset_t at = gmu_blocks[i].memory + (address - (uint32_t)gmu_blocks[i].address);
 
 			to_memory(at, 4);               /* what the GMU wrote, not what our cache remembers */
