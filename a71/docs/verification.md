@@ -6437,3 +6437,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   for rail id >= 5. Clock FUN_94f8/FUN_9448 zero loops. Untraced
   remainder: CPR FUN_1ed0 per-rail init, FUN_2f40/FUN_3098, Clock
   FUN_5828 callers at 0x41xx/0x54xx (not the enable path).
+- Hang audit round 8 (host REA): CPR FUN_1ed0 per-rail init searches
+  measurement entries from FUN_2d20 (count byte at +4, stride 0x10)
+  via FUN_2c6c; no match leaves rail+0x60 zero -> deadloop at
+  LAB_1f54. Data-driven: depends on FUN_524c-populated target image
+  (FUN_3a70 allocs counts byte8/9/10 = 1,1,1, arrays, +0x30 block;
+  then FUN_524c fills from static table). FUN_2f40 deadloops only
+  on null param, FUN_3098 only on alloc failure. Clock FUN_40e4
+  (disable path) calls FUN_5828 on freq-config source puVar8 =
+  *(param4+8) only when refcounts zero; FUN_5068 ConfigClock uses
+  same rail_xo funnel as enable. No reachable hang proven host-side
+  in Clock enable path; CPR measurement match is last data-driven
+  suspect if candidate 7 is black.
