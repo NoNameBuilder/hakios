@@ -6589,3 +6589,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   FUN_1b14 calls device op+0xd8; FUN_3120 fallback value 0 when
   attach/read fails. FUN_2c6c match (type 5|0, range vs fuse
   value) remains the last data-driven CPR suspect.
+- Ramfs shared-mmap flake host audit (no change made): read path
+  ramfs_sync_mapping -> ubc_msync(PUSHDIRTY|SYNC) ->
+  memory_object_lock_request(IO_SYNC) -> vm_object_update ->
+  memory_object_data_return synchronous in caller thread;
+  write path refresh_cache in place + CLEAR_DIRTY. pagein
+  (mount lock, fetch+bzero past size, abort past EOF) and
+  pageout (try-lock/EAGAIN only for privileged daemon, spare
+  page, store) reviewed clean. Unproven hypothesis: PUSHDIRTY
+  missing a page installed writable without dirty bit on first
+  write fault; not provable host-side, no fix applied on guess.
+  Needs repeat-boot statistics on device (user-gated).
+- Suite re-run: 62/62 *_audit_test.py verdict ok;
+  display_candidate_diff_test.py verdict ok.
