@@ -1132,6 +1132,62 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   here — still needs the on-device numeric errno from the rebuilt
   init. No change.
 
+## Timer/exec deep audit (2026-12-09, area-4 full pass, no change)
+
+- Files read in full this pass: `osfmk/arm/rtclock.c` (534 lines),
+  `osfmk/arm64/gic_v3_irq.c` (588), timer sections of
+  `osfmk/arm64/machine_routines.c:2535-2934`, `thread_userstack`
+  (`osfmk/arm64/status.c:2334-2425`), LC_UNIXTHREAD loaders
+  (`bsd/kern/mach_loader.c` `load_threadentry`/`load_threadstack`/
+  `load_threadstate` + unixthread case `:3135-3184`),
+  `exec_save_path`/`exec_extract_strings` heads, `IS_64BIT_PROCESS`
+  decl (`bsd/sys/proc_private.h:122-130`), libmini marshalling
+  (`lib/libmini/start.S`, `mini.c` execve). Not read in full:
+  `kern_exec.c` (9634 lines — execve entry, string copyin, and
+  flag-setting sites read; spawn/posix_spawn paths not, unused by
+  this port), `kern_fork.c` beyond prior passes, rest of
+  `machine_routines.c`/`status.c`.
+- Candidates examined and disproven, with numbers:
+  `deadline_to_decrementer` (`rtclock.c:373`) — `deadline <= now`
+  checked before subtraction, delta clamped to `DECREMENTER_MAX`
+  0x7FFFFFFF, `setPop` sum cannot wrap u64. Time conversions
+  (`:296-300`, `:476`): remainder after seconds `< rtclock_sec_divisor`
+  (24 MHz emulated), times 1e9 = 2.4e16 and 1e6 = 2.4e13, both
+  < 2^64. GIC handler (`gic_v3_irq.c:327`): IAR masked to 24 bits,
+  only 1020-1023 break, PPI27 → `rtclock_intr(TRUE)` after
+  `cpu_decrementer = -1`, EOIR with the raw IAR every iteration.
+  `gic_v3_spi_attach:254` refuses INTIDs past TYPER lines before any
+  register write. `ml_set_decrementer` (source `:2571`): `(dec*4+4)/5`
+  in u64, dec ≤ 0x7FFFFFFF → max 3435973836, fits u32 CNTV_TVAL.
+  `wfe_timeout_configure:2885`: `flsll(ticks_per_event)-1` guarded by
+  `bit_index != 0` before decrement; ticks/event = 19200 at defaults.
+  LC_UNIXTHREAD loaders: every flavor/size walk checks
+  `UINT32_MAX` headroom and `entry_size > total_size` before use.
+  libmini `_mini_syscall` (`start.S:22`): x16=number, x0-x5 = six
+  args in order; execve lands path/argv/envp in x0/x1/x2. Correct.
+- Fresh disassembly of today's built kernel
+  (`mach.development.bcm2837.unstripped`, llvm-objdump):
+  `_IS_64BIT_PROCESS` @ `0xfffffff007990a10` is the real test —
+  `ldrb w8,[x0,#0x46c]`, `tbnz #2` — not the `__arm__` return-0
+  inline (ptr_size=8 for pid1; 32-bit truncation theory dead again).
+  `_ml_set_decrementer` @ `0xfffffff007579ff0`: `ubfiz x10,x0,#2,#32`,
+  `+4`, `umulh` magic `0x3334…`, csel on `hakios_timebase_24`,
+  `msr CNTV_TVAL_EL0`. `_thread_userstack` @ `0xfffffff007580ec0`:
+  flavor 6 branch `cmp w3,#68` then `ldr x8,[x2,#0xf8]` (STATE64 sp),
+  flavor 1 branch `ldr w8,[x2,#0x34]` (STATE32 sp). Fix present in
+  binary, not just source.
+- Exec EFAULT=14 state after this pass: every host-side copyin site
+  is bounded and the marshalling/ptr_size/stack-sp chain is proven
+  in the binary. Remaining candidates are runtime-only: fork-child
+  VM/stack copy (`kern_fork.c`, child inherits pid1 stack pages) vs
+  copyin of argv/env strings on that stack. The rebuilt init prints
+  the numeric errno (`init.c:539` child path), so the next device
+  boot distinguishes them; no host fix is justified before that data.
+- Regression fresh: `boards_test` `Ran 86 tests … OK`, `verify.py
+  selftest: ok`, `rwc/apfsguard/darwin/payload verdict: ok`.
+  No code changed this pass; candidate image unchanged
+  (`tmp/boot-a9e8bceb.img`). No device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
