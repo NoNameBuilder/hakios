@@ -6449,3 +6449,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   same rail_xo funnel as enable. No reachable hang proven host-side
   in Clock enable path; CPR measurement match is last data-driven
   suspect if candidate 7 is black.
+- Hang audit round 9 (host REA): CPR image blob comes from
+  smem_get_addr(0x1d9) via FUN_35d4{{-}}FUN_9128; null return ->
+  deadloop in FUN_3a70. FUN_9128 needs smem state 3 (device-proven
+  via SmemDxe entry), item 473 < max-items word, protocol op+8
+  addr nonzero. Item table is XBL-built (abl FVMAIN extraction
+  blocked) so item 473 presence is host-unprovable; sampled DXE
+  drivers reference imm 0x1d9 only in SmemDxe table walk (0x2a50).
+  FUN_3184 returns 0 always; FUN_3120 DAT_d4f4 from DAT_d4c0
+  protocol op+0xd8 (FUN_1b14) else 0; FUN_2c6c match needs entry
+  type 5 or 0 with range containing DAT_d4f4. FUN_50ec section
+  walker bounded unless zero-size section in blob. Remainder is
+  exactly one data-driven CPR deadloop (SMEM 0x1d9) plus candidate
+  7 device result.
