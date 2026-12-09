@@ -1632,6 +1632,49 @@ def cmd_loaderfmt(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_rwc(args) -> int:
+    """A read-write APFS mount must refuse a nonzero container.
+
+    apfs_mount() parses ",c=N" itself, but the rw branch used to drop it:
+    apfs_rw_mount() takes no container and rw_dev_io() addresses the
+    device from offset 0, so "/dev/md0,c=1,rw" mounted (and would write)
+    container 0 while naming container 1. The rw layer has no container
+    base, so the mount refuses container != 0 until it grows one. The
+    c=/v= numbers are range-checked at parse time too (strtoul cast to
+    uint32/int used to wrap: ",c=4294967296" read as container 0).
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  apfs_vfsops.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    m = re.search(r"\napfs_mount\s*\(.*?\n\}\n", code, re.S)
+    check(m is not None, "apfs_mount() found")
+    if m:
+        fn = m.group(0)
+        refuse = fn.find("refusing a read-write mount of container")
+        rwcall = fn.find("apfs_rw_mount(mp, vp, path, volume, ctx)")
+        check(0 <= refuse < rwcall, "rw mount of a nonzero container refused before the rw layer runs")
+        seg = fn[refuse:rwcall] if refuse >= 0 else ""
+        branch = fn[fn.find("rw &&"):rwcall] if rwcall >= 0 else ""
+        check("container != 0" in branch, "refusal keyed on the parsed container number")
+        check("vnode_put(vp)" in seg and "return EINVAL" in seg,
+              "refusal drops the vnode and fails the mount")
+        check("num > 1024" in fn and "*end != '\\0'" in fn,
+              "c=/v= numbers range-checked with endptr (no 32-bit wrap to container 0)")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
 def cmd_decompress(args) -> int:
     """DecompressDxe must refuse buffers smaller than the Tiano header needs.
 
@@ -1947,6 +1990,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[1] / "uefi/Platforms/Samsung/a71Pkg/Drivers/DecompressDxe/DecompressDxe.c"),
                    help="DecompressDxe.c")
     p.set_defaults(func=cmd_decompress)
+    p = sub.add_parser("rwc", help="check rw APFS mounts refuse a nonzero container")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_vfsops.c"),
+                   help="hakios apfs_vfsops.c")
+    p.set_defaults(func=cmd_rwc)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()
