@@ -1937,6 +1937,45 @@ def cmd_cpufreqmap(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_frpcmap(args) -> int:
+    """frpc_call's copy-back offset is bounded to the call area.
+
+    The DSP writes the pool through the SMMU, so remote[0] (its copy of
+    each argument's address, in pool meta it can rewrite at will) could
+    name any kernel address: the unchecked
+    base + (remote[0] - dsp_address(pool)) memcpy was an arbitrary
+    kernel read into the caller's buffer, or a fault on an unmapped
+    address. Arguments are placed inside the first CALL_BYTES, so the
+    offset is range-checked there and the buffer zeroed on refusal.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  fastrpc.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    check("uint64_t off = remote[0] - dsp_address(pool);" in code,
+          "copy-back offset derived once from the DSP's address word")
+    check("off <= CALL_BYTES && args[i].length <= CALL_BYTES - off" in code,
+          "offset+length range-checked against the call area before copying")
+    check("memcpy(args[i].data, base + off, args[i].length)" in code
+          and "base + (remote[0] - dsp_address(pool))" not in code,
+          "copy uses the checked offset, never the raw DSP word")
+    check("bzero(args[i].data, args[i].length)" in code,
+          "refused copy-back zeroes the caller's buffer")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_chunkbm(args) -> int:
     """Chunk bitmaps are one block; disk block counts must not index past it.
 
@@ -2403,6 +2442,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/cpufreq.c"),
                    help="hakios cpufreq.c")
     p.set_defaults(func=cmd_cpufreqmap)
+    p = sub.add_parser("frpcmap", help="check fastrpc.c bounds the DSP copy-back offset")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/fastrpc.c"),
+                   help="hakios fastrpc.c")
+    p.set_defaults(func=cmd_frpcmap)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()

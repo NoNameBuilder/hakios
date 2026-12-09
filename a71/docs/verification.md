@@ -1491,7 +1491,10 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `ml_io_map` dereferences — `domain_map` read the EPSS enable word
   through a possibly failed (0) mapping, and `l3_raise`/`llcc_setup`
   dereferenced their blocks unguarded; a failed map faults at
-  null-plus-offset. Fixed: `base != 0` guard in `domain_map`,
+  null-plus-offset. (Correction, measured later: `io_map` post-VM
+  uses `KMA_NOFAIL`/`KMEM_NOFAIL`, which panics on failure rather
+  than returning 0 — `ml_io_map` never returns 0, so these guards
+  are defense-in-depth, not a live fault fix.) Fixed: `base != 0` guard in `domain_map`,
   early refuses in `l3_raise` and `llcc_setup`. Harness
   `verify.py cpufreqmap`: 3 checks `ok`, `verdict: ok`;
   guard-removed mutant FAILs `verdict: 1 mismatches`, exit 1.
@@ -1551,6 +1554,69 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `boards.py:569`), votes five distinct 0..31 (`boards.py:559`)
   so `1u<<votes[i]` safe; download size >4 GiB refused via
   identify-with-0 path (`:683`).
+- Confirmed fault (`drivers/board/fastrpc.c`, frpc_call copy-back):
+  output args copied back with
+  `memcpy(args[i].data, base + (remote[0] - dsp_address(pool)), …)`
+  where `remote[0]` is a u64 in DSP-writable pool memory (the whole
+  4 MB pool is SMMU-mapped to the DSP) and the only check was
+  `remote[0] != 0`: an arbitrary kernel-VA read into the caller's
+  buffer, or an unmapped fault; underflow wraps huge. Fixed: the
+  offset is range-checked (`off <= CALL_BYTES && length <=
+  CALL_BYTES - off`) before copying, the caller's buffer is zeroed
+  on refusal. Harness `verify.py frpcmap`: 4 checks `ok`,
+  `verdict: ok`; pre-fix source (git HEAD) FAILs `verdict:
+  4 mismatches`, exit 1. Kernel rebuilt 18421856 B sha256
+  `575a5ab665b38d50262bd5e0176434f716bacd9476a5e902b04c90c998d2ee10`,
+  swapped into payload round-trip asserted. Full
+  `boot-test.sh build` EXIT=0: keys `all checks passed`, glue
+  `all checks passed`, fw `listed: 78, disabled: 2`, six
+  `verdict: ok`. New candidate `tmp/boot-2d7f45ae090d.img`
+  8863744 B sha256
+  `2d7f45ae090d28383a53fad6a75f90a5086e4f07d492a1905c590330f5ccaada`.
+  Superseded `tmp/boot-be9b447c670c.img` deleted. Not flashed.
+- Board drivers read in full this cycle, candidates disproven with
+  numbers: `apple80211.c` — station structs bounded by `sta.h`
+  (`ssid[32]`, `frequencies[64]`, `pmk[32]`, `passphrase[64]`), SSID
+  ≤32 both producers, scan loop `i < 400 && channel_count <= 64`
+  before `frequencies[frequency_count++]`. `haptic.c` — the
+  unchecked `ml_io_map` at `:945` is the `KMA_NOFAIL` case above
+  (panics, never returns 0). `imu.c` — BMI160 range codes
+  0x03/05/08/0c nonzero so the `!=0 ? : -1` sentinel is correct;
+  `counts_per_g` 16384/8192/4096/2048 nonzero and `range<0` refused
+  at init (`:981`) before scale use (`:988`); `orientation_names`
+  indexed only by ORIENT_* 0..6; sysctl appends length-guarded
+  (`:758`). `ssc.c` — `HAKIOS_MOTION_SENSORS=7` matches hardcoded
+  `sample[0..6]`; protobuf readers slice-bounded, packed loop
+  `i+4<=n`; `milli()` exponent clamped >30; QMI frame walk
+  `at+3+size>end` breaks before reads. `qmi.c` — all put/get
+  subtraction-bounded; string decode refuses `value >= elem_len`
+  before `to[value]=0` (`:504-508`); DATA_LEN count refused above
+  `elem_len` encode (`:388`) and decode (`:527`); `qmi_receive`
+  header checks short-circuit before `header[5]/[6]` (`:753-754`).
+  `speaker.c` — ACF chain sound under u32 wrap (passing requires
+  count ≤64 ⇒ data_length ≤260), monitor rows capped 8, volume
+  target arithmetic wrap-free. `bt_wcn6750.c` — baud/sampling
+  nonzero before every division (sampling set `:1458`, rate 0
+  refused `:1493`), receive loop check-before-write with
+  `length>room` refused, cmd-db slave bounds exact to 0x20000.
+  `goodix.c` — `max_report_x/y < 2` refused before the
+  `65535/(max-1)` divisions (`:1045`); `poll_us` clamped
+  250..100000 before `80000/poll_us` and `1000000/poll_us`
+  (`:1435-1441`); `focaltech_write` refuses
+  `transfer_length > sizeof(focaltech_tx)` (`:815`); report slot
+  `id >= FOCALTECH_MAX_TOUCHES` breaks before indexing (`:1129`).
+  `sound.c` — `below+extra ≤ 1920` (both clamped ≤960:
+  `sound.c:1558`, `audio.c:269` EINVAL), AFE packet structs all
+  <64 B slack in the fixed packet buffers, period loops <8,
+  `1u << (token & 31)` shift-safe, SMMU third-level index
+  0+24 < 512. `mic.c` — `got` capped at `MIC_PERIOD_FRAMES` 960
+  (`:1671`) before sample indexing, `mic_secs` clamped 1..600
+  (`:1923`), SWR pin count 2..4 host-enforced (`boards.py:594`)
+  so `found_pin_cfg[4]` is exact, slew bit ≤30 even
+  (`boards.py:595`). `apfs_check.c` — path append refused past
+  PATH_CAP 2048 (`:639`) before copy, `anc[49]` bounded by
+  `nanc <= MAX_DEPTH` (48), `read_chunk` clamped 4096..4 MiB
+  (`:137`), symlink hash bounded by `MAXPATHLEN` ≤ buffer.
 
 ## Not verified
 
