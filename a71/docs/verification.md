@@ -6844,3 +6844,6 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   nondeterminism; cand8 asserted), displaydxe_audit_test.py ok,
   display_candidate_diff_test.py ok. NOT flashed: awaiting explicit
   user go for this exact image; cand7 on device, outcome unknown.
+- Post-fix full suite: 63/63 verdict ok (62 *_audit_test.py +
+  display_candidate_diff_test.py), devices f8c8ede0 head. No regressions
+  from loader/shim/mkboot fixes. Cand8 remains verified-not-flashed.
