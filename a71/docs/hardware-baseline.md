@@ -283,7 +283,9 @@ is right but ABL did not patch the initrd pair into the copy SEC received).
 The path the port actually boots (HakiOS) does not use the UniXNU display stack:
 the loader takes the framebuffer the bootloader set up and draws the text
 console on it, and on 2026-12-02 the console filled the 1080x2400 panel. What
-follows describes the UniXNU `DisplayDxe` path, which is still unused.
+follows describes the stock `DisplayDxe` path, now selected by
+`USE_CUSTOM_DISPLAY_DRIVER = 1` (candidate built 2026-12-09, not flashed; see
+`docs/verification.md`).
 
 Panel `S6E3FA9_AMB667UM06_FHD`, 1080x2400, from
 `msm_drm.dsi_display0=ss_dsi_panel_S6E3FA9_AMB667UM06_FHD:` and
@@ -295,39 +297,57 @@ latches a frame and needs a DSI commit to show a new one.
 touches DSI. That is why a payload that reaches DXE still shows a black screen:
 nothing re-inits or refreshes the panel after the bootloader blanks it.
 
-A panel configuration taken from the live tree is prepared at
-`uefi/Platforms/Samsung/a71Pkg/RawFiles/Panel_ss_a71_S6E3FA9_fhd_cmd.xml` (same schema and quirks as
-`Panel_ss_ea_f10_fhd_cmd.xml`, values from the `ss_dsi_panel_S6E3FA9_AMB667UM06_FHD`
-node). The timings, TE positions, clock and both command sequences are the
-node's own bytes; `python3 scripts/verify.py panel --dtb <live dts> --node
-ss_dsi_panel_S6E3FA9_AMB667UM06_FHD --xml Panel_ss_a71_S6E3FA9_fhd_cmd.xml --ref
-<phoenix xml>` checks the 69-byte on-sequence, the 8-byte off-sequence and the
-element set against the reference panel, and passes. It is **not wired in**.
+Panel selection in the stock binary (`DisplayDxe.efi`, sha256
+`d4c6d9b0ee4e5b07300841832ef9a43bdfc3231e18693162d93a2ce336c1dde6`) is hardware
+detection, not DT or FV lookup. `MDPDetectPanel` calls platform op0
+(GETPANELCONFIG); the case-0 default stores the Virtio XML pointer, then
+`FUN_eeec` overwrites it from the per-display context. `FUN_eeec` first runs
+`FUN_e908`, which reads the panel `lcd_id` GPIO bits into `ddi_id`, matches
+them against each registered panel's expect/mask pattern (up to 6 patterns),
+and calls that panel's `check_support` callback; on a match it stores the
+panel index (`found supported panel`), otherwise it falls back to the last
+registered panel. Registration for this panel is `FUN_27024`: callbacks at
+ctx+0x760/+0x7b0/+0x800/+0x850/+0x8a0/+0x940, lcd pattern `0x14400`, and the
+embedded XML pointer `0x38291` length `0x12a8` id 42 (duplicated slot for the
+second interface) at ctx+0x270. `check_support_panel_S6E3FA9_AMB667UM06` logs
+supported/not-supported from the match flag. No FV file is opened by name:
+the FV2 protocol GUID does not occur in the binary, and op13 (GETPANELXMLINFO)
+is a stub that returns the Virtio XML for ids 0-3 and error 5 above that. The
+cfg table filename field (cfg+0x10) holds `Panel_*.xml` names only for the
+Qcom reference panels (boe/sharp/truly); Samsung entries (ids 33-46) hold
+`Don't Use`. The baked DT-info table (base `0x32260`, stride `0xe0`) entry 22
+is `S6E3FA9_AMB667UM06_FHD_cmd` id 42, long name
+`ss_dsi_panel_S6E3FA9_AMB667UM06_FHD:` — used only to match the optional
+`DisplayPanelOverride` EFI variable (`FUN_c3d8` also publishes
+`DisplaySupportedPanelList`/`DisplaySupportedPanelCount`). Nothing presets
+that variable on the stock path, and no code parses `msm_drm.dsi_display0=`
+out of `/chosen/bootargs` before op0: the driver writes that string into
+bootargs (`FUN_bd24`, applied by `FUN_c12c`), it does not read it.
 
-`DisplayDxe` needs no binary patch after all. It does not open the panel XML by
-name: it parses `/chosen/bootargs` from the incoming device tree, matches the
-`msm_drm.dsi_display0=` value against a baked list of names, and loads the
-matching `FILE FREEFORM` from the firmware volume (`SECTION UI` = XML name).
-Evidence in `DisplayDxe.patched.efi`: the literals `msm_drm.dsi_display0=`
-(0x323b3), `bootargs` (0x328b5), `Display: Could not get bootargs from device
-tree` (0x328be), `DisplayUtils: Panel override command: <%a>` (0x32a90), the
-suffix tokens `:cfg :skip :cs0 :cs1 :disable :swap :pll0 :pll1 #override:
-#sim*` (0x32acc-0x32b38), and the twenty-four panel names at 0x357b0-0x35afd
-(the first twenty end at 0x35a67).
+The embedded AMB667UM06 XML (1080x2400, H 120/122/121, V 248/16/2, IF9/PF3,
+bitclock 1176500000, lanes 4, refresh 60, TE 2400, DSITrafficMode 2,
+AutoRefreshFrameNumDiv 2, DSILP11AtInit True) is authoritative. The hand-made
+`uefi/Platforms/Samsung/a71Pkg/RawFiles/Panel_ss_a71_S6E3FA9_fhd_cmd.xml`
+(from the live DT node; `verify.py panel` passed against the lost live tree,
+see verification.md) is not wired in and differs in init-sequence encoding
+and BacklightType. The boe FREEFORM (`Panel_boe_amoled_fhd_plus_dsc_cmd.xml`,
+1080x2160) was removed from `RAW.inc`: no loader path consumes it.
 
-So the small change is: name our file after a name the table already has
-(`Panel_ss_ea_f10_fhd_cmd.xml` is one) and put this panel's bytes in it, then
-pass `msm_drm.dsi_display0=` for that name in `/chosen/bootargs`. The GPIO
-`lcd id` read (`get_Panel_Id: lcd id = %d` at RVA `0x36297`; the A71's
-`0xC14400` value is not in the binary) is what an override is for; whether the override path skips the GPIO
-read unconditionally has not been proven, so it stays unverified until a boot
-can show the panel coming up.
+GOP Blt: op1 (BufferToVideo) copies with `FUN_25b4` then returns without
+`FUN_2098`; op2/op3 also call `FUN_2098`. `FUN_2098` is only a cache flush
+(`dc cvac` loop in `FUN_31d4` plus `dsb`/`isb` barriers) gated on
+`(DAT_44e64|0x10)==0x12` — no DSI commit. So the op1 skip loses the flush,
+not a latch. Whether cmd-mode auto-refresh (MDP commit kickoff in
+`FUN_22400`) makes Blt updates appear without an explicit commit is not
+proven host-side; first device bootlog is the evidence (`FUN_e908` prints
+`found supported panel` or `choose last panel`).
 
-Two prerequisites keep this off for now, and both are DT handoff work rather
-than display work: the driver logs `DisplayDxe: DT info is null pointer` when
-it has no device tree, and it edits `/chosen/bootargs` and
-`/reserved-memory/splash_region` in that tree. Until a payload receives the
-device tree, the screen stays dark and `sec_log` is the only output.
+DT handoff uses the existing BootShim/Sec glue (entry-argument HOB
+`DAEE82E6-8090-4E72-BFB9-78C13CD4E359` is produced by our Sec patch; the stock
+DisplayDxe binary does not contain that GUID). `FUN_c12c` edits the received
+DT in place: appends the display cmdline to `/chosen/bootargs` and rewrites
+`/reserved-memory/splash_region`; our stock DTB has no splash_region node and
+that error is non-fatal (logged, then `return 0`).
 
 ## Power
 

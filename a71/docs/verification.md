@@ -6015,6 +6015,204 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   loader (APFS root mount, flash_root graft, cryptexes). Next boot
   tests that path for the first time.
 
+## First boot on darwin APFS (2026-12-09, device logs)
+
+- Boot partition still holds `a82855de…`. Post-write logs pulled
+  read-only from TWRP: `log-staged-postwrite.bin` sha256
+  `72716e4bf63dfda93119cdaa86daac5d4c27d6a2d5ec5dd09a1d765c0522a2ba`,
+  `log-panic-postwrite.bin` sha256
+  `8ea41547b510194fdacd86b1f1cbfe640f2d7ed057753c8ac158571b5929ab91`
+  (in `tmp/work/device-pull/`).
+- init: `[ ok ] mount the Darwin volume read only`, OS cryptex
+  (`/dev/ufs_darwin,c=1`) on `/private/preboot/Cryptexes/OS`, App
+  cryptex on `/private/preboot/Cryptexes/App`, `=== 44 checks,
+  0 failed ===` (flaky shared-mapping pair passed this boot).
+- Then process 1 execs `/sbin/launchd` and dies:
+  `Library not loaded: /usr/lib/libSystem.B.dylib … (no such file,
+  no dyld cache)` → `PANIC: initproc failed to start`. First real
+  launchd-as-pid1 attempt on stock Apple images.
+- Root cause, traced in dyld (`/usr/lib/dyld` from os.img) disasm:
+  `CacheFinder` ctor, env `DYLD_SHARED_CACHE_DIR` unset, calls
+  `_ignite` (libignition in dyld). Stock ignition needs a real APFS
+  preboot volume: fsctl(`J`,106) root-device-info (failure 25
+  tolerated) then fsctl(`J`,80) devnode-by-role(PREBOOT=0x10) at
+  `_ignition_get_devnode_by_role` (0x5f82c), then mount point by
+  role via sysctl `vfs.generic.apfs.edt_fstab` (absent in this
+  kernel). Our APFS vnop ioctl returns ENOTTY for everything
+  (`apfs_vnops.c` `apfs_vnop_ioctl`), so ignition fails 25.
+  CacheFinder fallback opens `/System/Library/Caches/com.apple.dyld/`
+  on the root volume — absent there (no firmlink registered by
+  hakios APFS either; `vnode_setasfirmlink` has no caller) →
+  ENOENT, fd −1, `openat(−1, dyld_shared_cache_arm64)` EBADF, no
+  shared cache ever mapped, libSystem load fails.
+- Our layout has no preboot-role volume at all (os=SYSTEM role,
+  systemos/app role 0; RAM boot volume stands in at
+  `/private/preboot`), so stock ignition cannot succeed by design.
+- Fix (init-layer, minimal): when init execs launchd in
+  `flash_root_mode`, pass
+  `DYLD_SHARED_CACHE_DIR=/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/`.
+  Disasm-verified: env open succeeds → `_ignite` still fails 25 →
+  CacheFinder keeps the env fd (fallback only when fd == −1) →
+  dyld opens `dyld_shared_cache_arm64` in the OS cryptex and maps
+  it via `shared_region_map_and_slide`; kernel mount check accepts
+  it via the hakios preboot-cover patch in `vm_unix.c`
+  (CONFIG_CSR off in this build, `NCONFIG_CSR 0`).
+  Later processes reuse the mapped shared region. Device proof
+  pending a flash of the fixed image.
+
+## Stock DisplayDxe switch (2026-12-09, host-verified, not flashed)
+
+Goal: replace `SimpleFbDxe` (GOP memcpy only, never touches DSI) with the stock
+`DisplayDxe` for the A71's own panel, pure stock with the tiniest adaptation.
+No device was flashed, rebooted or written; build/verify only.
+
+Changes (canonical `hakios-devices/a71/uefi/Platforms/Samsung/a71Pkg/`):
+
+- `a71.dsc`: `USE_CUSTOM_DISPLAY_DRIVER` 0 -> 1. The flag already wires the
+  stock set in `DXE.inc`/`APRIORI.inc`: `DisplayDxe` (+ `CPRDxe`) in,
+  `SimpleFbDxe` out. No new driver, no binary patch.
+- `Include/RAW.inc`: removed the boe `Panel_boe_amoled_fhd_plus_dsc_cmd.xml`
+  FREEFORM (GUID `92FA25C1-5EDD-4328-8924-A66F25F82500`). Evidence below: the
+  stock binary never loads an FV file by name, and that XML is the wrong
+  panel (1080x2160 BOE) besides.
+
+Panel selection / XML path (REA + disasm of the stock binary, PE sections
+VA == file offset, `.text` VMA/rawptr `0x1000`):
+
+- Stock binary `Binaries/a71/QcomPkg/Drivers/DisplayDxe/DisplayDxe.efi`
+  sha256 `d4c6d9b0ee4e5b07300841832ef9a43bdfc3231e18693162d93a2ce336c1dde6`,
+  323584 bytes. Depex TRUE, FILE_GUID `4138022F-06C7-4F79-9C94-7E33B511A4E7`.
+- Entry -> `FUN_74ac(0,6,&DAT_3e260)` -> `FUN_c3d8`. `FUN_c3d8` publishes
+  `DisplaySupportedPanelCount` / `DisplaySupportedPanelList` (comma list of
+  the 27 baked DT-info names at `0x32260` stride `0xe0`; entry 22 is
+  `S6E3FA9_AMB667UM06_FHD_cmd` id 42, long
+  `ss_dsi_panel_S6E3FA9_AMB667UM06_FHD:`), then reads the optional
+  `DisplayPanelOverride` EFI variable. Nothing presets it; the stock path
+  does not need it.
+- `MDPDetectPanel` (`FUN_7b6c`) calls platform op0 (GETPANELCONFIG). Case 0
+  (`0x1583c`) first stores the Virtio XML ptr `0x33bb4` len `0x7bf`, then
+  calls `FUN_eeec(display, param, 0)`, which overwrites ptr/len from the
+  per-display context entry (ctx+0x270 ptr, +0x278 len, +0x288 id; second
+  slot +0x290/+0x298/+0x2a8 for param3 != 0).
+- `FUN_eeec` runs `FUN_e908(ctx)` first: hardware detection. It reads the
+  `lcd_id` GPIO bits (`ddi_id`), and for each registered panel compares
+  expect vs `ddi_id` under a valid mask (up to 6 patterns), then calls the
+  panel's `check_support` callback (ctx+0x8a0). Match -> ctx+0x260 = panel
+  index, log `found supported panel: %d`. No match -> `choose last panel`.
+  First use (ctx+0x690 == 0) does a minimal DSI init per candidate and
+  powers it down again.
+- Registration for this panel is `FUN_27024` (no direct `bl` xref; indirect
+  table call, REA callers empty): callbacks ctx+0x760=`0x271a0`,
+  +0x7b0=`0x27330`, +0x800=`0x2750c`, +0x850=`0x274a0`, +0x8a0=`0x274a8`
+  (check_support), +0x940=`0x275ec`; lcd pattern `0x14400` expect+mask;
+  embedded XML ptr `0x38291` len `0x12a8` (4776) id 42 stored at
+  ctx+0x270/+0x278/+0x288 and duplicated at +0x290/+0x298/+0x2a8
+  (`0x27154 add x16,#0x291`, `0x27158 mov w11,#0x12a8`, `0x2715c mov w13,#0x2a`).
+  Embedded XML head: `<?xml...?><PanelName>AMB667UM06</PanelName><PanelDescription>LSI Single DSI Command Mode Panel (1080x2400 24bpp)...`
+  Timings H 120/122/121, V 248/16/2, IF9/PF3, bitclock 1176500000, lanes 4,
+  refresh 60, TE 2400, DSITrafficMode 2, AutoRefreshFrameNumDiv 2,
+  DSILP11AtInit True. Six embedded XMLs total (Virtio `0x33bb4`,
+  AMS622MR01 `0x36ccc`, AMB667UM06 `0x38291`, AMS667UK01 `0x3961a`,
+  AMS646UJ01 `0x3a956`, AMS670TA01 `0x3bc76`).
+- op13 (GETPANELXMLINFO, `0x15bc8`) is not the DSI path: id > 3 returns 5;
+  ids 0-3 resolve via table2 (`0x412e0` stride `0x48`, ids 15/16/23/29 at
+  +0x3c), call `FUN_16288` FindPanelIndex + `FUN_162d0` log, then store the
+  Virtio ptr/len anyway. Caller `FUN_b9xx` case 4 copies those into its
+  out-struct. Samsung cfg entries (table1 `0x405a8`, ids 33-46) carry
+  filename `"Don't Use"` at cfg+0x10 (`0x31cac`); only Qcom reference
+  entries carry `Panel_*.xml` names. The FV2 protocol GUID occurs nowhere
+  in the binary (`find == -1`), so no FV-by-name load exists to feed.
+- Bootargs: `FUN_bd24` writes ` msm_drm.dsi_display0=` + DT long name into
+  the bootargs EFI variable; `FUN_c12c` appends the display cmdline to
+  `/chosen/bootargs` of the received DT and rewrites
+  `/reserved-memory/splash_region`. Missing splash node (true for
+  `a71-stock-dtb.dtb` sha256
+  `451e5946f841fab9ad8b65b16e328e03560c64001c4d5600bcac3d016a023c14`) logs
+  `Display: Could not get splash memory region node` and returns 0 —
+  non-fatal. No pre-op0 parse of `msm_drm.dsi_display0=` was found; the
+  earlier baseline claim (parse bootargs, load matching FREEFORM) is
+  withdrawn in `docs/hardware-baseline.md`.
+- GOP Blt (`FUN_2298`): op0 copies then `FUN_2098`; op1 (BufferToVideo)
+  copies via `FUN_25b4` and returns 0 skipping `FUN_2098`; op2/op3 copy and
+  flush. `FUN_2098` = cache flush only: gated on `(DAT_44e64|0x10)==0x12`,
+  `FUN_3264` -> `FUN_3738` line size + `FUN_31d4` loop of `dc cvac`
+  (`0x3814`) + `dsb sy`/`isb` barriers. No DSI commit in Blt at any op.
+  The old "op1 skips the latch" hypothesis is wrong; op1 skips the flush.
+  Whether cmd-mode auto-refresh latches Blt frames without an explicit
+  commit (MDP kickoff in `FUN_22400`) is unproven host-side.
+- Config selection op6 (`0x159cc`): override entry (from
+  `DisplayPanelOverride`) -> DT-info search by id; else `DISPLAYID` var
+  index < 4 -> table2[idx]; else platform word `DAT_4a740 == 3` ->
+  table2 prim/sec; else table2[0]. This picks interface/timing config;
+  the XML above comes from the ctx registration independently.
+
+Build (sanctioned `scripts/fdbuild.sh`, BootShim rebuilt, DEBUG_CLANGPDB):
+
+- Reinstall: `UNIXNU_UEFI=/home/signalss/a71/uefi UNIXNU_DEVICE=.../a71
+  python3 scripts/install-uefi-platform.py` -> `a71Pkg -> ...`,
+  `handoff-and-seclog.patch already applied`.
+- FD `SILICIUM_UEFI.fd` 3145728 bytes sha256
+  `0e7d27eb44594f00434c9f141ec09892ca557840f4287ce890ecf2f73460fec4`.
+  FVMAIN 6660096 used 6659280 (99%Full), FVMAIN_COMPACT 1428768/3145728.
+- FVMAIN.Fv checks: DisplayDxe GUID `4138022F-...` present (off 1124),
+  CPRDxe GUID `1B52138D-...` present (off 1490016), SimpleFbDxe GUID
+  `DCFD1E6D-788D-4FFC-8E1B-CA2F75651A92` absent, string `SimpleFbDxe`
+  absent, boe FREEFORM GUID `92FA25C1-...` absent. (`Panel_boe_...` string
+  still present inside DisplayDxe's cfg table — expected, inert.)
+
+Candidate image (`tmp/work/boot-mkboot-displaydxe.img`, not flashed):
+shim + new FD + existing payload + stock DTB via `mkboot.boot_image`
+(version 1), payload/DTB byte-identical to `boot-mkboot.img`.
+
+- size 8656896, sha256
+  `5862701511283e957e6c633f396655f239f4a37fc0bb75339069fdcfafe54e4d`
+- FD sha256 `0e7d27eb44594f00434c9f141ec09892ca557840f4287ce890ecf2f73460fec4`
+  (3145728 bytes)
+
+Verification verdicts (verbatim tails):
+
+- `verify.py fw --uefi /home/signalss/a71/uefi`:
+  `pil cfg: [AUTO] 0, [RETAIL] 0 image(s), 9 sections, device copy embedded`,
+  `UFSDxe: stock A71 binary, sha256 064d4a6b9c5c28cb`,
+  `listed: 74, disabled: 1`, `FD: 3145728 bytes`, `verdict: ok` (exit 0).
+  The 1 disabled INF is SimpleFbDxe (banned-but-absent pass).
+- `verify.py fd --fd .../SILICIUM_UEFI.fd --fv .../FVMAIN.Fv`:
+  `ok LZMA firmware volume — 6660104 bytes`,
+  `ok FD embeds the built FVMAIN — offset 8, sha256 c4f1f775f64543b3`,
+  `ok SEC entry-argument HOB`, `ok HakiShim — 64478724-...`,
+  UniXNURamDiskDxe/UniXNUDxe/DarwinBoot absent, `verdict: ok` (exit 0).
+- `verify.py bootimg` on candidate: same 4 pre-existing mismatches as the
+  old SimpleFbDxe image (page 2048 vs expected 4096, shim+firmware inner
+  check, `/chosen` initrd window, ramdisk magic) — baseline identical,
+  `ok embedded firmware volume — 0e7d27eb44594f00`,
+  `ok appended device tree — 388050 bytes`. Not a regression.
+- `verify.py config`: `verdict: ok`.
+- `verify.py panel`: not run — live DT reference lost (pre-existing, see
+  panel note above); embedded XML extracted at
+  `tmp/work/stockxml/AMB667UM06.xml` (4775 bytes, trailing NUL trimmed).
+- `tmp/work/mkboot_audit_test.py` extended with the DisplayDxe section
+  (candidate front == shim+new FD, payload/DTB unchanged, FD sha prefix,
+  DisplayDxe/CPRDxe GUIDs present, SimpleFbDxe GUID/string absent, boe GUID
+  absent, flag=1, RAW.inc clean, stock binary sha + embedded AMB667UM06 +
+  DT-info name): 41 checks, `FAILURES: none`, `verdict: ok` (exit 0).
+
+Residual risks (need first flashed bootlog; explicitly not flashed here):
+
+- `FUN_e908` logs `found supported panel` only if the `lcd_id` GPIO read
+  matches the `0x14400` pattern under TLMMDxe; otherwise `choose last
+  panel`. Registration order (hence which panel is last) was not resolved
+  host-side — indirect callers of `FUN_27024` are unresolved in REA.
+- Op6 config default (table2[0] id15 boe-wqhd) applies when no override,
+  no `DISPLAYID`, and `DAT_4a740 != 3`. What `DAT_4a740` (PlatformInfo
+  fill) holds on this board was not traced to ground; if op6 config and
+  ctx XML disagree, bootlog panel name is the evidence needed.
+- Blt op1 skipping the cache flush may still matter for GOP text legibility;
+  cmd-mode auto-refresh latch behaviour is unproven.
+- CPRDxe is included because `DXE.inc` gates it on the same flag (stock
+  A71 XBL set); its necessity for DisplayDxe (Depex TRUE, no protocol deps
+  in the .inf) was not independently proven, but removal would deviate
+  from the stock set for no measured gain.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
