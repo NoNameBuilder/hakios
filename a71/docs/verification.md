@@ -4822,6 +4822,73 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `5f2f6d58ced59fb2bacc61dd1c1e6e473403f0363c5fb2f6797aef7eab5298cd`
   at `tmp/boot-5f2f6d58.img`; build28 candidate deleted.
 
+## Area 2 fresh audit: UEFI a71Pkg (2026-12-09)
+
+- Inventory: all 27 files of `a71/uefi/Platforms/Samsung/a71Pkg`
+  (canonical copy; `uefi/` checkout is the installed copy, verified
+  byte-identical before edits) read in full — HakiShim.c (559),
+  DecompressDxe.c (133), A71KeysDxe.c (599), A71KeysCore.c (168),
+  A71KeysCore.h (103), ConfigurationMapLib.c (62),
+  SecLogSerialPortLib.c (135), MemoryMapLib.c (116), a71.dsc, a71.fdf,
+  a71.dec (0 B), 6 .inf files, Include/APRIORI.inc + DXE.inc +
+  RAW.inc, RawFiles/panel XML + uefipil.cfg. No unread files except
+  binary stock drivers under `Binaries/` (opaque firmware payloads,
+  not source in this repo).
+- Bugs fixed (hakios-devices, code in a71Pkg + host test shim):
+  1. HakiShim `StartLoaderMapped` silently skipped any PE section
+     whose raw/virtual range fell outside the entry or image, then
+     called the entry point into a partially-mapped loader. Now a
+     nonzero section outside either bound frees the pages and returns
+     `EFI_UNSUPPORTED` (zero-size sections still skipped).
+  2. A71KeysDxe `StartInput`: on `InstallMultipleProtocolInterfaces`
+     failure the code freed the context pool while a partially
+     installed handle could still publish `&Ctx->TextIn` pointing
+     into it. Now uninstalls the same interface list (guarded on
+     handle != NULL) before the Fail path frees anything. Host glue
+     test fake gained `UninstallMultipleProtocolInterfaces`, models
+     partial-install-creates-handle, and TestInstallFailure asserts
+     exactly one uninstall.
+- Candidates examined and disproven with numbers: HakiShim XNUP walk
+  (End = 8 + declared refused past PayloadSize; per-entry
+  `length > End - At - 24` breaks before advance; pad16 advance
+  cannot wrap at ≤64 MiB window); header gate (e_lfanew + NT headers
+  ≤ LoaderSize, SecOff + sections*40 ≤ LoaderSize subtraction-form,
+  SizeOfHeaders ≤ SizeOfImage ≤ 0x4000000, entry RVA < SizeOfImage);
+  relocation walk (dir bounds subtraction-form, block ≥ 8 and ≤
+  remaining, DIR64 target + 8 ≤ SizeOfImage). A71KeysCore simulated:
+  press fires at poll 2, release needs 4, bounce-back in between
+  resets count with no double fire, queue usable capacity 7 of 8
+  (Next==Tail drop), EFI_ERROR keeps Stable (0xFF sentinel never
+  pressed in all three hardware readers). SecLog: stale index ≥
+  capacity reset, per-byte wrap, final index ≤ capacity (0x1FFFF0)
+  simulated. DecompressDxe: GetInfo gate runs
+  before legacy 3-arg decompress, undersized destination/scratch
+  refused. ConfigurationMapLib: 32 entries, TzApps
+  0x86D00000+0x04B00000 verbatim from xbl.elf comment values.
+  MemoryMapLib: 69 regions; overlaps exactly the 4 known nested
+  MMIO pairs from stock XBL (IMEM Base/Cookie, GPU_CC/CPR,
+  DISP_CC/MDSS, QTIMER/WDT) — no Conv region overlaps a Reserv
+  region; FD region 0x9FC00000+0x300000 matches build FD_BASE/SIZE.
+  a71.dsc: `PcdImageLargeAddressLoad|FALSE`, FD stack/FB PCDs as
+  recorded. a71.fdf/APRIORI/DXE/RAW: stock A71 DXE set only (own
+  UFSDxe, phoenix binary explicitly excluded by comment), ABL
+  absent from [AUTO]/[RETAIL] load lists in uefipil.cfg.
+- Harness `tmp/work/uefi_audit_test.py` (kept): pre-fix EXIT=1 with
+  exactly the 2 source asserts failing (plus one harness miscount,
+  69 vs assumed 78, corrected to the parsed 69); post-fix verbatim
+  `FAILURES: none`, `verdict: ok`. Host suite (NO QEMU):
+  `a71/scripts/keys-test.sh` EXIT=0, verbatim `keys: all checks
+  passed`, `glue: all checks passed`.
+- Rebuild: first `boot-test.sh build` EXIT=1 at the keys glue test
+  compile (`'EFI_BOOT_SERVICES' has no member named
+  'UninstallMultipleProtocolInterfaces'`) — fixed in the test shim
+  above, re-ran keys-test EXIT=0, then full build EXIT=0, every step
+  `verdict: ok`. a71.payload byte-identical to Area 1
+  (`8b3ef349...bd3`, kernel `058e7139...fd6`) — firmware-only change.
+  boot.img 8863744 B sha256
+  `bc95982eebfb506a5acc8b4c0911d04818c7979ef4174836b0c14ebd551529dd`
+  at `tmp/boot-bc95982e.img`; Area 1 candidate deleted.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

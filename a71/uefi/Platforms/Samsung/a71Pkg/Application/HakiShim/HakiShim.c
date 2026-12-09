@@ -399,16 +399,23 @@ StartLoaderMapped (
 
   Section = (EFI_IMAGE_SECTION_HEADER *)((UINT8 *)Opt + Coff->SizeOfOptionalHeader);
   for (Index = 0; Index < Coff->NumberOfSections; Index++) {
-    if ((Section[Index].SizeOfRawData > 0) &&
-        ((UINTN)Section[Index].PointerToRawData + Section[Index].SizeOfRawData <= LoaderSize) &&
-        ((UINTN)Section[Index].VirtualAddress <= Opt->SizeOfImage) &&
-        ((UINTN)Section[Index].SizeOfRawData <= Opt->SizeOfImage - Section[Index].VirtualAddress))
-    {
-      CopyMem (
-        (VOID *)((UINTN)Base + Section[Index].VirtualAddress),
-        (UINT8 *)Loader + Section[Index].PointerToRawData,
-        Section[Index].SizeOfRawData);
+    if (Section[Index].SizeOfRawData == 0) {
+      continue;
     }
+
+    if (!(((UINTN)Section[Index].PointerToRawData + Section[Index].SizeOfRawData <= LoaderSize) &&
+          ((UINTN)Section[Index].VirtualAddress <= Opt->SizeOfImage) &&
+          ((UINTN)Section[Index].SizeOfRawData <= Opt->SizeOfImage - Section[Index].VirtualAddress)))
+    {
+      Trace ("loader: section past the entry or image, refusing to map a partial loader");
+      gBS->FreePages (Base, Pages);
+      return EFI_UNSUPPORTED;
+    }
+
+    CopyMem (
+      (VOID *)((UINTN)Base + Section[Index].VirtualAddress),
+      (UINT8 *)Loader + Section[Index].PointerToRawData,
+      Section[Index].SizeOfRawData);
   }
 
   Trace ("loader: sections copied");

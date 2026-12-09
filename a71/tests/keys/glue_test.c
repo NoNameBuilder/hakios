@@ -38,6 +38,7 @@ STATIC struct {
   INTN        Closed;
   INTN        Signals;
   INTN        Installs;
+  INTN        Uninstalls;
   INTN        RegisterCalls;
   INTN        Connects;
   EFI_HANDLE  ConnectHandle;
@@ -303,6 +304,7 @@ FakeInstallMultipleProtocolInterfaces (
   VOID      *Iface;
 
   if (EFI_ERROR (F.InstallStatus)) {
+    *Handle = (EFI_HANDLE)0x1234;  // partial install created the handle before failing
     return F.InstallStatus;
   }
 
@@ -322,6 +324,18 @@ FakeInstallMultipleProtocolInterfaces (
 
   *Handle = (EFI_HANDLE)0x1234;
   F.Installs++;
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_STATUS
+EFIAPI
+FakeUninstallMultipleProtocolInterfaces (
+  EFI_HANDLE  *Handle,
+  ...
+  )
+{
+  (VOID)Handle;
+  F.Uninstalls++;
   return EFI_SUCCESS;
 }
 
@@ -353,6 +367,7 @@ STATIC EFI_BOOT_SERVICES  mBS = {
   FakeLocateProtocol,
   FakeRegisterProtocolNotify,
   FakeInstallMultipleProtocolInterfaces,
+  FakeUninstallMultipleProtocolInterfaces,
   FakeConnectController
 };
 
@@ -646,6 +661,8 @@ TestInstallFailure (void)
   CHECK (gAllocLive == 0, "%d allocations leaked after a failed install",
          (int)gAllocLive);
   CHECK (F.Connects == 0, "connected a handle whose install failed");
+  CHECK (F.Uninstalls == 1, "partial install not uninstalled before freeing the context (%d)",
+         (int)F.Uninstalls);
 
   ClearDriver ();
 }

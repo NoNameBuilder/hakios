@@ -141,6 +141,10 @@ typedef struct {
     EFI_HANDLE  *Handle,
     ...
     );
+  EFI_STATUS (EFIAPI *UninstallMultipleProtocolInterfaces) (
+    EFI_HANDLE  *Handle,
+    ...
+    );
   EFI_STATUS (EFIAPI *ConnectController) (
     EFI_HANDLE                 ControllerHandle,
     EFI_HANDLE                *DriverImageHandle,

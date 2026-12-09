@@ -485,6 +485,24 @@ StartInput (
   DEBUG ((DEBUG_INFO, "A71KEYS: InstallMultiple=%r handle=%p\n", Status, Ctx->Handle));
   if (EFI_ERROR (Status)) {
     mContext = NULL;
+    //
+    // InstallMultiple may have installed some interfaces (and created the
+    // handle) before failing; uninstall them before Fail frees the pool the
+    // installed interfaces point into.
+    //
+    if (Ctx->Handle != NULL) {
+      gBS->UninstallMultipleProtocolInterfaces (
+             &Ctx->Handle,
+             &gEfiSimpleTextInProtocolGuid,
+             &Ctx->TextIn,
+             &gEfiDevicePathProtocolGuid,
+             Ctx->DevicePath,
+             &mA71ConsoleInDeviceGuid,
+             NULL,
+             NULL
+             );
+    }
+
     goto Fail;
   }
 
