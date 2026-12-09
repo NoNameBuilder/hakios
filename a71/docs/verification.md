@@ -6583,3 +6583,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   flow) before CPRDxe executes: FUN_35d4 null-return deadloop
   in CPR FUN_3a70 eliminated. Remaining CPR suspect: FUN_2c6c
   measurement range match only.
+- Hang audit round 25 (host REA): CPR DAT_d4c0 is a DAL device
+  handle attached in FUN_197c via DAL proto (DAT_d4b8, GUID
+  ae37b942) op+8 with descriptor &DAT_d4c8 (BSS, runtime-filled);
+  FUN_1b14 calls device op+0xd8; FUN_3120 fallback value 0 when
+  attach/read fails. FUN_2c6c match (type 5|0, range vs fuse
+  value) remains the last data-driven CPR suspect.
