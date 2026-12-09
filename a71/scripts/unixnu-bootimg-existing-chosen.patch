@@ -1,0 +1,25 @@
+diff --git a/scripts/unixnu/bootimg.py b/scripts/unixnu/bootimg.py
+index 28303cb5..a382c45d 100644
+--- a/scripts/unixnu/bootimg.py
++++ b/scripts/unixnu/bootimg.py
+@@ -9,6 +9,7 @@ import hashlib
+ import json
+ import shutil
+ import struct
++import subprocess
+ import tempfile
+ import zlib
+ from pathlib import Path
+@@ -50,7 +51,11 @@ def patch_dtb(dtb, nodes, scratch):
+     work = scratch / 'device.dtb'
+     work.write_bytes(dtb)
+     for node in nodes:
+-        run([fdtput, '-c', work, node['path']], capture=True)
++        # A stock DTB already has /chosen (and board.toml may add nodes it
++        # also carries): create only when missing, fdtput -c refuses existing.
++        probe = subprocess.run([fdtget, '-p', str(work), node['path']], capture_output=True)
++        if probe.returncode != 0:
++            run([fdtput, '-c', work, node['path']], capture=True)
+         for prop in node.get('props', []):
+             values = prop['value'] if isinstance(prop['value'], list) else [prop['value']]
+             run([fdtput, '-t', prop.get('type', 's'), work, node['path'], prop['name'], *[str(v) for v in values]], capture=True)

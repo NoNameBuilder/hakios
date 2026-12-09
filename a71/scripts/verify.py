@@ -751,6 +751,47 @@ def cmd_bootimg(args) -> int:
           hashlib.sha256(built).hexdigest()[:16])
     check(tree[:4] == b"\xd0\r\xfe\xed" and struct.unpack(">I", tree[4:8])[0] == len(tree),
           "appended device tree", f"{len(tree)} bytes")
+    # bootimg patches /chosen linux,initrd-start/end into the appended tree
+    # (stock DTB: into its existing /chosen). The fork's patch_dtb used to
+    # refuse an existing /chosen outright; a silent variant of that failure
+    # (props missing, build still green) must fail here. Walk the FDT
+    # structure block to /chosen and read the cell pairs.
+    def chosen_props(tree):
+        if len(tree) < 40 or tree[:4] != b"\xd0\r\xfe\xed":
+            return {}
+        off_struct, off_strings = struct.unpack_from(">II", tree, 8)
+        size_struct = struct.unpack_from(">I", tree, 36)[0]
+        pos, path, out = off_struct, [], {}
+        while pos + 4 <= off_struct + size_struct:
+            tok = struct.unpack_from(">I", tree, pos)[0]
+            pos += 4
+            if tok == 1:  # BEGIN_NODE
+                end = tree.index(b"\x00", pos)
+                path.append(tree[pos:end].decode(errors="replace"))
+                pos = (end + 4) & ~3
+            elif tok == 2:  # END_NODE
+                if path:
+                    path.pop()
+            elif tok == 3:  # PROP
+                ln, noff = struct.unpack_from(">II", tree, pos)
+                pos += 8
+                val = tree[pos:pos + ln]
+                pos += (ln + 3) & ~3
+                if path == ["", "chosen"]:
+                    send = tree.index(b"\x00", off_strings + noff)
+                    name = tree[off_strings + noff:send].decode(errors="replace")
+                    out[name] = [struct.unpack_from(">I", val, i)[0]
+                                 for i in range(0, ln - 3, 4)] if ln % 4 == 0 else None
+            elif tok == 9:  # FDT_END
+                break
+            else:
+                break
+        return out
+    props = chosen_props(tree)
+    check(props.get("linux,initrd-start") == [0, 0x1000000]
+          and props.get("linux,initrd-end") == [0, 0x9000000],
+          "appended tree carries the initrd window in /chosen",
+          f"start={props.get('linux,initrd-start')} end={props.get('linux,initrd-end')}")
 
     # ramdisk: UNXNFAT1 header, then count x (absolute offset, compressed length)
     roff = koff + ((ks + page - 1) // page) * page
