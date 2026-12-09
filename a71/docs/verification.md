@@ -3343,6 +3343,54 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   31 scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## WLFW area-6 audit: exchange stub in shipped build (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/wlfw.c` (646 lines);
+  callers `wifi.c` (`hakios_wifi_file`, `hakios_wifi_radio_window`,
+  step-15/16 use of `hakios_wlfw_registers` at wifi.c:3194).
+- Build fact, measured: the shipped kernel's `wlfw.o` (xnu BUILD
+  obj dir) was compiled from the STUB branch only — its `.d`
+  dependency file has no `wlfw_ath11k.h`, and `strings` on the
+  object finds the stub text "THE EXCHANGE IS NOT BUILT IN"
+  (count 1) and no "MISSION MODE" (count 0). The generated
+  header and `tools/mk-wlfw.sh` are absent from disk: `find`
+  over /home/signalss/a71 and /home/signalss/a71-work for
+  mk-wlfw*/ath11k/wlfw_ath11k.h returned no hits outside the
+  (deleted) BUILD tree. So the October on-device exchange
+  success was a build whose generated header no longer exists;
+  before any future step-15 attempt the generator + ath11k
+  sources must be restored and this body re-audited compiled.
+  The stub that ships is three trivial functions (log + false),
+  no buffers, no derefs.
+- Candidates examined in the (uncompiled) exchange body,
+  disproven with numbers:
+  - `printable`: loop `i+1 < size && in[i]`, terminator at
+    i < size; both callers pass size == sizeof(the field
+    array), so non-NUL-terminated firmware strings are still
+    bounded.
+  - `ask` refused dump: encode target is bytes[6400+hdr];
+    dump capped at<96 with inner at+i<ret, so bytes index
+    <120; text[73] written at 3i (i<24) with 4-byte snprintf
+    ends at 73 exactly. Negative encode return dumps nothing.
+  - `ask` presets reply result/error to failure values before
+    the transaction; every caller bzeroes its reply first, so
+    an empty/undecodable answer is never read as success.
+  - `send_file`: size gated 4..256 KiB before data[0..3];
+    piece length min(left, QMI_WLANFW_MAX_DATA_SIZE_V01);
+    cumulative reads end exactly at size; left decreases by
+    ≥1 per piece (terminates, ≤~110 pieces at 2400 B).
+  - Radio registers kept only when firmware bar_addr/bar_size
+    exactly equal the board's known window (both valid bits);
+    sole caller passes stack pointers.
+  - `mission` pipe/service copies loop over the generated
+    WLFW_*_COUNT tables into the generated cfg arrays (sizes
+    from the same ath11k extraction; unverifiable locally
+    while the header is absent — recheck on regeneration).
+- Harness `tmp/work/wlfw_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host `wifi_driver_test`
+  (stubs wlfw itself): 8 scenario invocations ok, exit 0.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
