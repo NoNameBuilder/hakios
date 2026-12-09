@@ -616,7 +616,13 @@ parse_number(const char *text, int radix)
 	long value = 0;
 
 	for (; *text >= '0' && *text < '0' + radix; text++) {
-		value = value * radix + (*text - '0');
+		int digit = *text - '0';
+
+		/* saturate at INT_MAX: every caller casts the result to int (a mode, a uid, a gid) */
+		if (value > (2147483647L - digit) / radix) {
+			return 2147483647L;
+		}
+		value = value * radix + digit;
 	}
 	return value;
 }
@@ -1469,6 +1475,10 @@ launchservices_for_this_image(void)
 				ssize_t m;
 				int dfd;
 
+				if (((struct dirent *)(buf + at))->d_reclen == 0) {
+					break;                  /* (a record of no length: the walk would never move on) */
+				}
+
 				if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || !path_join(dir, sizeof(dir), LS_DAEMONS, name) ||
 				    strlen(dir) + sizeof("/Library/Caches") > sizeof(dir)) {
 					continue;
@@ -1480,6 +1490,10 @@ launchservices_for_this_image(void)
 				while ((m = getdirentries(dfd, inner, sizeof(inner), &inner_position)) > 0) {
 					for (ssize_t i = 0; i < m; i += ((struct dirent *)(inner + i))->d_reclen) {
 						const char *file = ((struct dirent *)(inner + i))->d_name;
+
+						if (((struct dirent *)(inner + i))->d_reclen == 0) {
+							break;                  /* (a record of no length: the walk would never move on) */
+						}
 
 						if (is_launchservices_file(file) && count < 16 &&
 						    path_join(doomed[count], sizeof(doomed[count]), dir, file)) {
