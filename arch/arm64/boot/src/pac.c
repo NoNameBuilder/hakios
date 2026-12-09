@@ -365,8 +365,8 @@ kernel_pac_setup(const uint8_t *file, uint32_t file_size, const struct mach_head
 					for (;;) {
 						/* (the list of starts follows the pages' in the segment's own cs->size: not read past it, nor past the
 						 * fixups' data, for a list with no last) */
-						uint64_t entry_end = (uint64_t)((const uint8_t *)&cs->page_start[idx] - (const uint8_t *)cs) + 2;
-						if (entry_end > cs->size || (const uint8_t *)&cs->page_start[idx] + 2 > data_end) {
+						uint64_t entry_at = (uint64_t)((const uint8_t *)&cs->page_start - (const uint8_t *)cs) + (uint64_t)idx * 2;
+						if (entry_at + 2 > cs->size || entry_at + 2 > (uint64_t)(data_end - (const uint8_t *)cs)) {
 							break;
 						}
 						uint16_t e = cs->page_start[idx];
