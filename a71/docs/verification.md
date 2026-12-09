@@ -6858,3 +6858,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   checks on cand7 FD itself (drivers/DEPEX) were ok at its build time
   and cand7 remains byte-identical to flashed image. Cand8 embedded
   FD verify.py fd verdict ok.
+- CAND7->CAND8 SINGLE-VARIABLE PROOF (cand78_fd_diff_test.py, verdict
+  ok): all 75 resolvable module GUIDs (74 DXE/APRIORI-listed + HakiShim
+  app) PE32-compared between embedded FDs (COFF timestamp + RSDS PDB
+  GUID zeroed: Pcd.inf's only raw diff was its 8-byte-changed PDB GUID
+  at file offset 0x5ef8). Only HakiShim PE32 differs (12095 bytes,
+  54784B both); DisplayDxe/CPRDxe/ClockDxe and all other 73 listed
+  drivers byte-identical. Payload: loader.efi differs (cd25b196 fixes),
+  kernel/cmdline/identity/ramdisk identical. Therefore cand8 display
+  behaviour == cand7 display behaviour by construction; any cand7
+  black-screen cause would persist unchanged in cand8 (loader fixes
+  touch log/echo/volume paths, not GOP/DisplayDxe dispatch). Full
+  suite now 64/64 verdict ok. Cand8 still NOT flashed (no user go).
