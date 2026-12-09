@@ -4469,6 +4469,49 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build27 candidate remains
   current.
 
+## Board area-6 audit: board lookup + hw.board sysctls (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/board.c` (164
+  lines) + board.h/board_table.h contracts and the
+  boards.py generation/validation gates.
+- Candidates examined, disproven with numbers:
+  - `loader_named`: the /chosen/darwin-board property size
+    must equal strlen(name)+1 before memcmp runs, so a
+    truncated or overlong loader string can neither match
+    nor over-read; names come from the generated table
+    (build-time bounded). board_test's almost_named
+    scenario covers the near-match refusal live.
+  - `hakios_board` lookup-once: found/looked written by a
+    racing first pair stores the identical row pointer
+    either way (in-source note); an unknown name leaves
+    found NULL and hakios_board_has / cpu_groups /
+    cpu_group_of / features_text / both sysctl arms all
+    NULL-check before dereferencing.
+  - CPU groups: domain_cores is uint8_t[4]; boards.py
+    gates 1..4 groups of 1..255 summing to platform cores
+    (1..8), so first+domain_cores[group] ≤8 in
+    cpu_group_of and cannot wrap; both loops stop at
+    HAKIOS_CPU_GROUPS=4.
+  - `features_text`: HAKIOS_FEATURES_TEXT is generated as
+    sum(len(name)+1) over every bit (305 shipped), so all
+    names fit; snprintf's would-be length accumulates and
+    the loop breaks at ≥size with text[0]=0 first, keeping
+    size−at ≥1 at every call. Shipped bits are 0..23, so
+    1u≪bit never approaches 32.
+  - hakios_board_init's line (160+TEXT) is snprintf-bounded
+    and always NUL-terminated (size>0); the log walk stops
+    at that NUL.
+  - sysctl_board hands SYSCTL_OUT strlen(text)+1 on
+    generated NUL-terminated strings or the features
+    buffer; arg2 values are the four compiled SYSCTL_PROC
+    constants.
+- Harness `tmp/work/board_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `board_test`
+  10 scenarios ok.
+- No code changed, no rebuild. Build27 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
