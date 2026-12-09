@@ -5094,6 +5094,106 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Candidate
   `tmp/boot-ec05ff44.img` remains current.
 
+## Area 1 fresh re-audit: bootloader (2026-12-09, second fresh pass) — zero confirmed bugs
+
+- Inventory read in full this cycle: loader.c (132), run.c (911),
+  payload.c, devicetree.c, usb.c, commands.c (428), pac.c (435),
+  othercore.c (509), othercore_start.c (221), ufs_service.c (473),
+  ufs_block.c (301), ufs_survey.c (318), window.c, logstore.c,
+  identity_given.c, return.c, ramfb.c, unit.c, watchdog.c,
+  console.c, charger.c, charger_start.c, download.c, exception.c,
+  nvram.c, partition_named.c, own_partition.c, dsu.c, dsu_place.c,
+  dsu_extents.c, dsu_write.c, base.c, conventions.h, platform.h,
+  xnu.h, block_page.h, efi.h 160-276, board.dts storage{}.
+  Not re-read this cycle (reason): efi.h 1-159 (UEFI typedefs;
+  fields load-bearing here cross-checked: media struct + EXC_CTX
+  indices vs EDK2 EFI_SYSTEM_CONTEXT_AARCH64 — FP=29, LR=30,
+  SP=31, V regs 32..95, ELR=96, SPSR=97, ESR=99, FAR=100, exact
+  match); build.sh/mkboot.py/mkidentity.py/mkpayload.py and
+  generated platforms.h/board_table.h (unchanged since prior
+  cycle's full read; harness asserts their generated bounds).
+- GPT backup hunt (rule 3): find over /home/signalss for
+  *gpt*/*partition*/*sgdisk* backups outside UniXNU/out — none
+  found (only darwin_gpt_test.py harness + unrelated files).
+  GUIDs/first/last survive in board.dts storage{} (type AND
+  unique `1B81E7E6-F50D-419B-A739-2AEEF8DA3335`, first 2475264,
+  last 31218654, write_first 2042368) matching the sgdisk
+  partition-32 records in docs/darwin-root.md:150,157-158.
+  Re-pull on device return still owed; write gate refuses
+  safely if the record is wrong.
+- Candidates examined and disproven with numbers:
+  - run.c lowdma text: LOW_DMA_SIZE 0x8000000 → 128 MB; final
+    k=32 (+NUL 33) ≤ text[48]; hundreds digit '1' (mb<1000).
+  - dt_prop/dt_begin name literals in run.c: max 30 / 19 chars,
+    both < 32-byte field; cpu name '0'+i with cpu_count<8 guard.
+  - fastboot download: total parsed radix-16, refused if
+    total>limit (download_room: to==1 before<area checked,
+    room=area−before; to==2 patch_at<resident checked) before
+    any rx; usb_tx callers all chunk ≤ USB_CHUNK (1 MiB) or
+    ≤63 B replies. cmd buffers 128 B, rx clamped 511→127.
+  - screenshot staging: geometry gate gw,gh ≤8192, gs ≤65536
+    & ≥4·gw; cache-clean loop terminates immediately if
+    shown+staged_len wraps (at starts above the wrap point).
+  - logstore compose: log_len ≤32767 (console.c:48 cap) so
+    sizeof(out_buf)−n−KERNEL_PART_ROOM (33344) cannot underflow
+    at :93; media block_size is u32 so (klen+bs−1) and
+    kblocks·bs cannot wrap (klen ≤ KERNEL_LOG_MAX 0x100000);
+    staged len round-up bounded by last_block·bs gate :171-172.
+  - ufs_service listing loops all guarded: nunits<16 (:116),
+    parts+nunits<160 (:140,:149), GPT fallback
+    parts+local+1+16<160 (:61) → block_keep_last's parts−1
+    index always ≥0 and <160. block_poll: count≤BUFFER/bs and
+    count≤kept.blocks−lba at :373-375 before bytes=count·bs;
+    write gate part==block_write_part && lba≥WRITE_FIRST,
+    RAW_GPT and DSU writes refused.
+  - GPT fallback/survey header reads: header_size 92..512
+    gated before CRC; count≤160, entry 128..4096; bytes and
+    round-up read both fit BLOCK_BUFFER_SIZE (4 MiB) checked
+    :53/:158-survey; entries_lba>last_block short-circuits
+    before (last+1−entries_lba)·bs.
+  - ufs_survey liblp dump: slot gate 12288+(slot+1)·max_size
+    ≤262144 before header deref; tables_size ≤16384 caps dump
+    end ≤12288+slot·max_size+256+16384 ≪ buffer in all cases
+    (max_size<header_size u32 wrap neutralised by the 16384 cap).
+  - window choose_window: lo align-up wrap → allocate_pages
+    AllocateAddress fails → return 0 (fail-safe); desc_size=0
+    would hang print_memory_map (UEFI spec guarantees
+    ≥sizeof descriptor; firmware is UEFI core itself).
+  - dsu_parse: room≥4352 before room−4096−header_size;
+    po+pn·ps / eo+en·es in u64 ≤ tables_size; entry reads
+    within ps≥52/es≥24 minima; extents pre-validated
+    (sector ≤ userdata_sectors−count each) before any stored.
+  - dsu_write/dsu_read/dsu load: whole-block prechecks before
+    first transfer (this cycle's Area 1 fixes re-verified in
+    place); offset+n ≤ dsu_bytes by gate at entry, no wrap.
+  - identity_from_blob: size≤0x8000 enforced by caller before
+    the walk; length≤size−at−36 per prop; at>size caught :119
+    before next iteration's size−at; count∈[1,128] per section.
+  - pac.c: fixup data bounds short-circuit (:294), starts
+    ≤datasize−4, seg_count fit check, MULTI entry_at+2 vs
+    cs->size and vs data_end (Area 1 fix re-verified);
+    pac_sign_chain off>vmsize gate each step.
+  - othercore log reads: kernel_log_believable span check
+    total ≤ ram_size−(log_pa−win_base) with log_pa−win_base
+    < ram_size proven by the field loop; reverse() ranges
+    gated ring_at<log_ring; compose_live_log PUT macro refuses
+    when n≥room before room−n.
+  - return.c ctx offsets vs enum arithmetic: LOG_PA 216,
+    REASON 232, ELR 248, LR 264, TPIDR_EL1 280, SP_EL0 304,
+    ICC_PMR/IGRPEN1/BPR1 344/352/360 — all match.
+  - device_path_bytes: walk capped 1024 B / 64 nodes, len≥4
+    and len≤1024−n checked before advancing; residual:
+    early-node reads trust firmware's own path buffer length
+    (no size source exists in the protocol) — stock paths are
+    well-formed; recorded, not fixable here.
+  - unit_seed_from_args: key match stops at NUL; digits≠16 or
+    non-hex refused; value wrap harmless (result discarded).
+- Harness `tmp/work/boot_audit_test.py` (kept, extended this
+  cycle with lowdma/dt-name/cpu-name/usb-chunk/download-gate
+  sims): verbatim `FAILURES: none`, `verdict: ok`, EXIT=0.
+- No code changed, no rebuild. Candidate
+  `tmp/boot-ec05ff44.img` remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
