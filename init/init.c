@@ -1145,6 +1145,15 @@ var_apfs_format(int force)
 		goto out;
 	}
 	data_at = sizeof(head) + (uint64_t)head.runs * 16;
+	/* every run checked before anything is written: a bad run late in the table must not leave half a volume on the flash */
+	for (uint32_t r = 0; r < head.runs; r++) {
+		uint64_t run[2];
+
+		if (pread(tfd, run, 16, (off_t)(sizeof(head) + r * 16)) != 16 || run[0] > head.blocks || run[1] > head.blocks - run[0]) {
+			printf("  the empty data volume: run %u is not one\n", r);
+			goto out;
+		}
+	}
 	for (uint32_t r = 0; r < head.runs; r++) {
 		uint64_t run[2], left;
 
