@@ -6852,3 +6852,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   vs a71-3; kernel/cmdline/identity/ramdisk byte-identical).
   verify.py payload (explicit + default paths) verdict ok.
   Cand7/cand8 embedded FDs extracted: verify.py fd verdict ok on both.
+- CORRECTION to previous line: cand7 embedded FD (db92cd71) vs current
+  Build FVMAIN = 1 expected mismatch ("FD embeds the built FVMAIN",
+  Build overwritten by cand8 build; FD nondeterministic). Structural
+  checks on cand7 FD itself (drivers/DEPEX) were ok at its build time
+  and cand7 remains byte-identical to flashed image. Cand8 embedded
+  FD verify.py fd verdict ok.
