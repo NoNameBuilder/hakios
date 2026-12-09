@@ -3186,6 +3186,40 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `HARNESS ok`, `verdict: ok`.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Virtio-sound area-6 audit: tx buffers, ring (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/virtio_sound.c` (406 lines);
+  contracts `virtio.h`, `audio.h` (RATE 48000, CHANNELS 2, FRAME 4),
+  sole producer `audio.c` (`audio_write` buffer CHUNK_FRAMES=1024
+  frames, count = bytes/4). QEMU-only: `virtio_sound=1` + board
+  virtio feature, absent on A71. No QEMU run attempted; no
+  workbench test exists.
+- Candidates examined, disproven with numbers:
+  - TX reclaim validates the device id (even, `id/2 < 32`,
+    `tx_free_count < 32`) before pushing to `tx_free[32]` or
+    indexing shared buffers; buffer end is inside SHARED_SIZE
+    by the same `sizeof(tx_buffer)` macro that sizes it.
+  - Frame copies: `frames[2i+1]` max index 959 = last of
+    `frames[480·2]`; ring reads bounded by `% RING_FRAMES`
+    (max element 32767). Pump consumes a period only while
+    `tail−head ≥ 480`.
+  - Ring invariant `tail−head ≤ 16384` (play takes ≤ room,
+    pump advances head only by whole periods present), so
+    `room` never underflows; head/tail wrap together and
+    16384 divides 2^32, keeping `%` correct after wrap.
+  - `sound_play` reads ≤ count frames from `audio_write`'s
+    1024-frame buffer; `taken ≤ count`.
+  - Control queue: fixed-size requests (≤24 B) and answers
+    (≤4+8·32=260 B) into 0x800 slots ending before the tx
+    rings at 0x2000; device stream count clamped to 8 before
+    the answer copy into `streams[260]`. Direction-byte reads
+    stay inside the filled answer.
+  - Attach failure after DRIVER_OK leaves no buffers queued
+    (avail idx still 0); quiesce resets the device.
+- Harness `tmp/work/virtio_sound_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
