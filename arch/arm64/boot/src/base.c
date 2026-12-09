@@ -125,6 +125,11 @@ format_with(void (*put)(char, void *), void *to, const char *fmt, __builtin_va_l
 			unsigned base = (*fmt == 'x') ? 16 : 10;
 			char tmp[24];
 			int i = 0;
+
+			if (*fmt == 'd' && (int64_t)v < 0) {
+				put('-', to);          /* %d is signed: a negative current must not print as a 2^64-scale number */
+				v = 0 - v;
+			}
 			do {
 				tmp[i++] = "0123456789abcdef"[v % base];
 				v /= base;
