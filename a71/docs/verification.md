@@ -4512,6 +4512,54 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build27 candidate remains
   current.
 
+## Image area-6 audit: drivers' firmware lookup (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/image.c` (191
+  lines); the callee chain into `bsd/miscfs/apfs/apfs_lib.c`
+  in the XNU tree followed for apfs_nx_open block_size
+  validation, apfs_read_file/read_plain output capping and
+  stream_plan covered bounds.
+- Candidates examined, disproven with numbers:
+  - `mem_read` (APFS dev callback) is subtraction-form
+    (off > length || len > length−off) before memcpy — no
+    off+len wrap reaches the copy.
+  - The NXSB probe memcmp(base+32) runs only after
+    length ≥4096, so base+36 is inside the image.
+  - Path build refuses snprintf truncation (≥200 B) rather
+    than looking up a cut-short path; kept[] paths are
+    strlcpy-bounded.
+  - kept[64] stays dense: entries are never freed and data
+    is stored last under image_lock, so a locked reader
+    sees a whole entry or none; a full table refuses a
+    copy with ENOSPC before alloc/store, while an in-place
+    file still returns without consuming a slot. Returned
+    pointers are never freed.
+  - fsize is capped (0 or >256 MiB refused) before the
+    kalloc_data cast; the copy loop asks for fsize−off and
+    advances by got, with zero progress turned into EIO.
+    apfs_read_file caps output at the requested length
+    (read_plain clamps len to stream_size−off and sets
+    *out only on success; stream_plan covered ≤len), so
+    got ≤fsize−off and data+off stays in the buffer.
+  - In-place form: addr·block_size is formed only after
+    addr ≤length/block_size, so the product ≤length and
+    cannot wrap; fsize ≤length−addr·bs keeps the file
+    inside the image. block_size is validated in
+    apfs_nx_open (power of two within
+    [APFS_NX_MINIMUM_BLOCK_SIZE, APFS_NX_MAXIMUM_BLOCK_SIZE],
+    block_count·bs ≤dev.size) — never zero at the division.
+  - hakios_image_file tries md1 then md0, skipping missing
+    disks; *size is set only on a found file.
+  - Error paths free the copy at its allocation size, fini
+    the zeroed cfile, and free nx/vol exactly once.
+- Harness `tmp/work/image_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host suite (NO QEMU):
+  `workbench/apfs_image_test.sh` EXIT=0, verbatim tail
+  `image_file_test: ok` (kernel image.c lookup exercised
+  against mkapfs-built containers incl. damaged dirents).
+- No code changed, no rebuild. Build27 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
