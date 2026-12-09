@@ -7115,3 +7115,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   no alloc-segment name copies/pointer tables found (names live
   in formatted dump strings), strings-level equality stands.
   Display MMIO/FB mapping in ours is stock-faithful.
+- FFS SECTION INVENTORY DIFF (all 68 common modules, stock FV vs
+  our FVMAIN.Fv, GUID-defined sections descended): section-TYPE
+  multisets IDENTICAL 68/68, zero diffs - no stock-only RAW/DATA
+  section read path, no missing VERSION/UI/DEPEX section anywhere.
+  UI section names DisplayDxe/CPRDxe/ClockDxe identical
+  ('DisplayDxe'/'CPRDxe'/'ClockDxe' utf16 both sides). Check
+  added to stock_fv_audit_test.py, verdict ok. Combined with
+  PE32-content EQ (42 Binaries) + DEPEX diff (known-only), FFS
+  packaging of common modules is now proven stock-equivalent.
