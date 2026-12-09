@@ -6537,3 +6537,7 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   92 FFS with CPRDxe and DisplayDxe both ABSENT, ClockDxe present
   -> Clock entry device-proven, CPR entry never device-proven in
   any booting image. Harness verdict ok.
+- Hang audit round 19 (host): xbl.elf strings show AOP CPR code
+  (cpr_init@30d46c etc.) only; no SMEM item table. EFISmem.h +
+  Silicon/Platforms headers contain no SMEM_CPR / item 473 def.
+  SMEM 0x1d9 presence stays host-unprovable from disk artifacts.
