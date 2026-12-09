@@ -5431,6 +5431,73 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   sha256 `38381b990762a25c1c93e7bb34419219c87961cdd8827d512854344da950bb3d`
   at `tmp/boot-38381b99.img` CURRENT (c4011a5a deleted).
 
+## Area 2 fresh re-audit (third pass): UEFI a71Pkg (2026-12-09) — 1 bug fixed
+
+- Inventory read IN FULL this pass (22 files in
+  `uefi/Platforms/Samsung/a71Pkg`): HakiShim.c (559), A71KeysDxe.c (599),
+  A71KeysCore.c (168), A71KeysCore.h (103), DecompressDxe.c (133),
+  MemoryMapLib.c (116), ConfigurationMapLib.c (62),
+  SecLogSerialPortLib.c (135), a71.dsc, a71.fdf, APRIORI.inc, DXE.inc,
+  RAW.inc, uefipil.cfg, Panel XML (86), a71.dec (0 B), all 6 .inf files.
+  Canonical copy is hakios-devices; the uefi-checkout copy is installed
+  from it by `install-uefi-platform.py` at build time (`diff -rq` of the
+  two trees: identical before this pass's fix). Unread, with reason:
+  Binaries/ stock firmware blobs (opaque binaries, not source);
+  `MooreaPkg.dsc.inc` (shared include, not a71-specific — unchanged);
+  EDK2 core sources read only at the two contracts invoked below
+  (Notify.c RegisterProtocolNotify, Event.c CloseEvent/dispatch).
+- BUG (fixed, hakios-devices `024448c1`, 4 files +107/−8 incl. host
+  glue): `KeyReset` (A71KeysDxe.c) raised TPL to TPL_NOTIFY then called
+  `A71KeysFlush`, whose `ReadKey` calls the PMIC PON/GPIO protocols —
+  the same file states those protocols are "not guaranteed to be usable"
+  at TPL_NOTIFY (PollKeys comment :297-300, why the poll timer runs at
+  TPL_CALLBACK). Fix: split flush in Core —
+  `A71KeysSnapshot` (hardware reads at caller TPL) +
+  `A71KeysFlushAdopt` (queue clear + adopt, no hardware read, safe under
+  raise); `A71KeysFlush` = Snapshot+Adopt keeps its semantics/tests.
+  KeyReset snapshots first, then raises and adopts. Host glue fake now
+  tracks current TPL: pre-fix verbatim exactly 1 FAIL
+  `reset read the PMIC at TPL 16 (not guaranteed at TPL_NOTIFY)`,
+  `glue: 1 failure(s)`; post-fix `keys: all checks passed`,
+  `glue: all checks passed`; TestReset also proves queue cleared, held
+  key still adopted (no re-emit), TPL restored, next press registers.
+- Candidates disproven with numbers: HakiShim FindPayloadEntry advance
+  bounded by End (Length > remaining breaks first; step ≤ End−At+15, no
+  wrap); e_lfanew negative sign-extends > LoaderSize (NT_HEADERS64 check
+  264 B before any Opt deref; SecOff/section/reloc bounds all re-checked
+  in u64 — pass-2 fix intact); reloc target AtVa gate exact
+  (AtVa==SizeOfImage refuses via 8 > 0); ReadPayload read loop Chunk==0
+  breaks, pages freed on error. A71KeysEntry wait-race: DXE dispatch is
+  cooperative and `CoreRegisterProtocolNotify` (Notify.c) signals only
+  on later install — PmicDxe cannot run between StartInput's failed
+  locate and registration inside the entry point, so no lost wakeup.
+  PonArrived CloseEvent-in-notify: `CoreDispatchEventNotifies` removes
+  the event from the queue and releases the lock before notify and does
+  not touch it after return; `CoreCloseEvent` explicitly unregisters
+  protocol-notify events — safe. SecLog wrap sim: idx stays ≤ Capacity
+  (0x1FFFF0) for starts {0,1,Cap−1,Cap,0xFFFFFFFF} × writes
+  {0,1,100,Cap,Cap+5,3Cap}; magic-missing returns 0 without touching.
+  MemoryMapLib: 69 descriptors, 4 nested-MMIO overlaps only (IMEM
+  cookie, GPU_CPR, DISP_CC/MDSS, QTIMER/WDT) — stock XBL verbatim as
+  recorded; no Conv∩Reserv overlap; DRAM Above Kernel ends
+  0x1FCB00000 (6 GiB SKU). ConfigMapLib 32 entries (UINT8 count fits).
+- Fresh verdicts: `verify.py fw` `listed: 78, disabled: 2`, FD
+  3145728, `verdict: ok`; `verify.py map --xbl <artifacts xbl.elf>`
+  `xbl descriptors: 65, map descriptors: 69`, `verdict: ok`;
+  `verify.py dts --dtb tmp/live.dts` `checked 13 own nodes, 342 live
+  units`, `verdict: ok`; `verify.py sec` `verdict: ok`. Panel: live
+  node `ss_dsi_panel_S6E3FA9_AMB667UM06_FHD` absent from on-disk
+  tmp/live.dts and ref XML `Panel_ss_ea_f10_fhd_cmd.xml` absent
+  disk-wide (find over /home/signalss empty — both lost 2026-12-09,
+  known owed re-pull; panel XML re-read full this pass, static data).
+  Harness `uefi_audit_test.py` extended §9 (TPL split asserts):
+  `FAILURES: none`, `verdict: ok` EXIT=0. Regressions fresh, each
+  `verdict: ok` EXIT=0: boot, darwin, timer_exec, init, init_overflow.
+- Rebuild: full `boot-test.sh build` EXIT=0, 6× `verdict: ok`; payload
+  byte-identical `6b649dde…` (firmware-only change); boot.img 8863744 B
+  sha256 `07f5300d9bacc55972101ae492eb9cdc135d83978fa9d9d97b9f53519e51f8ef`
+  at `tmp/boot-07f5300d.img` CURRENT (38381b99 deleted).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
