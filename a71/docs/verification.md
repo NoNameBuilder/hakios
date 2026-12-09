@@ -1702,6 +1702,65 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   Regression `verify.py smemwalk gmuwalk frpcmap cpufreqmap bootwalk`
   run singly: all `verdict: ok`, EXIT=0.
 
+## UEFI a71Pkg full audit (2026-12-09)
+
+- Inventory: all 22 files of
+  `uefi/Platforms/Samsung/a71Pkg` read in full (devices copy; byte-identical
+  to the uefi checkout copy, `diff -r` clean). `a71.dec` is a 0-byte file;
+  no INF/DSC references it (all PCDs come from MdePkg/ArmPkg/Silicium/Qcom
+  token spaces), harmless.
+- `verify.py fw`: `listed: 78, disabled: 2`, `verdict: ok` (the 2 disabled are
+  CPRDxe/DisplayDxe behind `USE_CUSTOM_DISPLAY_DRIVER=0`; SimpleFbDxe is the
+  display path; UFSDxe is the stock A71 binary sha256 `064d4a6b…`).
+- `verify.py map --xbl artifacts/.../xbl.elf --dtb <dtb>`: `verdict: ok`,
+  65 XBL descriptors vs 69 map descriptors. AddMem arithmetic re-checked by
+  hand: SEC Heap→Info Blk chain is exactly contiguous
+  0x9FF00000→0xA0000000; Kernel High ends 0xA1400000 = SEC DEBUG/LOG start;
+  Kernel Top ends 0xA2B00000 = DRAM Above Kernel start, top
+  0xA2B00000+0x15A000000 = 0x1FCB00000 (6 GiB SKU). Removed Region keeps the
+  XBL boundary 0x86200000+0x2D00000 (live tree's longer range would overlap
+  PIL Reserved). Nested MMIO (IMEM cookie inside IMEM Base) is stock XBL —
+  not "fixed". Descriptor counts 69 (map) / 32 (config) fit the UINT8 count
+  fields.
+- `verify.py dts` against a fresh decompile of the stock DTB: `checked 13 own
+  nodes, 342 live units`, `verdict: ok`.
+- Panel: `verify.py panel` needs the lost
+  `artifacts/android/hw/live.dts`; rebuilt equivalent from the stock A71
+  overlay source `a71-work/.../sm7150-sec-a71-eur-overlay-r05.dts` (panel
+  node at :7215) → `tmp/live-panel.dts` (gitignored scratch, kept in the
+  device tree `a71/tmp/`). Result: `ok DSIInitSequence 69 bytes from the
+  live node`, `ok DSITermSequence 8 bytes from the live node`; tag-set check
+  `verdict: 1 mismatches` — the historical reference
+  `Panel_ss_ea_f10_fhd_cmd.xml` no longer exists anywhere on disk (only the
+  DSC boe panel and the ss_a71 panel remain), and against the DSC panel the
+  tag sets legitimately differ. Recorded as missing-evidence, not a code
+  defect; the ss_a71 XML is not embedded in this build anyway
+  (`USE_CUSTOM_DISPLAY_DRIVER=0`, RAW.inc embeds only the boe DSC panel
+  behind the same flag). Note: `/home/signalss/Downloads/dtbo.img` is a
+  different device (NT36523 panel) — do not use as A71 source.
+- Candidates examined, disproven/low-risk: HakiShim PE map — optional-header
+  span covered by the `e_lfanew + sizeof(NT_HEADERS64) <= LoaderSize` check
+  before any Opt deref; sections and relocation blocks each refused past
+  image/entry bounds; reloc advance ≥8 per block. Sections out of range are
+  skipped silently (zero-filled) — acceptable: the PE comes from our own
+  hash-verified payload and entry RVA is checked inside the image.
+  `FindPayloadEntry` advance matches the packer's 16-byte alignment and is
+  length-checked against End before every read. A71KeysCore queue drops on
+  full (head/tail modulo, `Next == Tail` refuse); debounce 2/4 polls at the
+  stock 50 ms period. `KeyReset` flush re-reads hardware at TPL_NOTIFY while
+  `PollKeys` deliberately runs at TPL_CALLBACK (PMIC protocols "not
+  guaranteed at notify level") — inconsistent, but SPMI reads spin on
+  registers without IRQs and the path is exercised at every menu reset on
+  device per sec_log history; no fault evidence, left as-is and noted here.
+  SecLogSerialPortLib re-reads the ring index every call and resets it when
+  ≥ capacity (2 MiB − 16 B); magic rechecked per write. DecompressDxe refuses
+  undersized Destination/Scratch via `UefiDecompressGetInfo` before the
+  legacy 3-arg decompress. uefipil.cfg `ImageLoadInfoBase` 0x146BF94C lies
+  outside the listed IMEM window, but [AUTO]/[RETAIL] are both empty (by
+  design, ABL excluded) so PILDxe never dereferences it in this firmware.
+- No code changed this cycle; no rebuild. Candidate
+  `tmp/boot-339e1bbdd259.img` unchanged.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
