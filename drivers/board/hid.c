@@ -48,8 +48,15 @@ static bool reading;
 static struct record *
 record_make(uint32_t type, uint32_t device, uint64_t time, const void *data, uint32_t length)
 {
-	uint32_t padded = (length + 7u) & ~7u, size = (uint32_t)sizeof(struct record) + padded;
-	struct record *r = kalloc_data(size, Z_WAITOK | Z_ZERO);
+	uint64_t padded = ((uint64_t)length + 7) & ~7ull;
+	uint32_t size;
+	struct record *r;
+
+	if (padded + sizeof(struct record) > 0x7fffffffu) {
+		return NULL;	/* (a wrapping or INT_MAX-past length: hid_read's uiomove takes an int) */
+	}
+	size = (uint32_t)(sizeof(struct record) + padded);
+	r = kalloc_data(size, Z_WAITOK | Z_ZERO);
 
 	if (r != NULL) {
 		r->size = size;
@@ -97,7 +104,12 @@ queue_flush_locked(void)
 void
 hakios_hid_post(uint32_t type, uint32_t device, uint64_t time, const void *data, uint32_t length)
 {
-	struct record *r = record_make(type, device, time, data, length);
+	struct record *r;
+
+	if (length > 0x7fffffffu - (uint32_t)sizeof(struct record) - 7u) {
+		return;		/* (record_make would refuse it; no multi-GB properties copy either) */
+	}
+	r = record_make(type, device, time, data, length);
 	uint8_t *kept = NULL;
 
 	if (type == HAKIOS_HID_ADD && length != 0 && (kept = kalloc_data(length, Z_WAITOK)) != NULL) {
