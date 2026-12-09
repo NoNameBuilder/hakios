@@ -6946,3 +6946,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   publishers. DEPEX pair A966CC4F/47861DFF: ZERO publisher files in
   entire stock FV — stock relies on apriori dispatch, same as cand9.
   Missing-publisher hypothesis closed against stock ground truth.
+- OURS-ONLY APRIORI Binaries drivers assessed vs stock apriori:
+  UsbMsdDxe/UsbDeviceDxe/LimitsDxe/DDRInfoDxe have NO DEPEX section
+  in our FV (dispatch order only, no gate); Vib DEPEX = DAL
+  AE37B942 + TLMM AD9AEC18, both published before Vib's apriori
+  slot. No entry-hang evidence; same apriori set booted on device
+  in SimpleFb era. Left unchanged (no variable churn). EDK2-generic
+  ours-only apriori GUIDs are version variants of stock Qcom
+  equivalents (VariableDxe 2B0ECDCE, FvSimpleFileSystem 907125C0).
