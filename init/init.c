@@ -2190,7 +2190,7 @@ run_command(char *line)
 	char *argv[64];
 	/* /var/jb/... first: a package manager's own programs call one another by name (dpkg, dpkg-query) */
 	char *envp[] = { "PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/bin:/sbin:/usr/bin:/usr/sbin",
-		         "HOME=/var/mobile", "TERM=dumb", NULL };
+		         "HOME=/var/mobile", "TERM=dumb", NULL, NULL };
 	const char *append_to = NULL;
 	int argc = 0, status = 0, background = 0;
 	struct stat st;
@@ -2283,6 +2283,13 @@ run_command(char *line)
 		}
 		if (flash_root_mode && strcmp(argv[1], "/sbin/launchd.darwin") == 0) {
 			argv[1] = "/sbin/launchd";      /* the root is Darwin's own volume: its launchd is that */
+			/* Stock ignition cannot run here (no preboot-role volume in the container, no
+			 * edt_fstab sysctl; our APFS answers its fsctls ENOTTY), so dyld's CacheFinder
+			 * would fall back to /System/Library/Caches/com.apple.dyld/ on the root volume,
+			 * which is not there. Naming the OS cryptex's cache directory in the environment
+			 * is dyld's own override: CacheFinder opens it first and keeps that fd when
+			 * ignition then fails. */
+			envp[3] = "DYLD_SHARED_CACHE_DIR=/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/";
 		}
 		execve(argv[1], argv + 1, envp);
 		err = errno;
