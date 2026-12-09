@@ -5651,6 +5651,65 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   then darwin-write at blocks 0/1374208/2039808 with DARWIN_WRITE=yes,
   readbacks must match the three sha256 above.
 
+## Area 4 pass 3 — timer/exec, zero confirmed bugs (2026-12-09)
+
+- Inventory read in full this pass: `lib/libmini/mini.c` (644),
+  `mini.h` (202), `start.S` (60), `init/child.c` (20), `init/stage0.c`
+  (41), `init/stage0dsu.c` (50); init.c exec/time/clock sites
+  (`test_processes`/`test_dynamic` execve, `test_time`, clock_floor
+  head); kernel `gic_v3_irq.c` CPU-init + handler sections,
+  `machine_routines.c` decrementer/timebase sections, `locore.s`
+  hakios CNTVCT-emulation block, `rtclock.c` deadline/setPop,
+  `kern_exec.c` copyinptr + exec_extract_strings, `kern_fork.c`
+  retval section, `status.c` thread_userstack STATE32/64 cases,
+  `arm_init.c` wfe configure call sites, patches 0002 (timer hunks)
+  + 0006 (errtrace bound), Linux `esr.h` SYS64 ISS shifts (a71-mainline
+  tree on disk) as ESR-layout authority. Unread with reason: rest of
+  gic_v3_irq.c SPI handling (Area 6), rest of kern_exec.c (Area 5/6),
+  init.c non-exec/time paths (Area 5 pass 2), UniXNU/uefi trees (no
+  timer/exec code there; searched, nothing to read).
+- Fresh disasm (unstripped kernel, this cycle): `_ml_set_decrementer`
+  @fffffff007579ff0 `ubfiz x10,x0,#2,#32`, `+4`, `umulh` by
+  0x3334… (unsigned /5), `csel eq` gated on hakios_timebase_24 byte,
+  CNTV_TVAL_EL0 write — matches source `(dec*4+4)/5`.
+  `_IS_64BIT_PROCESS` @fffffff007990ed0 real test (`ldrb w8,[x0,#0x46c]`,
+  `tbnz #2` = P_LP64): ptr_size=8 path live in shipped kernel.
+- Candidates examined, disproven with numbers: (1) locore EL0-timer
+  trap decode looked wrong under AArch32-style ISS layout (Rt[4:0],
+  Op2[7:5]) — but authoritative SYS64 ISS layout (Linux esr.h:
+  DIR[0], CRM[4:1], Rt[9:5], CRn[13:10], Op1[16:14], Op2[19:17],
+  Op0[21:20]) makes mask 0xfff1fc1f / value 0x6230f801 / `ubfx #17,#3`
+  exact for EC=0x18, IL=1, DIR=read, op0=3, op1=3, CRn=14, CRm=0
+  (harness recomputes both constants from the shifts; locore mask
+  additionally compares RES0 bits24-22=0). (2) `wfe_timeout_configure`
+  tb24 branch ordering — `arm_init.c`: PE_init_platform (which calls
+  pe_identify_machine, sets tb24 when hz==19200000) precedes
+  wfe_timeout_configure, so dec_clock_rate_hz branch sees tb24=true.
+  (3) `ml_get_decrementer` negative-expiry unscaled quirk — zero
+  callers in whole xnu tree (harness walks osfmk/*.c: 0), dead code.
+  (4) mini.h timeval layout — kernel `__darwin_suseconds_t` is
+  `__int32_t` (bsd/sys/_types.h), time_t is long: `long tv_sec;
+  int tv_usec` (16 B with tail pad) matches kernel struct.
+  (5) Every mini.h syscall number vs syscalls.master name — all match
+  (socket/bind real entries, nosys dupes are the MP variants).
+  (6) fork child-mark — kernel parent `retval[1]=0` fresh at
+  kern_fork.c:577; start.S `cbz x1` contract is upstream arm64 XNU.
+  (7) pipe() x9 fds pointer — svc entry saves user x8/x9
+  (exception_asm.h `stp x8,x9,[x0,SS64_X8]`), restored on return.
+  (8) mini_syscall arg shuffle x0..x6→x16,x0..x5 sequential-safe.
+  (9) EL0 trap emulation MSR-write fallthrough (L bit compared:
+  DIR must be read, writes go to fleh as before).
+- Fresh verdicts: extended `timer_exec_audit_test.py` (pass-3 section:
+  48-syscall master compare, ESR constant recompute, timeval,
+  wfe-order, zero-caller walk, fork/pipe contracts) `FAILURES: none`,
+  `verdict: ok` EXIT=0 (two initial harness expectation errors
+  corrected: RES0 bits also compared by locore mask; suseconds regex).
+  Regressions fresh: boot/uefi/darwin/init/hang audit harnesses all
+  `FAILURES: none`, `verdict: ok`.
+- No code fix, no rebuild (host-chain audit only). Still device-only:
+  PPI27 runtime delivery, exec EFAULT root cause (numeric errno from
+  rebuilt init on device). Candidate `7e4f5dd0…` unchanged.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
