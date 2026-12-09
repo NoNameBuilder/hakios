@@ -1224,6 +1224,57 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `030f45af23246ec90cf17d8e7c1f0b5ce33f62e1823c66f1adcb852e4518bb21`.
   Superseded `tmp/boot-723ad0f4.img` deleted.
 
+## APFS read-only layer audit + extent wrap fix (2026-12-09, area-3)
+
+- Confirmed fault (`fs/apfs/apfs_lib.c`, `ext_next`): an extent record
+  with `logical + length` wrapping u64 was accepted (0 return). Both
+  consumers compute the overlap end as `min(logical+length, end)` and
+  the copy length as `to - from`: a wrapped sum below the overlap
+  start underflows `to - from` into a huge memcpy bound.
+  `apfs_read_stream` and `apfs_stream_plan` both draw extents only
+  through `ext_next`, so the check lives there: `*length >
+  UINT64_MAX - *logical` returns EIO. A real extent never wraps.
+- New harness `scripts/verify.py extovf`: `ok ext_next() found`, `ok
+  ext_next refuses an extent whose end wraps u64`, `verdict: ok`;
+  guard-removed copy FAILs, `verdict: 1 mismatches`, exit 1.
+- Full reads completed this cycle: `apfs_lib.c` `:698-4145` (4145
+  lines total with prior passes), `apfs_vfsops.c` (1517 lines),
+  `apfs_write.c` (446 lines). Area-3 file inventory now complete:
+  `apfs_lib.c`, `apfs_vfsops.c`, `apfs_vnops.c`, `apfs_rw.c`,
+  `apfs_fsw.c`, `apfs_bt.c`, `apfs_w.c`, `apfs_node.c`,
+  `apfs_store.c`, `apfs_write.c` all read in full.
+- Candidates examined, disproven with numbers: `nx_block_unlocked`
+  byte-offset wrap — caller `nx_block` refuses `addr == 0 ||
+  addr >= block_count` first, and `block_count * bs` overflow is
+  refused at open (`block_count > UINT64_MAX / bs`). `node_parse`
+  TOC/level bounds checked with division-form key-count cap.
+  `apfs_file_in_place`: phys bounds plus `(length / bs) >
+  block_count - phys` in division form, no wrap possible.
+  Compressed-piece reads: `src_len == 0` refused; the 0xFF raw-piece
+  copy clamps `n` to `dst_len` before memcpy. vfsops container walk:
+  `bc * bs` overflow refused, fit against device size checked every
+  hop; a `dc_base` wrap needs unknown device size (0) plus a crafted
+  extra-container chain, and then reads fail the magic check — no
+  write path exists there. `apfs_parallel` item counter is SInt32
+  but items are piece batches far below 2^31; `apfs_par` boot-arg
+  has no upper cap, yet thread spawn breaks on first start failure
+  and nothing allocates by `parallel_max` — trusted operator input.
+  `apfs_write.c` `blocks_are_free_ground` checkpoint-ring sums can
+  wrap only on a crafted container superblock, and
+  `apfs_write_in_place` has no kernel caller (per file header), with
+  phys-range and extentref ownership checks gating every block
+  regardless. sysctl synthetic path: `newlen < sizeof(path)` before
+  SYSCTL_IN, name length `< sizeof(name)` before strlcpy.
+- Kernel rebuilt (`18421856` B, sha256
+  `19241431f035abfe4a4cae3c86672097745fb57d7e3b21f7917ee67b5ab8def7`),
+  swapped into payload (old kernel `0e23a0e4…` replaced, pack
+  round-trip asserted, other entries byte-identical), full
+  `boot-test.sh build` EXIT=0: keys `all checks passed`, fw
+  `listed: 78, disabled: 2`, payload/fd/bootimg `verdict: ok`.
+  New candidate `tmp/boot-1a30f424.img` 8863744 B sha256
+  `1a30f424619e4af8a237be3433987e0dbc3fb8f67417f8ce8a467a40a362157f`.
+  Superseded `tmp/boot-030f45af.img` deleted. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

@@ -1736,6 +1736,40 @@ def cmd_apfsguard(args) -> int:
     print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
     return 0 if not fails or w is None or n is None else 1
 
+def cmd_extovf(args) -> int:
+    """An extent whose logical+length wraps u64 must be refused at ext_next.
+
+    apfs_read_stream/apfs_stream_plan compute the overlap end as
+    min(logical+length, end): an extent record with logical near
+    2^64 makes that sum wrap below the overlap start, and to-from
+    underflows into a huge memcpy bound. ext_next is the one place
+    every extent record passes through, and a real extent never
+    wraps, so the check lives there.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  apfs_lib.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    m = re.search(r"\next_next\s*\(.*?\n\}\n", code, re.S)
+    check(m is not None, "ext_next() found")
+    if m:
+        check("*length > UINT64_MAX - *logical" in m.group(0),
+              "ext_next refuses an extent whose end wraps u64")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_chunkbm(args) -> int:
     """Chunk bitmaps are one block; disk block counts must not index past it.
 
@@ -2162,6 +2196,10 @@ def main() -> int:
     p.add_argument("--nsrc", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_node.c"),
                    help="hakios apfs_node.c")
     p.set_defaults(func=cmd_apfsguard)
+    p = sub.add_parser("extovf", help="check ext_next refuses a wrapping extent end")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_lib.c"),
+                   help="hakios apfs_lib.c")
+    p.set_defaults(func=cmd_extovf)
     p = sub.add_parser("chunkbm", help="check chunk bitmap indexing stays within one block")
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_w.c"),
                    help="hakios apfs_w.c")
