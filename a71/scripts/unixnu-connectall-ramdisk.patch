@@ -1,0 +1,68 @@
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Inject.c b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+index 08f07b8e..a8a8a71a 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Inject.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+@@ -24,15 +24,59 @@
+ // Drivers
+ // ---------------------------------------------------------------------------
+ 
++//
++// Device path of the UniXNURamDiskDxe block device. Keep in sync with
++// UniXNURamDiskDxe.c, which installs exactly this path.
++//
++#pragma pack (1)
++typedef struct {
++  VENDOR_DEVICE_PATH       Vendor;
++  EFI_DEVICE_PATH_PROTOCOL End;
++} UNIXNU_RAMDISK_DEVICE_PATH;
++#pragma pack ()
++
++STATIC CONST UNIXNU_RAMDISK_DEVICE_PATH  mRamDiskDevicePath = {
++  {
++    { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { (UINT8)sizeof (VENDOR_DEVICE_PATH), (UINT8)(sizeof (VENDOR_DEVICE_PATH) >> 8) } },
++    { 0xA9C6827C, 0x1BD8, 0x410C, { 0x88, 0x5A, 0xC4, 0x65, 0x00, 0xF7, 0xD8, 0x36 } }
++  },
++  { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
++};
++
+ VOID
+ UniXNUConnectAll (
+   VOID
+   )
+ {
+-  EFI_STATUS  Status;
+-  EFI_HANDLE  *Handles;
+-  UINTN       Count;
+-  UINTN       Index;
++  EFI_STATUS                  Status;
++  EFI_DEVICE_PATH_PROTOCOL  *Path;
++  EFI_HANDLE                  RamDisk;
++  VOID                        *Fs;
++  EFI_HANDLE                  *Handles;
++  UINTN                       Count;
++  UINTN                       Index;
++
++  //
++  // A full connect over every handle is a second connect when the firmware
++  // already connected storage (the normal boot-option path): the DXE core
++  // retries Partition and Fat binding on every handle, and on the A71 that
++  // re-entry hangs forever in the FAT/UFS IO path of the apnhlos partition
++  // (valid FAT BPB, so FatOpenDevice reaches its dirty-read; the stock UFS
++  // driver's sync-after-async poll and DiskIo's blocking-entry spin have no
++  // timeout). All this call exists for is the ramdisk volume's
++  // SimpleFileSystem, so: already there -> nothing to do; ramdisk present
++  // but unbound -> connect only its subtree; no ramdisk -> legacy loop.
++  //
++  Path = (EFI_DEVICE_PATH_PROTOCOL *)&mRamDiskDevicePath;
++  if (!EFI_ERROR (gBS->LocateDevicePath (&gEfiBlockIoProtocolGuid, &Path, &RamDisk))) {
++    if (!EFI_ERROR (gBS->HandleProtocol (RamDisk, &gEfiSimpleFileSystemProtocolGuid, &Fs))) {
++      UniXNULog ("connect: ramdisk storage already connected, skipping full connect");
++      return;
++    }
++
++    gBS->ConnectController (RamDisk, NULL, NULL, TRUE);
++    return;
++  }
+ 
+   Status = gBS->LocateHandleBuffer (AllHandles, NULL, NULL, &Count, &Handles);
+   if (EFI_ERROR (Status)) {

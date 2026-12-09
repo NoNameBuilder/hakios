@@ -5498,6 +5498,97 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   sha256 `07f5300d9bacc55972101ae492eb9cdc135d83978fa9d9d97b9f53519e51f8ef`
   at `tmp/boot-07f5300d.img` CURRENT (38381b99 deleted).
 
+## UniXNU logo hang — second-connect re-entry (2026-12-09)
+
+- Device fact (user flashed `07f5300d…`, reported stuck on Project Silicium
+  logo, phone in TWRP): pulled `/proc/last_kmsg` to `tmp/work/last_kmsg_twrp.txt`
+  (688295 B, 11672 lines, read-only). Hang epochs: A `UNIXNU starting` 4083,
+  parent GPT scan 4084-4248, child BlockSize prints 4249-4280 (indices 0..16),
+  `PartitionValidMbr: Bad MBR partition size EndingLBA(726B7762) > LastLBA(2F7F`
+  truncated 4281, XBL2 4283; C identical 10596/10761/10794/10796; MenuApp
+  epoch Bad truncated 7540. Successful BDS first connects complete the same
+  scans (Bad `2F7FF` 5978, `2A7FF` 5983, ramdisk SFS 6920) — hang is a
+  second-traversal phenomenon. `UniXNURun` order (Main.c:70 starting →
+  :85 `UniXNUConnectAll()` → :87 ConfigLoad → :88 `config:` log): log has
+  starting only, so hang inside ConnectAll (prime) or ConfigLoad; ConfigLoad
+  reads via ramdisk SFS (in-memory BlockIo), no UFS — ConnectAll.
+- Interval pinned: after index16 Bad print (`5EFF` LastBlock → LastSector
+  `2F7FF`; EndingLBA bytes `62 77 6B 72`) and before index17 BlockSize print
+  (`54FF`). That interval is FatDxe on child16 and/or Partition+Fat sweep on
+  child17 before its GPT BlockSize print. Child16 = GPT index16, Start
+  `B60B`, TWRP `sda17`/`apnhlos`; pulled first block `apnhlos-head.bin`
+  (4096 B FAT16 BPB: BPS4096 SPC4 Rsvd1 NumFATs2 RootEnt512 Tot32 21760
+  FATSz16 3, sig 55aa).
+- Read in full this pass: UniXNULib Main.c, Inject.c, Volume.c (head +
+  discovery), UniXNU.c, UniXNUDxe.c, UniXNURamDiskDxe.c (head + path),
+  Partition.c Supported/Start/ReadBlocks/ReadBlocksEx/InstallChildHandle,
+  Mbr.c, Gpt.c head, DiskIo.c :530-1029 + Start/head, Fat.c Start,
+  Init.c FatAllocateVolume/FatOpenDevice, Misc.c FatDiskIo/
+  FatAccessVolumeDirty, DriverSupport.c :620-709. REA on stock UFSDxe.efi
+  (sha `064d4a6b…`): FUN_35a4 dispatch, FUN_21a0 sync read, FUN_3b68
+  sync-after-async wait, FUN_90a4/FUN_92fc/FUN_baac poll, FUN_3eac kick.
+  Unread with reason: UFSDxe FUN_2310 write path and FUN_d0f8 register
+  internals (hang is read-side; write path not in interval), UDF routine
+  body (already proven fast VOLUME_CORRUPTED return pre-Bad), BdsDxe/
+  MenuApp sources (residual below; not needed for UniXNU boot-option path).
+- FatOpenDevice simulation on pulled block (harness below): every pre-dirty
+  check passes — Rsvd/NumFATs/Sectors nonzero, BPS pow2, BlockAlignment 12
+  (=MAX 12), SPC pow2, SPC-align 2 ≤7, Media 0xf8 passes ≤0xf7 guard,
+  RootEntries≠0, MaxCluster 5437 < 0xFFF5 (Fat16). First post-BPB IO =
+  dirty read @FatPos+2 = 4098, 2 B, in range (VolumeSize 89128960). Children
+  0-15 fail BPB checks earlier; ramdisk (512 B) binds SFS (3 installs in log,
+  all ramdisk) — child16 is unique-reach for the dirty read. Fat cache init
+  is alloc-only (DiskCache.c:684, no IO) and install never logs a SFS on any
+  4096 B child in any epoch, so FatOpenDevice fails before install in BDS
+  (all fail paths silent: `PcdDebugPrintErrorLevel 0x80000040`, INFO only,
+  a71.dsc:43 — zero DEBUG_ERROR lines in whole log).
+- Why second time hangs, first time fails fast: `CoreConnectSingleController`
+  (DriverSupport.c:640-660) nulls the driver entry only in its per-call
+  sorted buffer, so every `ConnectController` retries Partition+Fat on every
+  handle. Below Fat: DiskIo blocking entry spins `while
+  (!DiskIo2RemoveCompletedTask)` (DiskIo.c:866) with no timeout if a
+  non-blocking task is pending; UFSDxe FUN_3b68 inner poll
+  `while ((int)result == -0x10)` increments its 4999999 counter uVar7 only
+  on the other-error Stall(100) path — NOT_READY spins forever. Exact
+  pending-issuer (async BlockIo2 submitter during BDS) not isolated;
+  `PcdDiskIoDataBufferBlockNum=64` (dec default, unw overridden in a71.dsc
+  grep) sizes SharedWorkingBuffer fine for 4096 B blocks. Candidates
+  examined+disproven this pass: duplicate GPT children (zero
+  InstallProtocolInterface in UniXNU/MenuApp scans vs ~80 in BDS scans;
+  ALREADY_STARTED→SUCCESS Partition.c:1302-1304), DiskIo re-Start
+  (ALREADY_STARTED is EFI_ERROR → skipped DriverSupport.c:649), Partition
+  re-Start cleanup (closes only on error conditions :349-376, symmetric),
+  Fat lock spin (FatAcquireLockOrFail cannot spin), collation (EnglishDxe
+  Collation2 present since log 2288, ramdisk Fat binds later same epoch),
+  cache-alloc loop (single AllocateZeroPool), UDF (fast corrupt return).
+- Fix (UniXNU fork, diff saved `scripts/unixnu-connectall-ramdisk.patch`):
+  `UniXNUConnectAll` in Inject.c now locates the UniXNURamDiskDxe BlockIo by
+  its vendor device path (GUID `A9C6827C-1BD8-410C-88 5A-C46500F7D836`, kept
+  in sync comment): ramdisk already carries SimpleFileSystem → log line +
+  return (firmware already connected everything; normal A71 boot-option
+  path); ramdisk present but unbound → `ConnectController(ramdisk, TRUE)`
+  subtree only; no ramdisk handle → legacy all-handles loop unchanged.
+  This is all the call ever existed for (Main.c:79-84 comment: ramdisk SFS
+  for payload discovery). A71 payload config has zero injected drivers
+  (unixnu-payload-hakios.patch config: no [[driver]]), so the second
+  ConnectAll call site (Inject.c driver injection) is unaffected here.
+  Residual known: BDS BootManagerMenuApp still second-connects and can hang
+  at the same interval (log 7540) if the user enters the firmware menu;
+  default BootOrder goes straight to the UniXNU boot option (epoch A).
+  Fixing MenuApp = Mu_Basecore BdsDxe stock change, out of scope this cycle.
+- Harnesses: new `tmp/work/hang_audit_test.py` pre-fix exactly 4 FAILs
+  (guard asserts), post-fix `FAILURES: none`, `verdict: ok`. Fresh
+  regressions each `verdict: ok`: boot_audit, uefi_audit, darwin_audit,
+  timer_exec_audit, init_audit, init_overflow; `keys-test.sh`
+  `keys: all checks passed` + `glue: all checks passed`, EXIT=0.
+- Rebuild: full `boot-test.sh build` EXIT=0, 6× `verdict: ok`; payload
+  byte-identical `6b649dde…`; boot.img 8863744 B sha256
+  `7e4f5dd0cdeeac7ec01c54f327c23832b360a8fb29dc882194a98b68fe38bb3a` at
+  `tmp/boot-7e4f5dd0.img` + `/home/signalss/boot.img` (bad `07f5300d…`
+  copies deleted). Device proof owed: user-manual flash, then logo should
+  pass to UniXNU menu; expect `UNIXNU: connect: ramdisk storage already
+  connected, skipping full connect` then `config:` line in sec_log.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
