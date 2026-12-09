@@ -6507,3 +6507,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   disk: boot-displaydxe7 0eccd4ab (8654848 B, matches flashed
   sha), boot-displaydxe5 3ad72e94, boot-dyldenv 9a2b7b31,
   /home/signalss/boot.img == displaydxe7.
+- Hang audit round 15 (host harnesses, no QEMU): extended
+  displaydxe_audit_test.py section 8 — DisplayDxe mode BSS zero
+  in file, CPR mov w0,#0x1d9 @0x35e4 bytes, EFISmem.h has no
+  0x1d9/CPR def, all three candidate image shas re-verified
+  intact in-harness. displaydxe_audit_test verdict ok;
+  boot_audit_test verdict ok.
