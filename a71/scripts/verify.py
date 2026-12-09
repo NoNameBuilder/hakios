@@ -1770,6 +1770,39 @@ def cmd_extovf(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_ufsbench(args) -> int:
+    """ufs_bench must not request more bytes than its destination buffer.
+
+    ufs_bench allocates dst at ufs_buffer_size (the loader page's claimed
+    buffer) and reads hardcoded sizes up to 4 MB into it through ufs_read,
+    which copies the full request length. A page claiming a smaller buffer
+    turns the largest bench sizes into a kernel heap overflow. Every size
+    must be skipped when it exceeds the buffer.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  ufs.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    m = re.search(r"\nufs_bench\(.*?^\}\n", code, re.S | re.M)
+    check(m is not None, "ufs_bench() found")
+    if m:
+        check("sizes[z] > ufs_buffer_size" in m.group(0),
+              "bench skips request sizes past the destination buffer")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_chunkbm(args) -> int:
     """Chunk bitmaps are one block; disk block counts must not index past it.
 
@@ -2200,6 +2233,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_lib.c"),
                    help="hakios apfs_lib.c")
     p.set_defaults(func=cmd_extovf)
+    p = sub.add_parser("ufsbench", help="check ufs_bench requests stay within its buffer")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/ufs.c"),
+                   help="hakios ufs.c")
+    p.set_defaults(func=cmd_ufsbench)
     p = sub.add_parser("chunkbm", help="check chunk bitmap indexing stays within one block")
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_w.c"),
                    help="hakios apfs_w.c")

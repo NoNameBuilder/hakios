@@ -1275,6 +1275,52 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `1a30f424619e4af8a237be3433987e0dbc3fb8f67417f8ce8a467a40a362157f`.
   Superseded `tmp/boot-030f45af.img` deleted. Not flashed; no device.
 
+## UFS driver audit + bench bound fix (2026-12-09, area-4 continuation)
+
+- Full fresh reads: `drivers/board/ufs.c` (2144 lines) and
+  `drivers/board/ufshc.c` (1770 lines). One latent fault:
+  `ufs_bench` allocated its destination at the loader page's claimed
+  `buffer_size` but read hardcoded sizes up to 4 MB into it through
+  `ufs_read`, which copies the full request length. The in-tree loader
+  claims exactly 4 MB (`BLOCK_BUFFER_SIZE`), so the bench fits today,
+  but a page claiming less turns the largest sizes into a kernel heap
+  overflow. Sizes past `ufs_buffer_size` are now skipped.
+- New harness `scripts/verify.py ufsbench`: `ok ufs_bench() found`,
+  `ok bench skips request sizes past the destination buffer`,
+  `verdict: ok`; guard-removed copy FAILs, `verdict: 1 mismatches`,
+  exit 1.
+- Candidates examined, disproven with numbers: page `parts >
+  BLOCK_MAX_PARTS` refused at init before `ufs_page_wrong` walks the
+  table. Request sequence u32 wrap: `answered` always holds the last
+  completed seq and every request waits for its own, so a wrapped seq
+  cannot match a stale answer. Loader write gate `ufs_write`:
+  division-form bounds (`offset/nbs < WRITE_FIRST`, `len > bytes -
+  offset`), whole-block alignment, part identity rechecked, loader
+  rechecks + readback. Native write window: `hc_write_refusal` per
+  command in `hc_place` (judged again on slot readback), WRITE(10)
+  zero-length (SCSI 65536-block trap) refused, expected-length ==
+  CDB blocks × 4096, window `end ≤ 2^32` at set, LBA32 guard
+  `first + blocks > 0xffffffff` in read/write loops, slot buffers
+  clamped to `per = slot_buffer/BLOCK` before PRD build, probe
+  requires `ucd_size ≥ UCD_PRDT + 16×(slot_buffer/PRD_MAX + 1)`.
+  `ufs_serve`/`ufs_var_strategy` offset multiply wraps only on a
+  crafted `buf_blkno` from a kernel caller; VFS callers derive blkno
+  from in-size file offsets, and the var path re-bounds offset/len
+  against the window size before any write, so the worst case is a
+  misdirected access inside the allowed window, not past it.
+  Loader-side spot-check (`arch/arm64/boot/src/ufs_service.c:370-393`):
+  bounds against the loader's own kept table (not the shared page),
+  write refused unless part is the write part and `lba ≥
+  BLOCK_WRITE_FIRST`, flush before readback CRC.
+- Kernel rebuilt (`18421856` B, sha256
+  `44646162e079115c6435f0fd7bef4adf90f77084ea156e27ebdb5a4e0ffba1e5`),
+  swapped into payload (round-trip asserted), full
+  `boot-test.sh build` EXIT=0: keys `all checks passed`, fw
+  `listed: 78, disabled: 2`, payload/fd/bootimg `verdict: ok`.
+  New candidate `tmp/boot-e1cfb5ef.img` 8863744 B sha256
+  `e1cfb5ef7ee58b227505474140e15d486e2fc364aa6a6b8be647b2a83cc0a57a`.
+  Superseded `tmp/boot-1a30f424.img` deleted. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
