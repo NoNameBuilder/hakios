@@ -4178,6 +4178,51 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build26 candidate remains
   current.
 
+## Sparse area-6 audit: RAM-disk sparse block device (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/sparse.c` (314
+  lines); producer `tools/apfs/mksparse.py` magic/format
+  cross-checked. /dev/rsp0 serves present-blocks-only
+  images out of md0 at boot-arg `apfs_sparse=<offset>`, so
+  the real APFS root can be read before UFS exists.
+- Candidates examined, disproven with numbers:
+  - `sparse_inside()` is division-form with
+    short-circuit-guarded subtractions (off≤size,
+    start≤size−off, count≤(size−off−start)/each) — no
+    product is ever formed; modelled exactly against the
+    true fit predicate over 20000 random cases. `each`
+    is nonzero at both call sites (sizeof(header); the
+    block size after its ≥512 gate; literal 4).
+  - Init order: header-fits check precedes header reads;
+    block_size (multiple of 512, ≥512), counts and
+    present≤count gates precede the data/table fit
+    checks; block_count·block_size overflow refused
+    before any pointer is formed.
+  - `sparse_block()`: blk<block_count; the table span is
+    validated (count×4 bytes inside md0) so blk·4 is in
+    bounds; slot must be 1..present (0 = absent,
+    >present counted bad), so (slot−1)·block_size stays
+    inside the validated data span.
+  - Strategy: negative blkno and blkno·512 overflow
+    refused; exactly-at-end is EOF, past-end EINVAL;
+    the copy loop advances ≥1 byte per step (terminates)
+    and src+skew+n never leaves its block.
+  - DKIOCGETBLOCKCOUNT's product is ≤UINT64_MAX/512 by
+    the init gate; the init printf product likewise.
+    Read-only is enforced at open (FWRITE→EROFS) and in
+    strategy (!B_READ→EROFS).
+  - Residuals accepted: hit/miss/bad counters increment
+    unlocked (cosmetic); a buffer spanning the device
+    end zero-fills its tail instead of short-reading
+    (documented design; the APFS reader above issues
+    exact-size reads).
+- Harness `tmp/work/sparse_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `sparse_driver_test`
+  27 scenarios ok.
+- No code changed, no rebuild. Build26 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
