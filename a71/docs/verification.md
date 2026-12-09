@@ -3020,6 +3020,40 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `rtc_driver_test` 14 scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## HID area-6 audit: record queue, device table (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/hid.c` (238 lines);
+  contracts `include/board/input.h` (`hakios_hid_record`, 24 B;
+  ids "a number from 1"), sole caller
+  `drivers/iokit/MiniIOHIDResource.cpp` (counter starts at 1,
+  REPORT/REMOVE guarded `fID != 0`).
+- Candidates examined, disproven with numbers:
+  - `record_make`: padded length formed in u64 and refused past
+    INT_MAX before the u32 cast, so `size` fits the `(int)want`
+    uiomove takes and `memcpy(length)` fits the padded
+    allocation. `hakios_hid_post`'s u32 length guard cannot wrap
+    (operands ≪ INT_MAX).
+  - Ring queue: full-queue eviction (`head++`) then store at
+    `tail++ % 256` lands in the just-freed slot; harness models
+    200×3000 random put/evict/get sequences with exact waiting
+    counts and slot identity.
+  - `hid_read`: pops (`head++`) before unlocking for uiomove, so
+    eviction can never free the record being copied; the next
+    record is rechecked under the lock against `uio_resid`.
+    `want = size − offsetof(r)` cannot underflow
+    (size ≥ 32 > offsetof 8).
+  - Device table sentinel: id 0 marks empty slots; the sole
+    poster assigns ids from a counter starting at 1 and never
+    posts 0 — unreachable confusion. REMOVE frees with the
+    ADD-stored length (== kalloc length) and clears the pointer;
+    the stale length is never read while id==0 (`hid_open`
+    skips those slots; next ADD overwrites it first).
+  - `hid_open` re-queues ≤8 device ADDs into a flushed 256-deep
+    queue: cannot fill or evict itself.
+- Harness `tmp/work/hid_audit_test.py` (kept): `HARNESS ok`,
+  `verdict: ok`. No workbench test exists for hid.c.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
