@@ -5950,6 +5950,20 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   hang) unchanged and out of scope. Userdata rename + writes still owed
   (explicit confirmation + Android root shell).
 
+- Direct-boot addendum (same day): `a71.dsc` sets
+  `PcdPlatformBootTimeOut|0` (SiliciumPkg.dsc.inc sets 3). BdsDxe
+  `BdsWait()` then skips its loop and the `[Volume Up] Boot Manager`
+  splash, booting BootOrder[0] (HakiShim) immediately; the held-Volume-Up
+  PriorityBoot check still runs. Built BdsDxe AutoGen:
+  `_PCD_VALUE_PcdPlatformBootTimeOut 0U`. FD sha256
+  `c7a3a0138d7ba89c7b5373c78261c1f512b84d2722ac2a351bef976b98c97e90`;
+  candidate sha256
+  `a82855de6c28643a7b7dad68771a17e82b1a2871b68a96031c8672c32c88729f`
+  (8556544 B), `mkboot_audit_test.py` verdict ok (incl. both new
+  timeout checks), `verify.py fd` ok. Flashed via TWRP dd, on-device
+  head sha256 `a82855de…` verified. Device boot of this candidate
+  pending user manual reboot.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

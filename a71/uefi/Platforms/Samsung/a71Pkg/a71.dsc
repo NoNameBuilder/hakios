@@ -43,6 +43,15 @@
   gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000040
 
   #
+  # Direct boot, no autoboot wait. SiliciumPkg.dsc.inc sets 3, which makes
+  # BdsDxe BdsWait() stall 3 s showing "[Volume Up] Boot Manager" before
+  # booting BootOrder[0]. 0 skips the wait loop entirely (BdsEntry.c
+  # guards the completion callback on nonzero), so HakiShim boots at once.
+  # The held-Volume-Up Boot Manager check in PriorityBoot still runs.
+  #
+  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut|0
+
+  #
   # DxeCore would first ask for the PE image's preferred base (the HakiOS
   # loader is linked at 0xA1000000). On this phone that range is the
   # bootloader's reserved kernel window and Samsung's sec_log, so the request
