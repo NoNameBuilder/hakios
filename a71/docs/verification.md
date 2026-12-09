@@ -3946,6 +3946,41 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `tmp/boot-c20541b1.img` (8863744 B) is the current
   candidate (build25 superseded).
 
+## Drivers area-6 audit: init dispatch (2026-12-09, zero device bugs; host-test gap fixed)
+
+- File read in full fresh: `drivers/board/drivers.c` (176
+  lines) — pure dispatch, no buffers. Caller verified in
+  the xnu tree (`bsd/kern/bsd_init.c:1006`, once).
+- Candidates examined, disproven:
+  - Order: `hakios_input_init` (the /dev/hakios-touch queue)
+    and `hakios_board_init` (feature table) run before every
+    consumer; `touch_controller_init` runs after input_init,
+    so the queue exists before its producers register.
+  - Touch else-if chain: a board listing two touch
+    features gets only the first — by design ("a board has
+    one"). A71 lists touch-sec-ts only; the generated
+    kconfig has CONFIG_TOUCH_SEC_TS 1, so sec_ts is the
+    driver started there.
+  - Every CONFIG-off branch logs why; `KCONFIG_OFF[0]` is
+    safe for the generated empty string; the touchscreen=
+    notice is gated on a successful parse and a nonzero
+    value. Unconditional inits (input/board/net/audio)
+    link in every configuration — the kernel build proves
+    the symbol set.
+- HOST-TEST GAP (fixed, hakios `3b76260a`):
+  `workbench/drivers_kconfig_test.c` predated the sec-ts
+  dispatch branch: no STARTS stub for
+  `hakios_sec_ts_init` (the test failed to link) and no
+  scenario for a sec-ts board. Added the stub and the
+  `touch_sec_driver_kept` scenario (board "a71").
+  Test-only change; shipped image unchanged.
+- Harness `tmp/work/drivers_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU):
+  `drivers_kconfig_test` 5 scenarios ok (was: link failure).
+- No device code changed, no rebuild. Build26 candidate
+  remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
