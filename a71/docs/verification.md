@@ -4410,6 +4410,65 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build27 candidate remains
   current.
 
+## Bt_uart area-6 audit: QCOM GENI UART Bluetooth (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/bt_uart.c` (974
+  lines) + bt_hci.h/bt_qca.h contracts and
+  bluetooth_problems in boards.py; callers are
+  hakios_bt_uart_init (drivers.c, boot-arg bt=-1/1/2 +
+  feature gate) and bt_host's controller ops. Inactive on
+  A71 (no bluetooth feature/section in its board.dts).
+- Candidates examined, disproven with numbers:
+  - Board data is gated at generation
+    (bluetooth_problems): clocks/clock_source/
+    vote_register distinct, 4-aligned, <0x60000 with
+    clock_source ≤0x5ffec so RCG(+0x14) ends exactly at
+    bt_uart's 0x60000 GCC map; votes five distinct bits
+    0..31 (the 1u≪votes shifts); pins distinct 0..255;
+    supplies 1..8 matching supply_mv (driver also refuses
+    supply_count 0/>8, so rail[8] is index-safe).
+  - SE offsets are literals ≤0xe30 in the 0x4000 map;
+    wrapper+4 in 0x1000; TLMM pins ≤255 (tlmm.h audited
+    with ft5x06).
+  - uart_init: FIFO depths are 6-bit fields gated ≥4
+    before rx_depth−3/−2; sampling is a ways[] literal
+    (16/32) so the divider is 4 or 2 (no zero divisor).
+  - transmit: packing guarded i+j<length; FIFO-full wait
+    bounded 1000 tries, done-wait 1000+length polls; a
+    degenerate depth still terminates into
+    transmit_failed. Callers: probe/reset/getver literals,
+    qca segments ≤BT_QCA_COMMAND_MOST, controller_send
+    under bt_host's audited room gate.
+  - receive_byte: rx_left ≤4 by construction; an
+    overlong valid-count word is discarded; 1e6-try
+    backstop plus caller deadline.
+  - receive_event into event[258]: length = 3+event[2]
+    ≤258 exactly the caller buffer; the %02x log line
+    (49 B) always has ≥4 B remaining per write.
+  - version_event: length gates precede reads in
+    short-circuit order (≥5/≥7), then ≥offset+12 before
+    p[0..11]. bt_h4_length reads only present bytes
+    (ISO length masked 0x3fff; ACL ≤65540);
+    controller_receive checks length>room before
+    reading the byte at index have, and refuses room<5.
+  - wait_segment's refusal log reads event[5]/[6] only
+    when segment_answer returned <0, which requires
+    n≥6/n≥7 (258 B buffer regardless). download: a
+    >4 GiB file is identified at size 0 → NOT_ONE →
+    refused before any (uint32_t)size segment math.
+  - Cleanup drains rails by decrement (index always
+    <supply_count); resync drop capped 65536 B/50 ms;
+    a partial transmit latches tx_lost and
+    controller_send refuses for the run.
+  - cmd_db/spmi/RPMh helpers are the audited shared
+    ones (ddr/buttons cycles); RPMh counts here are 1..3.
+- Harness `tmp/work/bt_uart_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `bt_uart_test`
+  49 scenarios ok.
+- No code changed, no rebuild. Build27 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
