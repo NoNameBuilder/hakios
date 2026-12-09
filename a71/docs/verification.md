@@ -6493,3 +6493,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   funnels, CPR entry chain, TLMM wrappers. Remaining mechanisms
   are data-driven only: SMEM item 0x1d9 addr, CPR FUN_2c6c range
   value, GDSC poll timeout-then-success fabric stall.
+- Hang audit round 13 (host scan): all-driver imm 0x1d9 scan hits
+  in TLMMDxe/UsbPwrCtrlDxe are ASSERT __LINE__ args (470/473),
+  not SMEM gets; DisplayDxe/SmemDxe/UsbConfigDxe hits are table
+  walk adds. No shipped driver proven to consume SMEM item 473
+  in SimpleFb-booting paths. CPR GUID slot @0xd4c8 is zero
+  storage (runtime handle), publisher scan moot. SMEM 0x1d9
+  presence remains host-unprovable; CPR FUN_2c6c range value
+  likewise. No new reachable hang found.
