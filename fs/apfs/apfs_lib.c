@@ -2403,6 +2403,9 @@ ext_next(struct ext_iter *it, uint64_t *logical, uint64_t *length, uint64_t *phy
 		*logical = le64(rec.key + 8);
 		*length = le64(rec.val) & APFS_J_FILE_EXTENT_LEN_MASK;
 		*phys = le64(rec.val + 8);
+		if (*length > UINT64_MAX - *logical) {
+			return EIO;     /* (an extent that wraps its end around does not end anywhere a reader can use) */
+		}
 		return 0;
 	}
 }
