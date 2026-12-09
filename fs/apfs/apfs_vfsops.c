@@ -1263,12 +1263,19 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 
 		while (opt != NULL) {
 			char *next = strchr(opt + 1, ',');
+			char *end = NULL;
+			unsigned long num = 0;
 
 			*opt = '\0';
-			if (strncmp(opt + 1, "c=", 2) == 0) {
-				container = (uint32_t)strtoul(opt + 3, NULL, 10);
-			} else if (strncmp(opt + 1, "v=", 2) == 0) {
-				volume = (int)strtoul(opt + 3, NULL, 10);
+			if (strncmp(opt + 1, "c=", 2) == 0 || strncmp(opt + 1, "v=", 2) == 0) {
+				num = strtoul(opt + 3, &end, 10);
+				if (end == opt + 3 || *end != '\0' || num > 1024) {
+					error = EINVAL;         /* not a container/volume number a device can hold */
+				} else if (opt[1] == 'c') {
+					container = (uint32_t)num;
+				} else {
+					volume = (int)num;
+				}
 			} else if (strcmp(opt + 1, "rw") == 0) {
 				rw = true;      /* read-write (apfs_rw.c): only when asked, and not with MNT_RDONLY */
 			} else {
@@ -1284,6 +1291,19 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 		error = ENOTBLK;
 	}
 	if (error == 0 && rw && !vfs_isrdonly(mp)) {
+		if (container != 0) {
+			/*
+			 * The read-write layer (apfs_rw_mount, rw_dev_io) always addresses
+			 * container 0 of the device: there is no container base in it. A
+			 * ",c=N,rw" mount would silently write container 0 instead of the
+			 * container asked for, so refuse it until that layer learns bases.
+			 */
+			printf("apfs: refusing a read-write mount of container %u (%s): the read-write layer mounts container 0 only\n",
+			    container, path);
+			vnode_put(vp);
+			kfree_data(path, MAXPATHLEN);
+			return EINVAL;
+		}
 		/* the volume to be written: its own layer (the device's iocount goes with it) */
 		error = apfs_rw_mount(mp, vp, path, volume, ctx);
 		kfree_data(path, MAXPATHLEN);
