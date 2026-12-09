@@ -6937,3 +6937,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   apriori n=71, DisplayDxe idx 61, CPR module in FV but NOT apriori
   (stock-faithful). mkboot_audit_test.py + displaydxe_audit_test.py
   verdict ok post-fix.
+- DISPLAYDXE PUBLISHER RE-SCAN vs FULL STOCK FV (104 files): all 8
+  runtime-located protocol GUIDs (slots 0x3E140..0x3E250 in stock
+  DisplayDxe.efi) occur in common modules also shipped in our FV;
+  I2C (04DE8591...) and Pmic5BEF (5776232E...) publishers are unique
+  common files. Stock-only files referencing them (SamsungDxe
+  Chg/Muic/Ccic/RidAdc, 5A50AA81...) are consumers, not sole
+  publishers. DEPEX pair A966CC4F/47861DFF: ZERO publisher files in
+  entire stock FV — stock relies on apriori dispatch, same as cand9.
+  Missing-publisher hypothesis closed against stock ground truth.
