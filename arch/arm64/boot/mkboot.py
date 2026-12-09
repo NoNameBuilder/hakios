@@ -94,13 +94,19 @@ def pack(shim, image, dtb, payload, uefi):
     if (at, size) != (uefi['fd_base'], uefi['fd_size']):
         raise SystemExit(f'mkboot.py: the shim puts the UEFI at {at:#x}, {size:#x} bytes; uefi {{ }} says '
                          f'{uefi["fd_base"]:#x}, {uefi["fd_size"]:#x}')
-    if payload and payload[:4] != PAYLOAD_MAGIC:
-        raise SystemExit('mkboot.py: the payload is not an XNUP container (arch/arm64/boot/mkpayload.py)')
+    if payload:
+        if len(payload) < 8 or payload[:4] != PAYLOAD_MAGIC:
+            raise SystemExit('mkboot.py: the payload is not an XNUP container (arch/arm64/boot/mkpayload.py)')
+        if struct.unpack_from('<I', payload, 4)[0] != len(payload) - 8:
+            raise SystemExit('mkboot.py: the payload size field does not match its length '
+                             '(mkpayload.py writes it; the boot shim trusts the field alone)')
     if len(payload) > PAYLOAD_MAX - 0x1000:
         raise SystemExit(f'mkboot.py: the payload is {len(payload)} bytes; the UEFI reserves {PAYLOAD_MAX:#x} for '
                          f'it. Send big images over USB instead (bench ramdisk)')
     blob = shim + image + payload
     blob += b'\0' * (-len(blob) % 16)
+    if not payload:
+        blob += b'\0' * 16   # the shim reads a size word where the payload would go: keep it inside the blob
     return boot_image(gzip.compress(blob, 6, mtime=0) + dtb, uefi.get('header_version', 1))
 
 

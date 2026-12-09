@@ -754,6 +754,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		if (!EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
 			for (uint64_t off = 0; off < map_size; off += desc_size) {
 				efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
+				if (desc_size == 0) {
+					break;
+				}
 				/* loader/boot-services/runtime code and data, ACPI tables; XNU's own window is handled below */
 				if (d->phys_start >= win_base && d->phys_start < win_base + win_size) {
 					continue;

@@ -84,11 +84,11 @@ put_char(char c)
 	if (log_len < sizeof(log_buf) - 1) {
 		log_buf[log_len++] = c;
 	}
-	if (ST->con_out != NULL && !screen_quiet) {
+	if (ST->con_out != NULL && ST->con_out->output_string != NULL && !screen_quiet) {
 		if (c == '\n') {
 			w[0] = '\r', w[1] = '\n';
 		} else {
-			w[0] = (char16)c;
+			w[0] = (char16)(unsigned char)c;
 		}
 		ST->con_out->output_string(ST->con_out, w);
 	}

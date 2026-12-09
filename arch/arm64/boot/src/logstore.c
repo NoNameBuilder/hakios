@@ -115,6 +115,8 @@ static void hc_take_back(const char *when);
 static void
 echo_kernel_log(const char *klog, uint64_t klog_len)
 {
+	uint64_t saved_len = log_len;
+
 	if (klog == NULL) {
 		return;
 	}
@@ -123,6 +125,7 @@ echo_kernel_log(const char *klog, uint64_t klog_len)
 		put_char(klog[i]);
 	}
 	print("\n== END OF LOG ==\n");
+	log_len = (uint32_t)saved_len;	/* the echo is screen-only: the kernel text is not loader log */
 }
 
 static int kernel_panicked;	/* set when a returned kernel log holds a panic (see log_hold_requested) */
@@ -138,8 +141,13 @@ write_logs(const char *klog, uint64_t klog_len)
 {
 	efi_block_io *bio = find_log_partition();
 
-
-	if (klog != NULL && klog_len > 6 && !kernel_panicked) {
+	if (bio != NULL && bio->media == NULL) {
+		bio = NULL;	/* (no media: no partition to write, echo path below) */
+	}
+	if (klog != NULL) {
+		kernel_panicked = 0;	/* (each returned kernel log judged on its own) */
+	}
+	if (klog != NULL && klog_len >= 6) {
 		for (uint64_t i = 0; i + 6 <= klog_len; i++) {
 			if (memcmp(klog + i, "PANIC:", 6) == 0) {
 				kernel_panicked = 1;
