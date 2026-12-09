@@ -1837,6 +1837,74 @@ def cmd_dsuload(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_hidlen(args) -> int:
+    """HID records must refuse lengths past the record/int limits.
+
+    record_make padded the caller's u32 length in u32: a length within
+    7 of 2^32 wrapped the allocation size while the memcpy used the
+    full length, and any length past INT_MAX truncated hid_read's
+    uiomove length. Legitimate lengths are KB-scale (properties XML,
+    HID reports). The pad is computed in u64 and refused past
+    INT_MAX, and hakios_hid_post refuses the same range before its
+    properties copy.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  hid.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    check("(uint64_t)length + 7" in code,
+          "record_make pads the length in u64, no u32 wrap")
+    check("padded + sizeof(struct record) > 0x7fffffffu" in code,
+          "record_make refuses a record size past INT_MAX")
+    check("length > 0x7fffffffu - (uint32_t)sizeof(struct record) - 7u" in code,
+          "hakios_hid_post refuses oversized lengths before copying")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
+def cmd_virtioin(args) -> int:
+    """Virtio-input's page must hold the event buffers at its second page.
+
+    input_attach allocates the rings and the 64 event slots in one
+    kmem_alloc, with the events at OFFSET_EVENTS (0x1000). One page
+    put every event buffer past the allocation, where the device
+    DMA-writes them. The allocation is two pages: rings at 0x0000,
+    0x0400, 0x0800 and events up to 0x1200.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  virtio_input.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    check("#define OFFSET_EVENTS           0x1000" in code,
+          "the event buffers sit at the second page (0x1000)")
+    check("kmem_alloc(kernel_map, &page, 2 * PAGE_SIZE" in code,
+          "the allocation is two pages, so the events are inside it")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_chunkbm(args) -> int:
     """Chunk bitmaps are one block; disk block counts must not index past it.
 
@@ -2291,6 +2359,14 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src/dsu.c"),
                    help="hakios dsu.c")
     p.set_defaults(func=cmd_dsuload)
+    p = sub.add_parser("hidlen", help="check HID record lengths cannot wrap or pass INT_MAX")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/hid.c"),
+                   help="hakios hid.c")
+    p.set_defaults(func=cmd_hidlen)
+    p = sub.add_parser("virtioin", help="check virtio-input events lie inside its allocation")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/virtio_input.c"),
+                   help="hakios virtio_input.c")
+    p.set_defaults(func=cmd_virtioin)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()

@@ -1408,6 +1408,90 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   before returning; file size capped 256 MB before the cast;
   `got == 0` becomes EIO so the copy loop terminates.
 
+## HID record lengths + virtio-input page, board driver audit (2026-12-09)
+
+- Confirmed fault (`drivers/board/hid.c` `record_make`): the caller's
+  u32 `length` was padded in u32 — a length within 7 of 2^32 wrapped
+  the allocation size while the `memcpy` used the full length — and
+  any length past INT_MAX truncated `hid_read`'s `uiomove` int cast.
+  Fix: pad in u64, refuse a record size past `0x7fffffff`; 
+  `hakios_hid_post` refuses the same range before its properties
+  copy. No small arbitrary cap: legitimate lengths are KB-scale
+  (properties XML, HID reports). Harness `verify.py hidlen`:
+  `ok record_make pads the length in u64, no u32 wrap`,
+  `ok record_make refuses a record size past INT_MAX`,
+  `ok hakios_hid_post refuses oversized lengths before copying`,
+  `verdict: ok`; guard-removed mutant FAILs `verdict: 2 mismatches`,
+  exit 1.
+- Confirmed fault (`drivers/board/virtio_input.c`): `input_attach`
+  allocated one page but the event buffers sit at `OFFSET_EVENTS`
+  0x1000 — every event buffer was past the allocation, in memory
+  the device DMA-writes. Rings at 0x0000/0x0400/0x0800, events to
+  0x1200. Fix: allocate `2 * PAGE_SIZE`. QEMU-only path, fixed
+  anyway. Harness `verify.py virtioin`: both checks `ok`,
+  `verdict: ok`; one-page mutant FAILs `verdict: 1 mismatches`,
+  exit 1.
+- Kernel rebuilt twice (one build at a time): hid-only kernel
+  18421856 B sha256 `6be80d61…`; final kernel (hid + virtio-input)
+  18421856 B sha256
+  `8fcdce19c6bcf60e14759a0e2ea309660099c9f1cde2443a76105c80c2733665`,
+  swapped into payload with round-trip asserted (non-kernel entries
+  byte-identical). Full `boot-test.sh build` EXIT=0: keys
+  `all checks passed`, glue `all checks passed`, fw
+  `listed: 78, disabled: 2`, payload/fd/bootimg `verdict: ok`.
+  New candidate `tmp/boot-e2ddbc7e55cc.img` 8863744 B sha256
+  `e2ddbc7e55cc4139b0561e02c75d1247ffc6b80c3deb3d47071840665c480e02`.
+  Superseded `tmp/boot-4b9c79510e34.img` deleted. Not flashed.
+- Board drivers read in full this cycle, candidates disproven with
+  numbers: `sparse.c` — `off` refused at/after
+  `block_count * block_size` in u64 (`:124`), `skew` < block_size by
+  construction (`:132`), `sparse_inside` subtraction form (`:231`),
+  TLV/table/data bounds before copy. `scmi_perf.c` — dead on A71
+  (no SCMI feature in board data; thermal uses EPSS/OSM), query and
+  domain bounds checked anyway. `nas.c` — TLV guards, PLMN name
+  bounded by its description length/bytes (`:80`). `soc.c` — 15
+  lines, four lock declarations, no logic. `cputop.c` — proc cap
+  640 (`:18`), log line `snprintf` guarded by `sizeof - at` (`:108`).
+  `virtio_net.c` — QEMU-only; used-ring id `% QUEUE_SIZE` (64),
+  buffer 2048 B (`:31,34`), caller caps frames at 1514 B
+  (`net.c:149` out, `net.c:182` in). `loc.c` — TLV guards, SV list
+  exact-size equality, `by_system[8]` indexed only under
+  `system < 8` (`:128`). `audio.c` — write chunk 1024 frames =
+  4096 B stack, length clamped and frame-rounded (`:240-251`);
+  record copy refused unless `rec_used + hdr + bytes <= rec_size`
+  in u64 before any `memcpy` (`:135`), seconds capped 1200
+  (`:315`); report rate guarded `lasted >= 1s` (`:115`) and
+  `latest <= frames` by lock snapshot (`:103`); volume ioctl is
+  `_IOW` 8 B kernel copy (`audio.h:40`), `below > 960` EINVAL
+  before store (`audio.c:269`). `virtio_sound.c` — stream format
+  channels must equal `HAKIOS_AUDIO_CHANNELS` 2 (`audio.h:23`).
+  `virtio_blk.c` — descriptor/page layout fits 4096 B exactly.
+  `cell.c` — DHCP/ARP replies fixed-size buffers, session fields
+  from modem-bounded values. `thermal.c` — groups capped
+  `HAKIOS_CPU_GROUPS` 4 (`board.h:89`; counter stops at cap,
+  `board.c:76`), worst log text 44 B < 48 B buffer. `battery.c` —
+  current clamped ±20000 mA before minutes math
+  (`battery_core.h:34,166`), mV producer-bounded.
+  `sta.c` — SSID length ≤32 at both producers: apple80211 refuses
+  `> sizeof(ssid)` (`apple80211.c:710`); `hakios_wifi_network`
+  zeroes any line longer than the caller's 32 B buffer
+  (`wifi.c:3865`), `join_given` casts only that capped length
+  (`wifi.c:4004`). `net.c` — `trace_frame` gated at length ≥42
+  (`:85`), ports only under `l4+4<=end` (`:90`), DNS labels under
+  `label+1+len<end && n+len+2<128` (`:98`), TCP flags under
+  `l4+14<=end` (`:107,120`); frames over 1514 B dropped (`:182`).
+  `wlfw.c` — BDF file refused outside 4..256 KiB (`:277`), piece
+  `data_len` ≤ `MAX_DATA_SIZE`, `left` u32 from ≤256 KiB (`:285`);
+  refused-request dump reads at most index 118 of the 6400 B buffer
+  (`:252`); `printable` stops at `i+1<size` (`:161`); register
+  window kept only on exact address+size equality with the known
+  radio window (`:561`); cfg pipe/service loops bounded by the same
+  generated tables that size the generated structs (`:399-413`).
+- Prior-segment reads (`guard.c`, `buttons.c`, `spmi.h` tail,
+  `rtc.c`, `input.c`, `board.c`, `backlight.c`) are NOT claimed
+  here: their findings were not recorded then and are being
+  re-read fresh in the rotation before any claim.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
