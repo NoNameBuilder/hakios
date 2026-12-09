@@ -187,12 +187,23 @@ echo "ss=$(blockdev --getss %(unitdev)s)"
     lun = facts.get('lun', '')
     if 'ufshc' not in lun or not lun.endswith(':%d' % LUN):
         bad.append('%s is %r, not logical unit %d of the UFS controller' % (UNIT_NAME, lun, LUN))
-    # the GPT: LBA 1 (header) and the table after it (64 entries of 128 bytes: LBA 2..3)
-    raw = phone_bytes('dd if=%s bs=%d skip=1 count=3 2>/dev/null' % (UNIT, BS))
-    if len(raw) != 3 * BS:
-        bad.append('read %d bytes of the GPT, not %d' % (len(raw), 3 * BS))
+    # the GPT: the header at LBA 1 says where its table is and how big it is, and the table is
+    # read to that size (128 entries of 128 bytes is 4 blocks, not the 2 a fixed 3-block read
+    # holds -- check_gpt then re-checks every field and both CRCs before anything is trusted)
+    hdr = phone_bytes('dd if=%s bs=%d skip=1 count=1 2>/dev/null' % (UNIT, BS))
+    if len(hdr) != BS or hdr[:8] != b'EFI PART':
+        bad.append('read %d bytes of the GPT header, not %d (or no GPT header there)' % (len(hdr), BS))
     else:
-        bad += check_gpt(raw)
+        ent_lba, n, esize = struct.unpack_from('<QII', hdr, 72)
+        need = (n * esize + BS - 1) // BS if 0 < n <= 4096 and 32 <= esize <= 4096 and ent_lba <= 1024 else 0
+        if need == 0:
+            bad.append('GPT header names an implausible table (LBA %d, %d entries of %d)' % (ent_lba, n, esize))
+        else:
+            table = phone_bytes('dd if=%s bs=%d skip=%d count=%d 2>/dev/null' % (UNIT, BS, ent_lba, need))
+            if len(table) != need * BS:
+                bad.append('read %d bytes of the GPT table, not %d' % (len(table), need * BS))
+            else:
+                bad += check_gpt(hdr + table)
     if bad:
         raise Refused('darwin is not what it was: ' + '; '.join(bad))
     return 'darwin is %s, entry %d of logical unit %d, LBA %d..%d (%d blocks of %d), %s, %s' % (
@@ -211,7 +222,7 @@ def blocks_ok(block, count):
 
 
 def number(s):
-    if not s.isdigit():
+    if not s or any(c < '0' or c > '9' for c in s):   # ASCII digits only (isdigit takes Unicode ones, int takes '_' separators)
         raise Refused('%r is not a block number' % s)
     return int(s)
 
