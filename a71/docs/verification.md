@@ -3880,6 +3880,72 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `tmp/boot-ef9edca4.img` (8863744 B) is the current
   candidate (build24 superseded).
 
+## Ddr area-6 audit: RPMh bandwidth vote + cmd-db lookup (2026-12-09, one latent bug fixed)
+
+- Files read in full fresh: `drivers/board/ddr.c` (253
+  lines), `drivers/board/cmd_db.h` (163 lines) and
+  `drivers/board/rpmh.h` (123 lines) — the shared lookup and
+  send helpers every RPMh user (adsp, adreno, camera, wifi,
+  touch) goes through. Boot-arg `ddr=1` read-only dump,
+  `ddr=2` (default with cpufreq) votes the memory's BCMs to
+  the top; `hakios_ddr_quiesce` hands a middle vote back to
+  the loader.
+- CONFIRMED (latent) BUG (fixed, hakios `6b2a4c83`):
+  `hakios_cmd_db_data` lacked `hakios_cmd_db_entry`'s own
+  guards. With `size < sizeof(*db)` (144), `size -
+  sizeof(*db)` underflows to ~2^64 and the bound check
+  passes, returning a pointer past the mapping; and
+  `slave` was never checked before `db->slave[slave]`
+  (entry() checks `slave >= CMD_DB_SLAVES`). Every shipped
+  caller passes the board's cmd_db_size (0x20000, one board
+  0x2000) and a slave from `hakios_cmd_db_find` (<8), so
+  latent — same class as the spmi.h fix. The fix mirrors
+  entry()'s guards exactly; behaviour on every shipped
+  board is unchanged.
+- Candidates examined, disproven with numbers:
+  - `ddr_look` loop terminates: `hakios_cmd_db_entry`
+    returns NULL at `index >= slave.count`, and a slave
+    claiming >512 entries is refused outright; the
+    header_offset + count·24 fit is checked in u64 against
+    size−144. The name copy is 8 bytes into a zeroed
+    name[9].
+  - `ddr_slots` worst read offset is tcs_offset + 0x1668;
+    shipped boards carry tcs_offset 0xd00/0x1c00, inside
+    the 0x10000 map (bound 0xe998). Its V2-hardcoded
+    offsets on a V3 sequencer only misread for the
+    read-only level-1 dump; the actual send path uses
+    `hakios_rpmh_send_rsc`'s version-chosen layout.
+  - `ddr_raise`: vote gated 1..0x3fff (and BCM_VOTE masks
+    14 bits regardless); all three BCM addresses must be
+    nonzero; `ddr_voted` is set only when the vote
+    triggered (answered or no-answer), so quiesce never
+    restores a vote never sent, and `ddr_rsc` is mapped
+    before either use.
+  - `hakios_ddr_quiesce`: rest MIN'd to 0x3fff; 0 sends the
+    bare COMMIT ("no request", documented); runs under the
+    loader_return stopped-cores contract rpmh.h states.
+  - rpmh.h send: count gated 1..16; both wait loops
+    bounded by RPMH_TRIES (2000×100 µs); a busy slot set is
+    refused before any write; registers restored on every
+    path. `count` shifts use u64.
+  - `hakios_cmd_db_find` copies the name with at most 8
+    bytes + zero fill; `hakios_cmd_db_levels` reads
+    data[2l], data[2l+1] only while l < length/2, inside
+    the validated length. Residual accepted: each
+    `cmd_db_address` call maps the database afresh and
+    never unmaps (≤ a handful of boot-time calls; ml_io_map
+    is panic-on-failure, never NULL).
+- Harness `tmp/work/ddr_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `ddr_driver_test`
+  14 scenarios ok.
+- Rebuild: kernel 18421824 B sha256 `11d6adab…`; swapped
+  into payload (non-kernel entries byte-identical), payload
+  26908456 B sha256 `53ac8f6b…`; full `boot-test.sh build`
+  verdict ok. Build26 boot image `c20541b1…` at
+  `tmp/boot-c20541b1.img` (8863744 B) is the current
+  candidate (build25 superseded).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
