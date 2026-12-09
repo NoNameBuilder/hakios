@@ -6409,3 +6409,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   reboot result. If black, next single-variable host build is the
   rail_xo->rail_mx same-length string patch in ClockDxe.efi
   (19-byte string, one-byte diff x2), re-verified by harness.
+- Hang audit round 6 (host binary parse): disp_cc_mdss source
+  descriptors (e.g. 0x33e98 for mdss_mdp_clk) carry +0x10 =
+  rail_cx slot (0x32b20) and +0x18 = rail_xo slot (0x360c0) —
+  both rails are framework-known, FUN_3d48 resolve succeeds,
+  rail_xo deadloop hypothesis dead. Coherent remaining chain for
+  candidate 5: without CPRDxe the NPA rail_cx/gx servers are
+  absent, ClockDxe voltage votes (FUN_5828 via FUN_67f8-registered
+  NPA clients) fail soft, GDSC enable poll (FUN_9448) times out
+  after 250 tries yet FUN_3b34 returns success, first MDSS
+  register access stalls on the fabric (no code loop). Candidate
+  7 (CPR restored, 0eccd4ab) is the exact single-variable test;
+  its reboot result decides. No new candidate built this round.
