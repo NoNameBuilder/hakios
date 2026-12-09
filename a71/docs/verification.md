@@ -6744,3 +6744,4 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   sound afe memcpy (size>64 refused, packet sized +64); bt nvm
   memcpy (size>sizeof(nvm) refused). Harness ufshc section
   extended, verdict ok.
+- Drift check (host): payload kernel 058e7139 == xnu-12377-hakios BUILD kernel (18421824 B); devices a71Pkg == installed uefi a71Pkg (diff -rq clean); installed DisplayDxe.depex == canonical; hakios tree clean at 2b1ae114.
