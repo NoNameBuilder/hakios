@@ -370,6 +370,9 @@ afe_service_param(const char *what, uint32_t module, uint32_t param, const void 
 	uint32_t *head = (uint32_t *)packet;
 	struct afe_param *p = (struct afe_param *)(packet + 16);
 
+	if (size > 64) {
+		return false;
+	}
 	bzero(packet, sizeof(packet));
 	head[0] = (uint32_t)sizeof(*p) + size;          /* payload size; address 0 and handle 0: in band */
 	p->module = module;
@@ -386,6 +389,9 @@ afe_port_param(const char *what, uint32_t module, uint32_t param, const void *da
 	uint8_t packet[16 + sizeof(struct afe_param) + 64];
 	struct afe_param *p = (struct afe_param *)(packet + 16);
 
+	if (size > 64) {
+		return false;
+	}
 	bzero(packet, sizeof(packet));
 	*(uint16_t *)packet = PORT;
 	*(uint16_t *)(packet + 2) = (uint16_t)(sizeof(*p) + size);
