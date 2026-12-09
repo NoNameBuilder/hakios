@@ -6847,3 +6847,8 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
 - Post-fix full suite: 63/63 verdict ok (62 *_audit_test.py +
   display_candidate_diff_test.py), devices f8c8ede0 head. No regressions
   from loader/shim/mkboot fixes. Cand8 remains verified-not-flashed.
+- Canonical hakios build/images/a71/a71.payload refreshed on disk to
+  a71-5 0f17af04... (ignored build artifact, only loader entry differs
+  vs a71-3; kernel/cmdline/identity/ramdisk byte-identical).
+  verify.py payload (explicit + default paths) verdict ok.
+  Cand7/cand8 embedded FDs extracted: verify.py fd verdict ok on both.
