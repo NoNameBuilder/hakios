@@ -463,7 +463,15 @@ frpc_call(uint32_t handle, uint32_t scalars, struct frpc_arg *args, bool kernel,
 		uint64_t *remote = (uint64_t *)(base + 16 * i);
 
 		if (args[i].length != 0 && remote[0] != 0) {
-			memcpy(args[i].data, base + (remote[0] - dsp_address(pool)), args[i].length);
+			/* (the DSP writes the pool through the SMMU: its copy of the address is not trusted.
+			 * The argument was placed inside the first CALL_BYTES; anything else is refused.) */
+			uint64_t off = remote[0] - dsp_address(pool);
+
+			if (off <= CALL_BYTES && args[i].length <= CALL_BYTES - off) {
+				memcpy(args[i].data, base + off, args[i].length);
+			} else {
+				bzero(args[i].data, args[i].length);
+			}
 		}
 	}
 	*value = frpc.answer;
