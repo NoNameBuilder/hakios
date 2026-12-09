@@ -3711,6 +3711,66 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   Build23 boot image `a15cb448…` at `tmp/boot-a15cb448.img`
   (8863744 B) is the current candidate (build22 superseded).
 
+## Apfs_check area-6 audit: census walk + write/store checks (2026-12-09, one bug fixed)
+
+- File read in full fresh: `drivers/board/apfs_check.c`
+  (2120 lines), `bsd/sys/dirent.h` layout. Kernel-side VFS
+  census tool (boot-arg `apfs_check=N`, modes 1–8) plus the
+  `kern.hakios_switch_root` sysctl and `apfs_volume=` mount
+  that the flash-root path uses. No host workbench test
+  exists for it (compile check = kernel build).
+- CONFIRMED BUG (fixed, hakios `0802c31e`): `census_dir`
+  checked `d_reclen == 0` and record-fits-`got`, but never
+  that the name fits the record. `d_namlen` is uint8 (≤255),
+  `d_name` at offset 12; a damaged-volume dirent with
+  reclen=12, namlen=255 near the end of the 4096-byte dbuf
+  made the `memchr` name scans and the `census_child` memcpy
+  read past the allocation (modelled in harness; even the
+  `.`/`..` tests could step past `got`). Fix: refuse
+  `d_reclen < offsetof(d_name) + d_namlen` in the same guard.
+- Candidates examined, disproven with numbers:
+  - `hash_file`: READ_CHUNK clamped 4096..4 MiB before the
+    ternary that casts `(size-off)` to int; resid comes from
+    vn_rdwr's uio and cannot exceed `want`; size > container
+    refused EFBIG with the f_blocks·f_bsize product
+    overflow-guarded. `hash_link`: MAXPATHLEN iov into a
+    ≥4096 buffer, resid likewise uio-bounded.
+  - `census_child`: `len + name_len + 2 > PATH_CAP` refused
+    before the path memcpy; depth <48 and nanc ≤48 gates
+    precede the `anc[nanc]` store into anc[49]; parallel
+    walkers get PATH_CAP paths and nanc ≤49 copies.
+  - Census line buffer PATH_CAP+128: worst line ≈2080 B
+    (path 2048 + u32 uid/gid + u64 size + 16-hex hash) <
+    2176, so scnprintf's return never overstates it.
+    `census_print_line` escapes under `o+5 < cap` into a
+    ≥4096 buffer.
+  - `par_push` stack growth doubles from 1024 (u32 wrap only
+    at 2^31 dirs, unreachable); allocs freed on every failure
+    path. Walker/thread counts clamped (PAR_MAX 16,
+    MAX_THREADS 8 = jobs array).
+  - Modes 7/8: payload lens clamped (0 < len ≤1 MiB / 4 MiB)
+    before kalloc/memset; the `was[]` copy is taken only for
+    ino.size ≤1 MiB with a got-length check. `wdev_io`:
+    devblock gate at both callers (nonzero, 4096 % it == 0),
+    off/len block alignment refused, chunks ≤128 KiB.
+    `wdev_hash` compares ino.size against the u64 container
+    product (no wrap for u32 parts).
+  - sysctl switch_root: newlen <512 checked before
+    SYSCTL_IN and the NUL write; pid1 + suser + once gates.
+  - `apfs_volume_mount`: dev[48] into path[64] (worst 52 B).
+    Residual accepted: two pid-1 sysctl calls racing could
+    both pass the once-check — process 1 only, no memory
+    effect.
+- Harness `tmp/work/apfs_check_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok` (includes the pre-fix over-read
+  model).
+- Rebuild: kernel 18421824 B sha256 `52b4fbfd…`; swapped
+  into payload (non-kernel entries byte-identical), payload
+  26908456 B sha256 `09189d86…`; full `boot-test.sh build`
+  verdict ok. Build24 boot image `45d81d68…` at
+  `tmp/boot-45d81d68.img` (8863744 B) is the current
+  candidate (build23 superseded).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
