@@ -7195,3 +7195,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   PlatformInfoDxe, ChipInfoDxe, TLMMDxe, I2CDxe); harness
   maps both. GUID-hit consumers (ButtonsDxe, Vib, TsensDxe,
   LimitsDxe etc.) excluded by name. No timing gap at entry.
+- CHIPSET VARIANT SELECTION INPUTS (llvm-objdump
+  DisplayDxe): FUN_1aa3c is 11 instructions: reads one word
+  w8 = *(ptr + 0x94000) where ptr = global [0x4ceb8]
+  (installed by setter FUN_2597c from caller struct fields
+  [0]/[8] -> [0x4ceb8]/[0x4cec0]; distinct from heap arena
+  global [0x44eb8] written at 0x4bfc). Outputs fields
+  w8>>28, ubfx(w8,16,12), w8&0xffff. FUN_1c1d0 gates:
+  field0==2 && field1==3, then word at ptr+0: top nibble 5
+  && ubfx16==3 -> ops variant A (0x1c2b0), top==5 &&
+  ubfx16==2 -> variant B (0x1c314), else default (0x1c22c).
+  All inputs are hardware register words / protocol-context
+  pointer on the same unit, same binary, MemoryMapLib
+  base-identical -> variant selected is the same in stock
+  and cand9 chains by construction. Input provenance
+  closed; register values themselves runtime-only.
