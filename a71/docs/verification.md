@@ -3771,6 +3771,57 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `tmp/boot-45d81d68.img` (8863744 B) is the current
   candidate (build23 superseded).
 
+## Apple80211 area-6 audit: Darwin Wi-Fi ioctl shim (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/apple80211.c`
+  (1006 lines), `include/board/sta.h` field sizes,
+  `drivers/board/sta.c` `hakios_sta_channels` cap, caller in
+  `drivers/board/net.c:266`. Reached only on a wireless
+  link's ifnet ioctl; sets additionally suser-gated.
+  User-controlled `req_len`/`req_data` are copyin/copyout
+  form throughout.
+- Candidates examined, disproven with numbers:
+  - `give()` copies `min(length, req_len)` and nothing for a
+    NULL `req_data` — every get answer is bounded by the
+    kernel object's size either way.
+  - `set_scan`: `req_len >= sizeof(request)` (5456 B) before
+    copyin; ssid memcpy gated `ssid_length <= 32` into
+    ssid[32]; channel stores require channel_count ≤64,
+    frequencies[64] exact fit, frequency ≤5980 fits u16.
+  - `set_join`: `req_len >= offsetof(rest)` (0x88) before
+    copyin of exactly that; every field read (ssid[32],
+    key[64] at 0x48..0x88) is inside; ssid_length 1..32
+    gate; passphrase 8..63 into passphrase[64]; PMK length
+    ==32 == sizeof(pmk). `auth_refused` index <3 by loop.
+  - `give_network` IE walk: elements clamped ≤1024
+    (`bss_elements_length` vs sta.h's 1024 array); the outer
+    guard `at+2+len <= elements` puts every
+    `elements[at+2+i]` read inside (modelled over 3000
+    random buffers); rates[] store gated rate_count <15.
+    SSID/elements lengths re-clamped to 32/1024 before the
+    memcpy into the 1164-byte result.
+  - Channels: `hakios_sta_channels(out, most)` returns
+    min(channel_count, most) (sta.c), called with 96 into
+    96-slot stack arrays; answers hold 401 channels /
+    400-row arrays — slack, not risk.
+  - `channel_frequency` refuses channel 0/>196/6 GHz flag
+    before arithmetic. `channel_number` underflows for
+    freq <2407 or 4000≤freq<5000 — a nonsense channel
+    number to Darwin only; frequencies come from wifi.c's
+    own scan/channel lists, not from user space.
+  - `note()` kinds[96] insert gated `i < 96`. Residual
+    accepted: `hakios_apple80211_summary` reads kind_count
+    unlocked while `note()` writes it under the lock — a
+    benign log race (aligned u32; worst a stale log line).
+  - SNR casts: rssi is int16, noise −95 or station int, the
+    difference fits int16 for any int16 rssi.
+- Harness `tmp/work/apple80211_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `apple80211_test` 20 scenarios ok.
+- No code changed, no rebuild. Build24 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
