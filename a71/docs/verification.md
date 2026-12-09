@@ -4987,6 +4987,86 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - Still device-only (unchanged): PPI27 runtime delivery, exec
   EFAULT root cause (numeric errno from rebuilt init on device).
 
+## Area 5 fresh audit: init/libmini (2026-12-09) — 1 bug fixed
+
+- Inventory read in full this cycle: `init/init.c` (2522, all
+  chunks), `init/var_store.c` (2276), `init/child.c`,
+  `init/stage0.c`, `init/stage0dsu.c`, `lib/libmini/mini.c` (644),
+  `lib/libmini/mini.h`, `lib/libmini/start.S`. `mini.c` printf
+  internals were read in the prior Area 5 cycle and are covered
+  by the harness source asserts here; not re-read line by line
+  this cycle.
+- Bug fixed (hakios `d3590050`, init.c +9): `var_apfs_format`
+  validated each template run inside the loop that wrote it,
+  despite its own comment ("the whole of it checked before
+  anything is written"). A hash-valid template (the FNV is over
+  the file as shipped — a build-side run-table bug keeps a valid
+  hash) whose late run fell outside the volume left a partial
+  volume on the flash, and block 0 could read back `NXSB` next
+  boot, mounting a half-written volume. All runs are now
+  bounds-checked in a first loop before the first pwrite (the
+  write loop keeps its own check).
+- Candidates examined and disproven with numbers:
+  - `parse_number` (init.c:614 radix 8/10, var_store.c:390):
+    saturates at INT_MAX before overflow (harness vectors:
+    '755' octal, stop-at-8, 40×'9' → INT_MAX); every caller casts
+    to int (mode/uid/gid/watch seconds).
+  - `decimal_at_most` (init.c:636): callers' max ∈ {86400
+    MAX_SLEEP, 4102444800 EPOCH_2100}, both > 9, so (max−digit)
+    never negative; saturates at exactly max (harness boundary
+    86400/86409); sleep loop seconds*5 ≤ 432000 fits int.
+  - `join`/`in_image`/`path_join`: length-checked, return empty
+    on overflow (boundaries simulated); every strcpy site fed
+    by them has inputs bounded well under the destination
+    (flash_root devpath gate strlen(dev)+5 < 96 at entry;
+    cryptex name/at/spec are constants; staged-apps name
+    < 256 into 400/800-byte buffers).
+  - `read_whole` (init.c:916): loops to size−1, one-byte probe,
+    backs to last newline; simulated short/long/no-newline.
+  - bplist walk (init.c:1676-1875): `bplist_open` caps
+    objects ≤ (len−32−table)/offset_size so offset reads stay
+    < len−32; count ≤ 0xffffff; key memcmp gated by
+    at+head+key_len ≤ table; date read gated at+9 ≤ table;
+    delta = head−new_head+2·rs never underflows — enumerated
+    counts 1..200000, head(count) ≥ head(count−1) always
+    (monotonic size brackets 1/2/4 bytes).
+  - var_store `out_flush(last)` pad: BUFFER 4 MiB is a BLOCK
+    multiple, so padding any buffered ≤ BUFFER stops at
+    ≤ BUFFER (index inside the mmap); `already` reads n ≤ BUFFER.
+  - var_store streaming: `in()` refuses n > stream_left before
+    touching the device; want clamped to stream_limit−at;
+    read_head rejects bytes > SLOT_BYTES−BLOCK, which also caps
+    `erase`'s round-up (no 64-bit wrap: ≤ 2 GiB + 4095).
+  - xpack packing (var_store.c:875/899/915/934): all four pack
+    sites guard used+8+namelen+vlen against XPACK (512 KiB)
+    before memcpy; exact-fit/one-past simulated.
+  - `glob_n` (var_store.c:304, var_store_skip patterns): '['
+    range branch lacks a *text≠0 test, but lo ≥ 1 for any
+    bootarg-sourced pattern char, so NUL fails ≥ lo; patterns
+    are operator bootargs, not file input (self-DoS only).
+  - `run_command` argv[64]: guard at argc==63 refuses the line
+    before overflow; ">>" and "&" stripping bounded by argc>2/1.
+  - `list_tree` recursion: depth ≤ 3 from caller, ≤32 subdirs,
+    full < 64 for recursion, path-length checked before strcpy.
+  - `configure_vnodes`: memsize/65536+1024 vs MAX_VNODES 32768
+    compares in u64 before the int cast.
+- Harness `tmp/work/init_audit_test.py` (kept): pre-fix verbatim
+  `FAILURES: ['var_apfs_format validates all runs before first
+  pwrite']`, `verdict: FAIL` EXIT=1; post-fix `FAILURES: none`,
+  `verdict: ok` EXIT=0. Regressions fresh this cycle, each
+  `verdict: ok`: init_overflow_test, darwin_audit_test,
+  timer_exec_audit_test, boot_audit_test, uefi_audit_test.
+- Rebuild: init/child/stage0/var_store recompiled (xnu-clang,
+  build.sh flags), unixthread.py converted (init pc
+  0x10000bd40), mk-ramdisk-userdata.py 8388608 B OK,
+  repack-userdata.py asserted kernel identical, non-ramdisk
+  payload entries byte-identical (loader/kernel/cmdline/
+  identity SAME); payload 26908968 B sha256 `8054620e…`.
+  Full `boot-test.sh build` EXIT=0, 6× `verdict: ok`;
+  boot.img 8863744 B sha256
+  `ec05ff44bf439e4bcaf9836045e17426d04bf8a6f4b8b5d6f909e44547a26e38`
+  at `tmp/boot-ec05ff44.img` CURRENT (bc95982e deleted).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
