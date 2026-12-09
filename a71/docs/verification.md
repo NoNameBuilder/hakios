@@ -943,6 +943,32 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   (appended DTB still the 2748 B repo-DTS substitute, not stock).
   Not flashed; no device.
 
+## Userdata area-3 audit, second pass (2026-12-09)
+
+- Hardening fix (`darwin/tools/darwin-write.py load_identity`): the
+  per-phone `darwin.json` was loaded with no type or shape validation,
+  and `node` (via `UNIT`/`UNIT_NAME`) is interpolated into shell
+  commands run on the phone's root shell. Now refuses (clean exit, no
+  phone contact) unless lun/partition/first/last are plain ints, both
+  GUIDs are GUID-shaped, and node matches `/dev/block/[A-Za-z0-9]+`.
+  Valid identity still loads: `HAKIOS_BOARD=a71 … check` reaches the
+  phone stage and refuses with `adb: no devices/emulators found`.
+- Harness extended: `verify.py darwin` adds `ok identity is plain
+  numbers and a /dev/block/... node (darwin-write.py refuses
+  otherwise) — /dev/block/sda32`, `verdict: ok`. Negative (node
+  `/dev/block/sda32; reboot`): `verdict: 2 mismatches`.
+- Fresh reads clean: APFS container walk (`apfs_vfsops.c:1039-1071`,
+  devsize guard skips only when the block-count ioctl failed and reads
+  then fail at the device end); `apfs_nx_open` validates block size
+  (4096..65536, power of two, `apfs_lib.c:1064`), block count and the
+  checkpoint descriptor area (`:1071-1084`, no sum wrap possible);
+  volume selection bounded (`:1151`).
+- Images re-hashed this cycle, exact: os.img `9f430a58…` (5628755968 B),
+  systemos.img `2279bf44…` (2726297600 B), app.img `6b9d1f09…`
+  (10485760 B).
+- No boot-image change (host tool + harness only); candidate unchanged
+  (`tmp/boot-9af72479.img`). Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

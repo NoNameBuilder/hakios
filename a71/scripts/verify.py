@@ -1574,6 +1574,11 @@ def cmd_darwin(args) -> int:
     node = str(d.get("node", ""))
     check(re.search(r"(\d+)$", node) and int(re.search(r"(\d+)$", node).group(1)) == d.get("partition"),
           "node's partition number matches partition", node)
+    check(re.fullmatch(r"/dev/block/[A-Za-z0-9]+", node) is not None and
+          all(isinstance(d.get(k), int) and not isinstance(d.get(k), bool)
+              for k in ("lun", "partition", "first", "last")),
+          "identity is plain numbers and a /dev/block/... node (darwin-write.py refuses otherwise)",
+          node)
     try:
         table = (hak / "build/boards/board_table.h").read_text()
     except OSError as exc:
