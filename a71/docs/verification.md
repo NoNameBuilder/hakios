@@ -3391,6 +3391,56 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   (stubs wlfw itself): 8 scenario invocations ok, exit 0.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## FTS area-6 audit: SPI reads, report decode (2026-12-09, zero confirmed bugs)
+
+- Files read in full fresh: `drivers/board/fts.c` (761 lines),
+  `fts_protocol.h`, `geni_spi.h` (rate/transfer contracts),
+  `rpmh.h` send gate, `tlmm.h` pin offsets, `boards.py` touch
+  validation. Inactive on A71 as shipped: no `touch-ft3658u`
+  feature/touch section in A71 board files.
+- Candidates examined, disproven with numbers:
+  - `fts_read`: length gated 1..62; tx/rx are FTS_SPI_BYTES=71,
+    transfer 7+len+2 ≤ 71, CRC bytes at payload[len..len+1]
+    max index 70 < 71. Callers match (1-byte reads, 62-byte
+    report). Bitbang and GENI transfers both bounded by the
+    same length argument.
+  - `fts_decode`: header count read only when length == 62
+    (short-circuit); point bytes used max index 59 < 62;
+    id ≥10 breaks as sentinel before any shift/index;
+    duplicate ids and event 3 reject the frame; coordinates
+    > panel max reject; active count must equal header count.
+  - Scaling `coord * 65535 / panel`: coords ≤ panel ≤ 4095
+    after decode, panel nonzero (0 → default 1080/2400,
+    >4095 refused at init); product ≤ 4095·65535 fits u32;
+    downstream `touch_post` clamps again.
+  - Board-data bounds are validated in `boards.py`: votes are
+    5 distinct bits 0..31 (shifts defined), vote_register and
+    clocks < 0x100000 with clocks[2] ≤ 0x100000−0xc0 so the
+    SE rate registers (+0xbc) stay inside the GCC map; pins
+    0..255 distinct (TLMM offset max 0xff·0x1000+4 < 0x100000).
+  - `rcg_rate`: parent index masked &7; fractional mode
+    divides only when n ≠ 0; result never exceeds the 600 MHz
+    parent (no u32 truncation, ratio m/n ≤ 1).
+  - RPMh sends: `send_with` refuses count 0 or >3; this file
+    passes only 1 or 3 with matching local arrays. Supply
+    base type-checked ((base>>16 & 0xf) == 4) before use.
+  - Power-off safety: maps are checked with short-circuit ||
+    before `fts_bring_up()` runs `pins_record`; `fts_power_off`
+    early-returns when `!pins_found`, so no unmapped GCC/TLMM
+    register is touched on the map-failure path. Quiesce busy
+    wait is bounded (100 × 1 ms).
+  - Poll failure accounting bounded (`++trouble.failures`,
+    resets capped by the ≥3 give-up); `tick` wraparound only
+    skips a periodic summary once (~48 days at 125 Hz... at
+    8 ms loop ≈ 397 days).
+- Harness `tmp/work/fts_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `touch_fts_read_test` 17, `touch_fts_reports_test` 5,
+  `touch_fts_thread_test` 14, `touch_fts_wiring_test` 5
+  scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
