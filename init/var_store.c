@@ -182,6 +182,9 @@ read_line(const char *file, char *buf, size_t size)
  * The end of a load: the restored database kept if it was made under this very image, deleted otherwise; and this
  * image's identity written beside it, for the next load to compare.
  */
+static char path[MAX_PATH];               /* the whole path, under ROOT (launchservices_settle uses it too) */
+static int parents_are_dirs(void);        /* (defined below, at the unpacking it guards) */
+
 static void
 launchservices_settle(void)
 {
@@ -204,10 +207,21 @@ launchservices_settle(void)
 			    "made under another image");
 		}
 	}
-	if (have_now && (fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
-		(void)write(fd, now, strlen(now));
-		(void)write(fd, "\n", 1);
-		close(fd);
+	/*
+	 * Not written through a link: the load above may have put one in this file's place (or in its
+	 * parent's), from the archive, and this writes as root. The name is removed and made anew, and
+	 * every directory on the way is checked to be one here, as unpack_one checks them.
+	 */
+	if (have_now) {
+		strcpy(path, file);
+		if (parents_are_dirs()) {
+			unlink(file);
+			if ((fd = open(file, O_WRONLY | O_CREAT | O_EXCL | VS_O_NOFOLLOW, 0644)) >= 0) {
+				(void)write(fd, now, strlen(now));
+				(void)write(fd, "\n", 1);
+				close(fd);
+			}
+		}
 	}
 }
 
@@ -392,7 +406,13 @@ parse_number(const char *text)
 	long value = 0;
 
 	for (; *text >= '0' && *text <= '9'; text++) {
-		value = value * 10 + (*text - '0');
+		int digit = *text - '0';
+
+		/* saturate at INT_MAX: the caller casts the result to int (watch's seconds) */
+		if (value > (2147483647L - digit) / 10) {
+			return 2147483647L;
+		}
+		value = value * 10 + digit;
 	}
 	return value;
 }
@@ -732,7 +752,7 @@ newest(struct head *out_head)
  */
 static uint64_t last_saved_at, changed_entries, changed_bytes;
 
-static char path[MAX_PATH];               /* the whole path, under ROOT */
+/* path: defined above launchservices_settle, which also walks it */
 static struct { uint64_t ino; char path[LINK_PATH]; } *links;
 static uint64_t skipped_kinds, skipped_big;
 
@@ -1126,8 +1146,12 @@ gather_names(int dir_fd, char *buf, size_t bufsize, uint64_t mark_a, uint64_t ma
 		for (ssize_t i = 0; i < n;) {
 			struct dirent *d = (struct dirent *)(buf + i);
 			const char *name = d->d_name;
-			size_t len = strlen(name);
+			size_t len;
 
+			if (d->d_reclen == 0) {
+				break;                  /* (a record of no length: the walk would never move on) */
+			}
+			len = strlen(name);
 			i += d->d_reclen;
 			if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
 				continue;
@@ -1141,6 +1165,13 @@ gather_names(int dir_fd, char *buf, size_t bufsize, uint64_t mark_a, uint64_t ma
 			strcpy(name_arena + arena_used, name);
 			arena_used += len + 1;
 		}
+	}
+	if (n < 0) {
+		/* a read that failed is not the end of the directory: packing the names got so far would
+		 * save an archive missing the rest, with a good checksum over it. The save fails instead. */
+		arena_used = mark_a;
+		names_used = mark_n;
+		return -1;
 	}
 	sort_names(name_at + mark_n, names_used - mark_n);
 	return (long)(names_used - mark_n);
@@ -1392,6 +1423,34 @@ set_times(const struct entry *e)
 static char not_made_dir[MAX_PATH];
 
 /*
+ * Every directory on the way to path (the global) below ROOT is a real directory here, not a
+ * symbolic link: whole_path keeps the name inside ROOT, but a link made by an earlier entry of
+ * this same archive (or one the skeleton put there) as a parent component would carry the
+ * creation out of ROOT -- O_NOFOLLOW on the final name does not stop that. An entry whose
+ * parents are not all directories here is read past, not made.
+ */
+static int
+parents_are_dirs(void)
+{
+	size_t rootlen = sizeof(ROOT) - 1;
+
+	for (size_t i = rootlen + 1; path[i] != 0; i++) {
+		if (path[i] == '/') {
+			struct stat st;
+			int ok;
+
+			path[i] = 0;
+			ok = lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+			path[i] = '/';
+			if (!ok) {
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
+
+/*
  * One entry out of the archive and into /private/var. make: with 0, the entry is only read past
  * (the first pass, which proves the archive's checksum before anything is made).
  */
@@ -1480,6 +1539,11 @@ unpack_one(int make)
 			make = 0;
 			skipped_load++;
 		}
+	}
+	if (make && !parents_are_dirs()) {
+		printf("var_store: %s is under something here that is not a directory: left out\n", path);
+		make = 0;
+		skipped_load++;
 	}
 	if (make) {
 		switch (e.kind) {
@@ -2125,6 +2189,9 @@ main(int argc, char **argv, char **envp)
 				for (ssize_t at = 0; at < got; at += ((struct dirent *)(buf + at))->d_reclen) {
 					const char *name = ((struct dirent *)(buf + at))->d_name;
 
+					if (((struct dirent *)(buf + at))->d_reclen == 0) {
+						break;          /* (a record of no length: the walk would never move on) */
+					}
 					if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) printf("var_store: ls: %s/%s\n", argv[i], name);
 				}
 			}

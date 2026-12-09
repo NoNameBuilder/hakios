@@ -149,32 +149,52 @@ synthetic_dir(const char *path)
  * Mount a cryptex on /private/preboot/Cryptexes/NAME: container C (",c=N") of md0, or, when md0 has
  * no such container (EINVAL: the RAM part of the boot is the boot volume alone), the same container
  * of the device the Darwin volume came from.  Neither: said, and a check fails.
+ *
+ * A mount that merely succeeds is not enough, though: on a board whose loader publishes no md1
+ * (the A71's), md0's container 1 is this very image's small volume (stage0 mounted it on /hakios),
+ * so the OS cryptex's first candidate mounts fine and is the wrong volume.  A cryptex carries the
+ * system's files under System/; the small image has no System/.  A candidate without it is
+ * unmounted and the next source is tried.
  */
+static int
+looks_like_cryptex(const char *at)
+{
+	char marker[256];
+	struct stat st;
+
+	strcpy(marker, at);
+	strcpy(marker + strlen(marker), "/System");
+	return stat(marker, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+}
+
 static void
 mount_cryptex(const char *name, const char *container, const char *flashdev)
 {
-	char at[64], spec[200], what[200];
-	int err;
+	char at[64], spec[2][200], what[200];
 
 	strcpy(at, join("/private/preboot/Cryptexes/", name, ""));
-	strcpy(spec, join("/dev/md0", container, ""));
-	if (mount("apfs", at, MNT_RDONLY, (void *)spec) != 0) {
-		err = errno;
-		if (err != EINVAL) {
-			printf("  the %s cryptex from %s: %s\n", name, spec, strerror(err));
+	strcpy(spec[0], join("/dev/md0", container, ""));
+	strcpy(spec[1], join(flashdev, container, ""));
+	for (int i = 0; i < 2; i++) {
+		if (mount("apfs", at, MNT_RDONLY, (void *)spec[i]) != 0) {
+			if (!(i == 0 && errno == EINVAL)) {
+				printf("  the %s cryptex from %s: %s\n", name, spec[i], strerror(errno));
+			}
+			continue;
 		}
-		strcpy(spec, join(flashdev, container, ""));
-		if (mount("apfs", at, MNT_RDONLY, (void *)spec) != 0) {
-			printf("  the %s cryptex from %s: %s\n", name, spec, strerror(errno));
-			strcpy(what, join("the ", name, " cryptex: in neither md0 nor the flash"));
-			check(0, what);
-			return;
+		if (!looks_like_cryptex(at)) {
+			printf("  %s on %s has no System/: not the %s cryptex, unmounting it\n", spec[i], at, name);
+			(void)unmount(at, 0);
+			continue;
 		}
+		strcpy(what, join("the ", name, " cryptex ("));
+		strcpy(what, join(what, spec[i], ") on "));
+		strcpy(what, join(what, at, ""));
+		check(1, what);
+		return;
 	}
-	strcpy(what, join("the ", name, " cryptex ("));
-	strcpy(what, join(what, spec, ") on "));
-	strcpy(what, join(what, at, ""));
-	check(1, what);
+	strcpy(what, join("the ", name, " cryptex: in neither md0 nor the flash"));
+	check(0, what);
 }
 
 static void
@@ -516,7 +536,7 @@ test_processes(void)
 	pid = fork();
 	if (pid == 0) {
 		execve(argv[0], argv, envp);
-		printf("  execve: %s\n", strerror(errno));
+		printf("  execve failed: %d\n", errno);
 		_exit(127);
 	}
 	check(pid > 1, "fork");
@@ -560,7 +580,7 @@ test_dynamic(void)
 	pid = fork();
 	if (pid == 0) {
 		execve(argv[0], argv, envp);
-		printf("  execve: %s\n", strerror(errno));
+		printf("  execve failed: %d\n", errno);
 		_exit(127);
 	}
 	if (pid > 0 && wait4(pid, &status, 0, NULL) == pid) {
@@ -596,7 +616,13 @@ parse_number(const char *text, int radix)
 	long value = 0;
 
 	for (; *text >= '0' && *text < '0' + radix; text++) {
-		value = value * radix + (*text - '0');
+		int digit = *text - '0';
+
+		/* saturate at INT_MAX: every caller casts the result to int (a mode, a uid, a gid) */
+		if (value > (2147483647L - digit) / radix) {
+			return 2147483647L;
+		}
+		value = value * radix + digit;
 	}
 	return value;
 }
@@ -1105,7 +1131,7 @@ var_apfs_format(int force)
 	}
 	if (mini_syscall(SYS_ioctl, fd, 0x40086419 /* DKIOCGETBLOCKCOUNT */, (long)&dev_blocks, 0, 0, 0) != 0 ||
 	    mini_syscall(SYS_ioctl, fd, 0x40046418 /* DKIOCGETBLOCKSIZE */, (long)&dev_bs, 0, 0, 0) != 0 ||
-	    dev_bs == 0 || dev_blocks * dev_bs < head.blocks * 4096) {
+	    dev_bs == 0 || dev_blocks > UINT64_MAX / dev_bs || head.blocks > dev_blocks * dev_bs / 4096) {
 		printf("  %s: %llu blocks of %u, the volume wants %llu of 4096: not made\n", VAR_APFS_RAW,
 		    (unsigned long long)dev_blocks, dev_bs, (unsigned long long)head.blocks);
 		goto out;
@@ -1119,10 +1145,19 @@ var_apfs_format(int force)
 		goto out;
 	}
 	data_at = sizeof(head) + (uint64_t)head.runs * 16;
+	/* every run checked before anything is written: a bad run late in the table must not leave half a volume on the flash */
+	for (uint32_t r = 0; r < head.runs; r++) {
+		uint64_t run[2];
+
+		if (pread(tfd, run, 16, (off_t)(sizeof(head) + r * 16)) != 16 || run[0] > head.blocks || run[1] > head.blocks - run[0]) {
+			printf("  the empty data volume: run %u is not one\n", r);
+			goto out;
+		}
+	}
 	for (uint32_t r = 0; r < head.runs; r++) {
 		uint64_t run[2], left;
 
-		if (pread(tfd, run, 16, (off_t)(sizeof(head) + r * 16)) != 16 || run[0] + run[1] > head.blocks) {
+		if (pread(tfd, run, 16, (off_t)(sizeof(head) + r * 16)) != 16 || run[0] > head.blocks || run[1] > head.blocks - run[0]) {
 			printf("  the empty data volume: run %u is not one\n", r);
 			goto out;
 		}
@@ -1449,6 +1484,10 @@ launchservices_for_this_image(void)
 				ssize_t m;
 				int dfd;
 
+				if (((struct dirent *)(buf + at))->d_reclen == 0) {
+					break;                  /* (a record of no length: the walk would never move on) */
+				}
+
 				if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || !path_join(dir, sizeof(dir), LS_DAEMONS, name) ||
 				    strlen(dir) + sizeof("/Library/Caches") > sizeof(dir)) {
 					continue;
@@ -1460,6 +1499,10 @@ launchservices_for_this_image(void)
 				while ((m = getdirentries(dfd, inner, sizeof(inner), &inner_position)) > 0) {
 					for (ssize_t i = 0; i < m; i += ((struct dirent *)(inner + i))->d_reclen) {
 						const char *file = ((struct dirent *)(inner + i))->d_name;
+
+						if (((struct dirent *)(inner + i))->d_reclen == 0) {
+							break;                  /* (a record of no length: the walk would never move on) */
+						}
 
 						if (is_launchservices_file(file) && count < 16 &&
 						    path_join(doomed[count], sizeof(doomed[count]), dir, file)) {
@@ -2147,7 +2190,7 @@ run_command(char *line)
 	char *argv[64];
 	/* /var/jb/... first: a package manager's own programs call one another by name (dpkg, dpkg-query) */
 	char *envp[] = { "PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/bin:/sbin:/usr/bin:/usr/sbin",
-		         "HOME=/var/mobile", "TERM=dumb", NULL };
+		         "HOME=/var/mobile", "TERM=dumb", NULL, NULL };
 	const char *append_to = NULL;
 	int argc = 0, status = 0, background = 0;
 	struct stat st;
@@ -2240,6 +2283,13 @@ run_command(char *line)
 		}
 		if (flash_root_mode && strcmp(argv[1], "/sbin/launchd.darwin") == 0) {
 			argv[1] = "/sbin/launchd";      /* the root is Darwin's own volume: its launchd is that */
+			/* Stock ignition cannot run here (no preboot-role volume in the container, no
+			 * edt_fstab sysctl; our APFS answers its fsctls ENOTTY), so dyld's CacheFinder
+			 * would fall back to /System/Library/Caches/com.apple.dyld/ on the root volume,
+			 * which is not there. Naming the OS cryptex's cache directory in the environment
+			 * is dyld's own override: CacheFinder opens it first and keeps that fd when
+			 * ignition then fails. */
+			envp[3] = "DYLD_SHARED_CACHE_DIR=/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/";
 		}
 		execve(argv[1], argv + 1, envp);
 		err = errno;

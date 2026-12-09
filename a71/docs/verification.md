@@ -6770,3 +6770,32 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   it at pmap.c:6166. Remaining unproven area is 4K-in-16K
   sub-page enter semantics only; needs device repeat-boot
   statistics. No change made.
+- HKSTATE1 residual RESOLVED (host): writer search exhaustive over
+  hakios loader/boot/src, devices scripts, uefi, UniXNU fork, xnu tree:
+  zero writers. Only reader is var_store bootok() (init/var_store.c
+  :2001, STATE_AT darwin block 2091520), fail-soft: magic mismatch ->
+  "no boot state: nothing to say", returns 1 (callers :2076/:2170
+  treat as ok). Boot-generation tracking was never ported to the A71
+  loader; dead feature, harmless, no code change. Collateral: the
+  STATE_AT block sits inside the APFS container, but with no writer
+  nothing depends on it.
+- Ramfs flake, sub-page enter ELIMINATED (host): first touch in the
+  failing check is a write fault (memset map+1000; init.c shared
+  mapping check). pmap_construct_pte write branch sets
+  PP_ATTR_MODIFIED|REFERENCED for fault_type&WRITE when not already
+  modified (arm/pmap/pmap.c:6166); pmap_enter_options_internal
+  applies pp_attr_bits unconditionally after commit (:6547
+  ppath_set_bits), keyed on the same leaf pa that
+  pmap_is_modified/phys_attribute_test tests. Set/test granularity
+  consistent at any PAGE_SIZE. vm_fault_enter_set_mapped write-fault
+  path unchanged. Remaining flake area still runtime-only.
+- devices init/ STALE MIRROR SYNCED: hakios-devices/init/{init.c,
+  stage0.c,var_store.c} predated hakios f31c3353 (pass-2 settle/
+  gather fixes), b236ad48 (DYLD_SHARED_CACHE_DIR, count 0 vs 1) and
+  the looks_like_cryptex/flashdev mount fallback. Canonical source
+  proven: tmp/work/build-init.sh builds $HAKIOS/init/init.c;
+  verify.py varstore default src = hakios/init/var_store.c. No build
+  references the devices copy. Synced from hakios; all 5 files now
+  byte-identical. init_audit_test.py verdict ok; verify.py varstore
+  verdict ok. No image rebuilt (sync is repo hygiene; candidate 7
+  payload unchanged).
