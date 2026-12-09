@@ -3981,6 +3981,56 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No device code changed, no rebuild. Build26 candidate
   remains current.
 
+## Guard area-6 audit: speaker protection arithmetic (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/guard.c` (315
+  lines), constants in `include/board/audio.h`, sole feeder
+  callers in `drivers/board/sound.c`. Integer-only sample
+  path: 200 Hz high-pass, three power averages (0.2/3/60 s),
+  a peak limiter, and the amplifiers' monitor reduction.
+- Candidates examined, disproven with numbers:
+  - `block()` count: `hakios_guard_process` caps each block
+    at MAX_FRAMES=1024 (work[2048] indexed `i < 2*count`);
+    count ≥1 inside block, so `sum/count` and the gain
+    interpolation never divide by zero.
+  - `amplitude(n)`: index n%48; the multiply loop shrinks
+    the value ~×0.5 per step and stops at 0 — modelled:
+    reaches 0 in 31 iterations for any n, so even the
+    maxima its callers can pass (attenuation ≤783 eighths
+    from the speaker volume table; monitor saturating at
+    0xffff in speaker.c) terminate immediately, and the
+    value never exceeds 2^30 (no overflow).
+  - Gain: `hakios_guard_configure` caps at
+    HAKIOS_GUARD_MAX_GAIN=96 eighths (12 dB);
+    amplitude(96)=269711751 ≠ 0, gain≈4.27e9. Then
+    |x| ≤ 32768·gain≫22 ≈ 3.34e7, and the HPF's five
+    products sum to ≤9.9e17 even with a pessimistic 4×
+    state bound — inside int64 with ~9× margin. work[] ≫8
+    fits int32; the power product goes through __int128.
+  - `headroom`: (limit≪30)/power with limit ≤2^30 from the
+    compile-time amplitudes (48/72/96 eighths, all
+    nonzero); the divide branch has power > limit ≥1.
+    g2≪30 ≤2^60; isqrt pre-shrinks its bit to ≤value, so
+    root+bit ≤2^31.
+  - Peaks: in the limited branch the ceiling is ≥23197
+    (amplitude(≤24) ≥ 7.6e8), the envelope divisor exceeds
+    ceiling≪16 > 0, and peak_gain < 65536. Output is
+    clamped to int16 range before the cast; magnitude of
+    −32768 fits u32.
+  - `hakios_guard_decibels`: ratio 0 returns −999;
+    top is the highest set bit; index ≤15 into
+    fraction[17]; result ≤~1024 fits int.
+  - Cross-thread fields (attenuation/monitor/gain/hpf)
+    are volatile word-sized; worst case is a one-block
+    stale gain — the feeder owns all state (doc by design).
+- Harness `tmp/work/guard_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `guard_test`
+  14 scenarios ok. (Sound itself is inactive on A71 as
+  shipped: no speaker feature in the A71 board.dts.)
+- No code changed, no rebuild. Build26 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
