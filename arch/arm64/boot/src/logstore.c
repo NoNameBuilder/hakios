@@ -125,12 +125,28 @@ echo_kernel_log(const char *klog, uint64_t klog_len)
 	print("\n== END OF LOG ==\n");
 }
 
+static int kernel_panicked;	/* set when a returned kernel log holds a panic (see log_hold_requested) */
+
+static int
+log_hold_requested(void)
+{
+	return kernel_panicked;
+}
+
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
 	efi_block_io *bio = find_log_partition();
 
 
+	if (klog != NULL && klog_len > 6 && !kernel_panicked) {
+		for (uint64_t i = 0; i + 6 <= klog_len; i++) {
+			if (memcmp(klog + i, "PANIC:", 6) == 0) {
+				kernel_panicked = 1;
+				break;
+			}
+		}
+	}
 	compose_logs(klog, klog_len);
 	if (bio == NULL) {
 		/* No log partition (QEMU): echo the returned kernel log on the console instead. */
@@ -211,6 +227,9 @@ write_logs(const char *klog, uint64_t klog_len)
 	print("log: %d bytes written to the log partition (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
 	    EFI_ERROR(ws) ? "not tried" : EFI_ERROR(fs) ? "not tried: the flush FAILED" : same ? "the same" : "DIFFERENT", rs);
 	compose_logs(klog, klog_len);
+	if (kernel_panicked) {
+		echo_kernel_log(klog, klog_len);	/* written is not seen: a panic is shown before the hold, below */
+	}
 }
 
 static void

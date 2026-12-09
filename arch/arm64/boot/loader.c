@@ -127,6 +127,15 @@ efi_main(efi_handle image, efi_system_table *st)
 	if (have_payload) {
 		run_kernel(0, 0);
 	}
+	if (log_hold_requested()) {
+		/* A panic must be readable, not a reboot loop: its log is on the
+		 * screen (echoed by write_logs) and in the boot partition's tail. */
+		print("kernel panicked: holding here; power button to restart\n");
+		for (;;) {
+			wdt_pet();
+			BS->stall(1000000);
+		}
+	}
 	reboot();
 	return 0;
 }
