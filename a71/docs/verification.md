@@ -6799,3 +6799,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   byte-identical. init_audit_test.py verdict ok; verify.py varstore
   verdict ok. No image rebuilt (sync is repo hygiene; candidate 7
   payload unchanged).
+- FD build NONDETERMINISTIC (host, 3 back-to-back fdbuild.sh runs,
+  all EXIT=0): hashes 8a965770..., fd0035a0..., third differs again;
+  none equals candidate-7 FD db92cd71.... Byte diff build1-vs-2:
+  988029 bytes / 3848 runs, first at 360464 (single-byte 32-bit
+  header fields, stride 4) then LZMA-shift divergence from 432890.
+  SOURCE_DATE_EPOCH is pinned (uefi git %ct) yet EDK2 GenFv/PE
+  embedding still varies run to run. Impact: none functional -
+  verify.py fd on fresh build verdict ok (92 listed/2 disabled),
+  packed candidates remain trustworthy via structural verify
+  (round-trip exact, PE32==stock, DEPEX==canonical), not via
+  source-to-image bit reproduction. Not chasing EDK2 determinism;
+  recorded as known ceiling. Next automation check: loader fresh
+  audit subagent results.
