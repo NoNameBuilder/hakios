@@ -6870,3 +6870,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   black-screen cause would persist unchanged in cand8 (loader fixes
   touch log/echo/volume paths, not GOP/DisplayDxe dispatch). Full
   suite now 64/64 verdict ok. Cand8 still NOT flashed (no user go).
+- HakiShim.c FULL RE-READ post-fix (inline): no new bug. Entry flow:
+  PayloadFromShim (magic + bounds-checked size word, never freed) ->
+  volume fallback ReadPayload (temp AllocateAnyPages freed on both
+  paths, CopyMem into Reserved PAYLOAD_BASE) -> StartLoader ->
+  StartLoaderMapped (frees own mapping). No double-free, no leak on
+  error paths found.
+- Automation refreshed: hakios-display-work-reminder-5min deleted
+  (aut_25cb4b2e...) and recreated aut_25cc4f048001rENC9e0aEYvKmV
+  (every 5 min, Europe/Chisinau, active) with cand8/64-suite state.
+- CPR FUN_2c6c fuse trace dispatched (single General subagent,
+  ses_da33b01e...): DAT_d4f4 origin + table ranges vs stock blobs.
+  Result pending; runtime unknowns otherwise unchanged.
