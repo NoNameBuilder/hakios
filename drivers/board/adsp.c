@@ -2570,7 +2570,7 @@ apr_input(const uint8_t *data, uint32_t length)
 	}
 	bzero(apr_answer.words, sizeof(apr_answer.words));
 	memcpy(apr_answer.words, data + header_length, payload < sizeof(apr_answer.words) ? payload : sizeof(apr_answer.words));
-	apr_answer.length = payload;
+	apr_answer.length = payload < sizeof(apr_answer.words) ? payload : sizeof(apr_answer.words);
 	apr_answer.opcode = header.opcode;
 	apr_answer.token = header.token;
 	/* (the words before the flag, for the waiter on another core: released, and acquired there) */
