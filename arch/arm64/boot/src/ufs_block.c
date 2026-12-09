@@ -36,6 +36,7 @@ static int block_dsu_part = -1;         /* the DSU image's entry (BLOCK_PART_DSU
 static uint64_t block_writes, block_writes_refused, block_write_bytes;
 
 /* the bytes of a device path before its end node */
+#define DEVICE_PATH_MAX_BYTES 1024u       /* sanity bound: firmware paths are a few dozen bytes */
 static uint64_t
 device_path_bytes(const efi_device_path *dp)
 {
@@ -43,10 +44,14 @@ device_path_bytes(const efi_device_path *dp)
 	uint64_t n = 0;
 
 	for (int nodes = 0; nodes < 64; nodes++) {
-		uint64_t len = p[n + 2] | (uint64_t)p[n + 3] << 8;
+		uint64_t len;
 
-		if (p[n] == 0x7f || len < 4) {
+		if (n + 4 > DEVICE_PATH_MAX_BYTES) {
 			break;
+		}
+		len = p[n + 2] | (uint64_t)p[n + 3] << 8;
+		if (p[n] == 0x7f || len < 4 || len > DEVICE_PATH_MAX_BYTES - n) {
+			break;			/* not believed past here: never walk out of the bound */
 		}
 		n += len;
 	}

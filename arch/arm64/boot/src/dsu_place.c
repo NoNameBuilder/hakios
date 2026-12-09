@@ -13,6 +13,10 @@ dsu_find(efi_block_io **userdata_out)
 		return 0;
 	}
 	bs = meta->media->block_size;
+	if (bs == 0 || data->media->block_size == 0) {
+		print("dsu: a partition reports block size %d: not believed\n", bs);
+		return 0;
+	}
 	meta_bytes = (meta->media->last_block + 1) * bs;
 	for (uint64_t at = 0; at < meta_bytes; at += chunk - 64 * 1024) {
 		uint64_t n = meta_bytes - at < chunk ? meta_bytes - at : chunk;
@@ -54,7 +58,7 @@ dsu_read(efi_block_io *data, uint64_t offset, uint64_t n, uint8_t *dest)
 {
 	uint64_t bs = data->media->block_size, image_at = 0;
 
-	if (offset > dsu_bytes || n > dsu_bytes - offset || offset % bs || n % bs) {
+	if (bs == 0 || offset > dsu_bytes || n > dsu_bytes - offset || offset % bs || n % bs) {
 		return 0x8000000000000002ULL;   /* EFI_INVALID_PARAMETER */
 	}
 	for (unsigned x = 0; x < dsu_extents && n > 0; x++) {
