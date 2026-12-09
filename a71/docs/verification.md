@@ -803,6 +803,45 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   is a read-only flash root with no var device (staged, intended).
   Not flashed; no device.
 
+## Timer area-4 audit (2026-12-09)
+
+- Loader/kernel timebase chain re-verified end to end: loader reads
+  `CNTFRQ_EL0` and writes `timebase-frequency`/`fixed-frequency` as u64
+  (`run.c:669-670`, `devicetree.c:65` writes 8 bytes);
+  `pe_identify_machine.c:174` sets `hakios_timebase_24` when the value is
+  19200000 (the sm7150 counter frequency, stored into the 32-bit field at
+  `:80` — the value fits, no truncation); `ml_set_decrementer`
+  ((dec*4+4)/5, disassembly-verified in the built kernel) and
+  `ml_get_hwclock` (`hw + hw>>2`) apply the ×1.25 19.2→24 MHz emulation
+  consistently on both directions.
+- GIC redistributor frames: loader writes no `redistributor-stride`
+  property (`run.c:702-710`; the soc.dtsi's `redistributor-stride =
+  <0x0 0x20000>` never reaches the loader platform row), so the kernel's
+  TYPER walk (`gic_v3_irq.c:446-449`, `GICR_FRAME_SIZE 0x20000`) applies —
+  correct for the sm7150's 8×128 KiB frames inside the 1 MiB region
+  (0x17a60000 + 8×0x20000 = 0x17b60000, inside the DT `reg` second entry).
+  PPI27 setup compiled in: `mov w10,#0xa0`, priority byte stores,
+  `msr ICC_PMR_EL1,#0xff`, `msr ICC_IGRPEN1_EL1,#1`
+  (`gic_v3_irq.c:556-584`; disassembly of `_gic_v3_irq_cpu_init` in the
+  built kernel shows `strb` 0xa0, `msr ICC_PMR_EL1`, `msr ICC_IGRPEN1_EL1`).
+  Runtime PPI27 delivery with guest EL1 on a Gunyah EL2 host remains
+  device-provable only; no `gic: v3` line ever appeared in a sec_log.
+- Exec `EFAULT=14` chain re-traced, no truncation source found:
+  `kern_fork.c:698,719,1046` propagate `P_LP64` to the child;
+  `__mac_execve` (`kern_exec.c:6325`) sets `IMGPF_WAS_64BIT_ADDR` from
+  `IS_64BIT_PROCESS(p)` and `UIO_USERSPACE64`; `exec_extract_strings`
+  (`:7149`) picks `ptr_size` 8 from that flag; `copyinptr` failure there
+  is the EFAULT path. The shipped kernel's `_IS_64BIT_PROCESS` is a real
+  `P_LP64` test (disassembly, `tbnz` on p_flag bit 2), so the 4-byte
+  pointer theory stays disproven. The failing copy (path vs argv vs env
+  string) and its user address are only visible on device; init now
+  prints the numeric errno. No speculative fix made.
+- `thread_userstack` STATE64 fix disassembly-verified in the shipped
+  kernel: `ldr x8,[x2,#0xf8]` (arm_thread_state64_t sp at 248), not the
+  old 32-bit cast (`ldr w8,[x2,#0x34]`).
+- No code change this cycle; boot candidate unchanged
+  (`tmp/boot-277aac89.img`). Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
