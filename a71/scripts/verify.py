@@ -1500,6 +1500,97 @@ def cmd_initparse(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_loaderfmt(args) -> int:
+    """The loader's printf subset must cover every conversion its call sites use.
+
+    format_with() knew %s/%x/%d/%%, but nine call sites (pac.c, payload.c,
+    run.c) printed with %u: an unknown conversion prints the letter and
+    consumes no argument, so %u printed literally and shifted every later
+    conversion's argument (diagnostics on the refusal paths lied). %u is
+    now the same unsigned decimal %d already was here. Behavioral check:
+    extracted format_with() host-compiled against a collector; a mutated
+    copy ('u' branch removed) must fail. Source scan: every %-conversion
+    in every string literal of the loader sources is in {s,x,d,u,%}.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    srcdir = Path(args.src)
+    try:
+        body = (srcdir / "base.c").read_text()
+    except OSError as exc:
+        print(f"FAIL  base.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    mfn = re.search(r"static void\nformat_with\(void \(\*put\)\(char, void \*\), void \*to, const char \*fmt, __builtin_va_list ap\)\n\{.*?\n\}\n", body, re.S)
+    check(mfn is not None, "format_with(live) found in base.c")
+    bad = []
+    pat = re.compile(r'(?:print\s*\(\s*|format_into\s*\([^,]+,[^,]+,\s*)"((?:[^"\\]|\\.)*)"')
+    for f in sorted(srcdir.glob("*.c")):
+        text = f.read_text(errors="replace")
+        for lit in pat.findall(text):
+            for conv in re.findall(r"%(.)", lit):
+                if conv not in "sxdu%":
+                    bad.append(f"{f.name}: %{conv} in {lit[:60]!r}")
+    check(not bad, "every loader format conversion is in the subset {s,x,d,u,%}",
+          "; ".join(bad[:3]))
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    check(cc is not None, "host C compiler available")
+    if not (mfn and cc):
+        print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+        return 0 if not fails else 1
+    head = ('#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\n'
+            'static char OUT[4096]; static size_t NOUT;\n'
+            'static void collect(char c, void *to){ (void)to; OUT[NOUT++] = c; OUT[NOUT] = 0; }\n'
+            'static int asciistart(const char *s){ return s[0] != 0; }\n')
+    tail = ('static void show(const char *fmt, ...){\n'
+            '  __builtin_va_list ap; __builtin_va_start(ap, fmt);\n'
+            '  format_with(collect, NULL, fmt, ap); __builtin_va_end(ap);\n'
+            '  collect(\'|\', NULL);\n}\n'
+            'static int fails;\n'
+            'static void chk(const char *want){\n'
+            '  if (strcmp(OUT, want) != 0) { printf("FAIL got [%s] want [%s]\\n", OUT, want); fails++; }\n'
+            '  NOUT = 0; OUT[0] = 0;\n}\n'
+            'int main(void){\n'
+            '  show("%u segments", 7ULL); chk("7 segments|");\n'
+            '  show("%u at %x", 3ULL, 0xABCDULL); chk("3 at abcd|");\n'
+            '  show("%d bytes %x", 1234ULL, 0ULL); chk("1234 bytes 0|");\n'
+            '  show("%s=%u", "n", 42ULL); chk("n=42|");\n'
+            '  show("100%%"); chk("100%|");\n'
+            '  show("%u", ~0ULL); chk("18446744073709551615|");\n'
+            '  show("tail%"); chk("tail|");\n'
+            '  show("a%qb"); chk("aqb|");\n'
+            '  printf(fails ? "%d case(s) failed\\n" : "all 8 cases\\n", fails);\n'
+            '  return fails != 0;\n}\n')
+    fn = mfn.group(0)
+    with tempfile.TemporaryDirectory() as td:
+        c = Path(td) / "t.c"; exe = Path(td) / "t"
+        c.write_text(head + fn + tail)
+        r = subprocess.run([cc, "-std=c99", "-Wall", "-Wextra", "-o", str(exe), str(c)],
+                           capture_output=True, text=True)
+        check(r.returncode == 0, "extracted format_with compiles", r.stderr.strip()[:200])
+        if r.returncode == 0:
+            r = subprocess.run([str(exe)], capture_output=True, text=True)
+            check(r.returncode == 0, "format_with cases (8)",
+                  r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "")
+            if r.returncode != 0:
+                print(r.stdout)
+        mut = fn.replace(" || *fmt == 'u'", "")
+        check(mut != fn, "mutated copy differs ('u' branch removed)")
+        if mut != fn:
+            c.write_text(head + mut + tail)
+            r = subprocess.run([cc, "-std=c99", "-o", str(exe), str(c)], capture_output=True, text=True)
+            bad = subprocess.run([str(exe)], capture_output=True, text=True) if r.returncode == 0 else None
+            check(r.returncode != 0 or bad is None or bad.returncode != 0,
+                  "mutated copy is caught by the cases")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_devpath(args) -> int:
     """The loader must not walk a firmware device path past a sanity bound.
 
@@ -1764,6 +1855,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/init/init.c"),
                    help="hakios init.c")
     p.set_defaults(func=cmd_initparse)
+    p = sub.add_parser("loaderfmt", help="check the loader printf subset covers every conversion used")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src"),
+                   help="hakios loader source directory")
+    p.set_defaults(func=cmd_loaderfmt)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()
