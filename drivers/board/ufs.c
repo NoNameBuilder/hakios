@@ -1437,6 +1437,10 @@ ufs_bench(__unused void *arg, __unused wait_result_t wr)
 	}
 	for (unsigned z = 0; z < sizeof(sizes) / sizeof(sizes[0]); z++) {
 		uint64_t total = sizes[z] <= 16384 ? (16ULL << 20) : (128ULL << 20), done = 0, n = 0;
+
+		if (sizes[z] > ufs_buffer_size) {
+			continue;     /* (dst is one buffer: a request bigger than it would write past it) */
+		}
 		uint64_t wait0 = ufs_wait_us, copy0 = ufs_copy_us, loader0 = ufs_page->answer.ticks;
 		uint64_t started = mach_absolute_time(), ns, loader_ns;
 		int error = 0;
