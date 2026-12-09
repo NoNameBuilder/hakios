@@ -1308,10 +1308,19 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   from in-size file offsets, and the var path re-bounds offset/len
   against the window size before any write, so the worst case is a
   misdirected access inside the allowed window, not past it.
-  Loader-side spot-check (`arch/arm64/boot/src/ufs_service.c:370-393`):
-  bounds against the loader's own kept table (not the shared page),
-  write refused unless part is the write part and `lba ≥
-  BLOCK_WRITE_FIRST`, flush before readback CRC.
+  Loader-side (`arch/arm64/boot/src/ufs_service.c`, 470 lines, now
+  read in full): bounds against the loader's own kept table (not the
+  shared page), write refused unless part is the write part and
+  `lba ≥ BLOCK_WRITE_FIRST`, flush before readback CRC. GPT fallback:
+  header/table CRCs verified before any partition is listed,
+  entry-count overflow refused in division form, unit slots reserved
+  by the `parts + nunits < BLOCK_MAX_PARTS` guards at both entry
+  loops; RAW_GPT reads check `io_lba` wrap before adding
+  `start_lba`; unknown op touches nothing and answers
+  EFI_INVALID_PARAMETER. The fallback's rounded read length can
+  exceed the 4 MB buffer only for a non-power-of-two media block
+  size with entries near the cap — no such UFS media exists here
+  (512/4096), accepted.
 - Kernel rebuilt (`18421856` B, sha256
   `44646162e079115c6435f0fd7bef4adf90f77084ea156e27ebdb5a4e0ffba1e5`),
   swapped into payload (round-trip asserted), full
