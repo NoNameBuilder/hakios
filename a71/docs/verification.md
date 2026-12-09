@@ -5981,6 +5981,40 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `hakios/fs/ramfs/ramfs.c` (needs repeated-boot statistics or a host
   repro, neither faked here).
 
+## Userdata renamed to darwin + APFS images written (2026-12-09, device-verified)
+
+- User said go. GPT backup pulled read-only first (head sha256
+  `0a0fc756…`, tail `4e9dfb1d…`-region corrected pull; entry 32
+  `userdata` 2475264..31218654, GUIDs `1B81E7E6-…3335` type+unique,
+  header/table CRCs ok, backup GPT intact). Rename in TWRP:
+  `sgdisk --change-name=32:darwin /dev/block/sda` (only the name;
+  on-disk re-read verified entry 32 `darwin`, CRCs ok, LBAs/GUIDs
+  unchanged). Kernel kept the old name (`BLKRRPART` EBUSY even after
+  unmounting /cache and SCSI rescan) until a manual TWRP reboot;
+  afterwards `PARTNAME=darwin`, `/dev/block/by-name/darwin -> sda32`.
+- This TWRP has no working FBE decryption (`/data` unmountable), so
+  the canonical script's `/data/local/tmp` staging is impossible and
+  its `su` does not exist in recovery. Session-only shim at
+  `/sbin/su` (tmpfs, `exec sh -c` pass-through; gone on reboot) makes
+  `adb shell su -c …` work. Transport: new
+  `scripts/darwin-write-twrp.py` pushes 256 MiB chunks to TWRP `/tmp`
+  (2.4 GiB tmpfs < os.img) but imports the canonical tool unmodified
+  and reuses its checks verbatim: `prepare`/`blocks_ok` range rule,
+  `identity()` before every dd, `guarded()` same-shell node+size
+  check, per-chunk phone sha256 vs host bytes, full read-back sha256.
+- Canonical `check` ok after reboot (identity matches
+  `firmware/a71/darwin.json` exactly); `selftest` ok (every refusal
+  refused, GPT as it was). Plans: os.img (1374208 blocks,
+  `9f430a58…`) at 0, systemos.img (665600, `2279bf44…`) at 1374208,
+  app.img (2560, `6b9d1f09…`) at 2039808 — ends exactly at
+  SYSTEM_END 2042368, kernel part untouched.
+- Writes (DARWIN_WRITE=yes): all three `twrp-write: done …
+  verified`, read-back sha256s `9f430a58…` / `2279bf44…` /
+  `6b9d1f09…` — the same. Chunk dd ~370 MB/s.
+- Still unproven: first boot with darwin actually published by the
+  loader (APFS root mount, flash_root graft, cryptexes). Next boot
+  tests that path for the first time.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
