@@ -189,7 +189,7 @@ milli(uint32_t bits)
 		/* value = mantissa * 2^(exponent - 23); times 1000 */
 		int shift = exponent - 23;
 
-		value = (long long)(shift >= 0 ? (mantissa * 1000) << shift : (mantissa * 1000) >> -shift);
+		value = (long long)(shift >= 0 ? (mantissa * 1000) << shift : shift <= -34 ? 0 : (mantissa * 1000) >> -shift);
 	}
 	return (bits & 0x80000000u) ? -value : value;
 }
@@ -457,13 +457,14 @@ lookup_event(const uint8_t *data, size_t length)
 	const uint8_t *bytes, *type = NULL;
 	size_t n, type_length = 0;
 	unsigned ids = 0;
+	bool id_ok = false;
 
 	while (pr_field(&r, &field, &wire, &value, &bytes, &n)) {
 		if (field == 1 && wire == 2) {
 			type = bytes;
 			type_length = n;
 		} else if (field == 2 && wire == 2 && ids++ == 0) {
-			pr_id(bytes, n, &low, &high);
+			id_ok = pr_id(bytes, n, &low, &high);
 		}
 	}
 	{
@@ -494,12 +495,12 @@ lookup_event(const uint8_t *data, size_t length)
 	for (unsigned s = 0; s < HAKIOS_MOTION_SENSORS && type != NULL; s++) {
 		if (strlen(kinds[s].type) == type_length && memcmp(kinds[s].type, type, type_length) == 0) {
 			ssc.sensor[s].lookups++;
-			if (ids != 0 && !ssc.sensor[s].found) {
+			if (id_ok && !ssc.sensor[s].found) {
 				ssc.sensor[s].low = low;
 				ssc.sensor[s].high = high;
 				ssc.sensor[s].found = true;
 			}
-			if (ids != 0) {
+			if (id_ok) {
 				tell("ssc: the hub's %s (\"%s\"): id %#llx %#llx\n", kinds[s].name, kinds[s].type, low, high);
 			}
 		}
