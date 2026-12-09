@@ -392,7 +392,13 @@ parse_number(const char *text)
 	long value = 0;
 
 	for (; *text >= '0' && *text <= '9'; text++) {
-		value = value * 10 + (*text - '0');
+		int digit = *text - '0';
+
+		/* saturate at INT_MAX: the caller casts the result to int (watch's seconds) */
+		if (value > (2147483647L - digit) / 10) {
+			return 2147483647L;
+		}
+		value = value * 10 + digit;
 	}
 	return value;
 }

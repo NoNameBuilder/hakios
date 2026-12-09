@@ -1131,7 +1131,7 @@ var_apfs_format(int force)
 	}
 	if (mini_syscall(SYS_ioctl, fd, 0x40086419 /* DKIOCGETBLOCKCOUNT */, (long)&dev_blocks, 0, 0, 0) != 0 ||
 	    mini_syscall(SYS_ioctl, fd, 0x40046418 /* DKIOCGETBLOCKSIZE */, (long)&dev_bs, 0, 0, 0) != 0 ||
-	    dev_bs == 0 || dev_blocks * dev_bs < head.blocks * 4096) {
+	    dev_bs == 0 || dev_blocks > UINT64_MAX / dev_bs || head.blocks > dev_blocks * dev_bs / 4096) {
 		printf("  %s: %llu blocks of %u, the volume wants %llu of 4096: not made\n", VAR_APFS_RAW,
 		    (unsigned long long)dev_blocks, dev_bs, (unsigned long long)head.blocks);
 		goto out;
@@ -1148,7 +1148,7 @@ var_apfs_format(int force)
 	for (uint32_t r = 0; r < head.runs; r++) {
 		uint64_t run[2], left;
 
-		if (pread(tfd, run, 16, (off_t)(sizeof(head) + r * 16)) != 16 || run[0] + run[1] > head.blocks) {
+		if (pread(tfd, run, 16, (off_t)(sizeof(head) + r * 16)) != 16 || run[0] > head.blocks || run[1] > head.blocks - run[0]) {
 			printf("  the empty data volume: run %u is not one\n", r);
 			goto out;
 		}
