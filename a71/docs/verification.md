@@ -2219,6 +2219,115 @@ October's in-code success claims for steps 17-22 reproduce — with the
 old 1-page HFI block they could not have passed through queue 1 as
 laid out; the phone has the answer.
 
+## MPSS/QMI/NAS area-6 audit (2026-12-09)
+
+Files read in full fresh: `drivers/board/mpss.c` (7030 lines, all ranges;
+hot functions re-read for verdicts: `ipa_firmware_load`,
+`qrtr_input`, `rmtfs_receive`, `tftp_*`, `servreg_*`, `ipa_host_receive`,
+`ipa_client_receive`, `ipa_init_driver`, `glink_pump`, `glink_send`,
+`glink_say`, `qrtr_out_packet`, `qmi_tlv`, `step_firmware`, UIM/DMS/NAS/WDS
+receive handlers), `drivers/board/qmi.c` (1119, full),
+`drivers/board/nas.c` (197, full). No strcpy/strcat/sprintf anywhere in
+the three files. 22 memcpy sites inventoried and verdicted individually.
+
+Bug fixed (1): `ipa_firmware_load` IRAM readback (`mpss.c:2397`) copied
+4 bytes at `at < n` with `n = min(file_size, 256)` unrounded: when
+`file_size % 4 != 0` the last `memcpy(&file, segment_file[i] + at, 4)`
+read up to 3 bytes past the segment file's buffer (sized exactly
+`file_size`, `root_file` checked at :2336). Reachable only for an IRAM
+segment (`vaddr` in `0x1e00000..0x1f00000`, `file_size >= 16`) whose size
+is not a multiple of 4. On-disk IPA fw sample (S931B `ipa_fws.b00..b04`:
+212/18456/128/1000/3992, all %4==0) does not trigger it; A71's own
+`yupik_ipa_fws.*` was on the phone's `/fw`, not on host disk — found by
+whole-disk search, absent. Fixed anyway (same class as prior latent
+fixes): `n` now `(min(file_size,256)) & ~3u`; `file_size >= 16` checked,
+so `n >= 16` still. The `rd()` side was already safe: offset
+`(vaddr & 0xfff) + at` max `0xfff + 252 + 3 = 0x10FE < 0x8000` block.
+
+Harness `tmp/work/mpss_audit_test.py` (kept): pre-fix line extracted from
+git HEAD `e3314a12`, fixed line from tree; compiled old/new loop forms
+under ASan/UBSan on exact-size heap buffers — new form clean for sizes
+16,17,18,19,20,21,100,101,255,256,257,600; old form
+`heap-buffer-overflow` at size 17. `HARNESS ok`, `verdict: ok` EXIT=0.
+Host tests (run.sh's own setup, host-only compile, full run.sh NOT run;
+qemu-aarch64 present, QEMU forbidden): `workbench/qmi/run.sh` — `66
+checks, 0 failed` EXIT=0; `mpss_driver_test` scenarios qrtr_hello_again,
+intent_told_again, data_too_long, ipa_late_answer, rmtfs_no_pieces all
+ok under ASan/UBSan; `nas_test` scenarios plain_name, escape_in_name,
+utf8_and_zero, long_name all ok.
+
+Rebuild: kernel 18421856 B sha256
+`d3a1c0cef4c89c828713e9dc8f76244e3fc1372026a545c904fd209b6df048ab`,
+payload 26908488 B sha256 `983348cecafadda8cf2788421230d9d10c75c4debe034df624718c6b8eaf899a`
+(non-kernel entries identical asserted; backup
+`tmp/work/a71.payload.bak-area6mpss` kept). Full `boot-test.sh build`
+EXIT=0 (build15): candidate `tmp/boot-b3926c9e.img` 8863744 B sha256
+`b3926c9e097a689c6c2adf97a52d54dbde463a45082a46f12e44d2cdba14ab48`
+(supersedes build14 `boot-73d719b0.img`, deleted), six `verdict: ok`.
+Regressions fresh each `verdict: ok`: smemwalk, gmuwalk, frpcmap,
+cpufreqmap, bootwalk, apfsguard, map (`65` xbl / `69` map descriptors),
+dts (`checked 13 own nodes, 342 live units`), wifi/camera/adreno/init
+harnesses, `SYSCHECK ok` (54 numbers, 0 mismatches).
+
+Candidates examined and disproven (numbers):
+- `qrtr_input` v2: `at = 16 + data[3]` <= 271; `(uint64_t)at +
+  header.size > length` checked at :3515 before any `data + at` use;
+  v1 bounded by `length >= sizeof(header)`. Control copy is
+  `min(header.size, sizeof(control))` into a zeroed struct.
+- `qmi_tlv` (:3974): loop guard `at + 3 <= length` before `m[at+1..2]`;
+  `at + 3 + n > length` refuses (size_t, no wrap); value ptr in-range.
+  Ignores the header's own length field but walks only the datagram
+  `qrtr_input` already bounded.
+- `rmtfs_receive` RW_IOVEC: `entries_size < 1` short-circuits before
+  `entries[0]`; `entries_size == 1 + 12*count` checked before the piece
+  loop; last `le32` ends at `12*count + 1 <= entries_size`; sector/
+  physical/bytes checks are u64 (`bytes` <= 2^41) with the
+  `physical >= pa` half evaluated first. OPEN's `memcmp` gated by
+  `size == strlen(path)` first. Answer buffer: max 7+7+11=25 <= 64.
+- `tftp_send_window`: offset in u64, `n <= blksize` (clamped 8..8000 at
+  request parse), rsize clamp in u64 before narrowing; packet alloc
+  `blksize + 4`. Write path refuses `written_size + n > TFTP_WRITE_MAX`
+  before memcpy; `expected` u32 vs wire u16 block cannot wrap before
+  the 1 MiB cap refuses (65535 blocks * 512 >> 1 MiB).
+- TFTP OACK snprintf chain: worst-case writes bounded by clamped
+  values (blksize <= 8000: 4 digits; wsize <= 4; rsize/seek u32: 10
+  digits; size u64: 20) total <= 96 B < `oack[160]`; no truncation, so
+  the return-value advance cannot run past the buffer.
+- `servreg_receive`: entry writes gated by `at + 64 < sizeof(answer)`
+  (512); one entry max 47+1+4+1+4 = 57 < 64. `jsn_string` loop in
+  `servreg_load` always advances (search restarts past the found key).
+- `ipa_host_receive` filter rules: `size == 1 + count*173` and
+  `count <= 64` checked; id memcpy ends at `count*173 <= size`; answer
+  max 274 B equals the buffer exactly. `ipa_init_driver` packet[200]:
+  tallied worst case 158 B.
+- `glink_pump`: whole-length in u64, refused past `theirs_size - 8`;
+  `waiting < length` before handling; OPEN name peek
+  `min(param2, 31)` into zeroed `name[33]`; INTENT peeks covered by
+  `whole`; DATA intent index `param2-1` (0 wraps to 0xffffffff,
+  refused); `words[0] > intent.size - fill` safe since `fill <= size`
+  invariant (fill only grows after that check, resets on drop/done).
+- `glink_say` pending copy gated `more_length <= sizeof(more)`;
+  `qrtr_out_packet` refuses `length > HAKIOS_QRTR_MAX` before the
+  padded alloc; `step_firmware` refuses `size > PAGE_SIZE` (:1249)
+  before the page copy at :1561; UIM card-status loops guarded
+  `at + 6 <= size` / `at + 7 <= size`, AID copy gated `aid <= 32` into
+  `ready_aid[33]`; DMS TLV walks guarded `at + 3 <= length` (result
+  reads) and `at + 3 + size > length` break (mode reads); WDS APN copy
+  `n <= 63` into a 114 B request at offset <= 77.
+- `qmi.c`: put/get_number bounded by reader/writer ends; decode string
+  refuses `value >= elem_len` before `to[value] = 0`; decode_counted
+  refuses `value > elem_len` before storing count; `qmi_receive`
+  length check short-circuits before `header[5..6]` deref at
+  `length < 7`; txn id walk terminates via the `id == last_id` return
+  (ids 0..65534). `nas.c`: every TLV read gated by `size >= needed`
+  and `5 + value[4] <= size`; operator-name copy capped at
+  `sizeof-1` and NUL-terminated inside the struct.
+
+Still unproven (device): all modem runtime paths (MPSS start, GLINK/
+QRTR conversations, rmtfs/tftp serving against the real modem, IPA
+firmware load + IRAM readback against the phone's actual
+`yupik_ipa_fws.*` sizes).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
