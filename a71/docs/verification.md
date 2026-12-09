@@ -6675,3 +6675,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (descriptor proven). DisplayDxe wraps every clock op
   fail-soft (FUN_db90/FUN_dd18 log + return).
 - Suite re-run: 62/62 *_audit_test.py verdict ok.
+- Hang audit round 31 (host objdump CPRDxe): DAT_d4f4 source
+  fully mapped. FUN_3120: if DAT_d518 set, value =
+  (*(DAT_d518+8)+0x48)(DAT_d518,&out). Else lazy-attach via
+  FUN_1b14 -> DAL env device (DAT_d4c0) op+0xd8 with args
+  (id=0x200006f, flags=0x10000, &DAT_d518); attach fail ->
+  value 0; success -> same op+0x48 read. FUN_1b14 null-handle
+  -> -1 (fallback 0). Value is hardware fuse/speed-bin read
+  through DAL device 0x200006f; identical binary + identical
+  DAL stack (DALSYSDxe in FD, CPR DEPEX only ae37b942) +
+  stock completion (kmsg) => same value and same FUN_2c6c
+  match as stock. Residual is runtime fuse data, not code.
+- FUN_6708 voltage apply re-verified clean: while capped
+  uVar4<0x11, NPA vote FUN_57e8 unchecked fail-soft.
