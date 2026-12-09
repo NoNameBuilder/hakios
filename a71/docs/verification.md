@@ -3649,6 +3649,68 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `boards_test.py` 86 tests OK after the fix.
 - Device code unchanged. Build22 candidate remains current.
 
+## Goodix area-6 audit: SPI touch (Goodix/FocalTech) (2026-12-09, two latent bugs fixed)
+
+- Files read in full fresh: `drivers/board/goodix.c` (1579
+  lines), `geni_spi.h` (242), `tlmm.h` (62), `board.h` touch
+  fields, `boards.py` touch validation/generation. Inactive
+  on A71 as shipped: features = "touch-sec-ts" only. The
+  shipped `focaltech_fw.h` is the empty stub (FW_LENGTH 0), so
+  the FocalTech PRAM download path refuses before sending.
+- CONFIRMED LATENT BUG 1 (fixed, hakios `5fa604e0`):
+  `focaltech_read`/`focaltech_write` computed the u32 transfer
+  length before checking it against the 71-byte buffers; a
+  length near UINT32_MAX wrapped small, passed the check, and
+  overran the buffer in memcpy. All current callers pass
+  ≤62 B, so latent. Fix: length-form guard before the sum
+  (`length > sizeof(tx) - 9` read, `- 7` write). Pre-fix wrap
+  demonstrated in harness (0xFFFFFFF9 → transfer 2).
+- CONFIRMED LATENT BUG 2 (fixed, same commit): `boards.py`
+  touch `serial_engine` had no <2^32 check (generated into
+  uint32_t; same class as bt_wcn6750 `c7e99548`). Now
+  0 < v < 2^32, page-aligned. (Message line-continuation
+  syntax slip in that edit repaired in `bc0d8527`;
+  `boards_test.py` 86 tests OK.)
+- Candidates examined, disproven with numbers:
+  - `goodix_read`/`goodix_write` refuse length > 1024 before
+    any buffer use; spi_tx/rx are 1032 B. Callers pass
+    28/16/<1024/26/≤82 into version[28]/answer[16]/
+    info[1024]/report[90].
+  - `goodix_probe`: length le16 refused <40 or ≥1024; offset
+    walk checks offset < length before each info[offset]
+    read (advance ≤511 ×5); offset+50 ≤ length precedes the
+    le32 reads; offset+144 ≤ length precedes le16 at +140.
+  - Scaling: coords are le16 (≤65535), so x·65535 ≤
+    65535·65535 = 4294836225 < 2^32; max_x/max_y ≥2 by init
+    refuse and the chip overwrites only with nonzero le16.
+    FocalTech path clamps x < max then scales in u64.
+  - Reports: count ≤10 gate precedes the 8·count+2 read into
+    report[90] (exact fit) and its checksum; id ≥10 skipped
+    before any contact store (both chips). FocalTech slot
+    bytes max index 60 < report[62]; id ≥10 breaks the loop.
+  - GENI: tx[sent] read only for sent < length; drain stores
+    only received < length; fifo_depth ≥4 gate; rcg_rate
+    parent &7, division guarded n≠0. Caller clamps spi_hz
+    to 100 kHz..10 MHz before the divider computation.
+  - boards.py: pins 0..255 distinct (TLMM offset
+    ≤0xff·0x1000+4 < 0x100000), votes 0..31 distinct
+    (1u<<vote safe), clocks <0x100000 with se_clock
+    ≤0x100000−0xc0 (perf registers end at +0xbc),
+    vote_register 4-aligned <0x100000.
+  - Poll thread: poll_us clamped 250..100000 and fast_us
+    ≥250, ≤poll_us, before any division. All waits bounded.
+- Harness `tmp/work/goodix_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `touch_goodix_poll_test` 30, `touch_goodix_wiring_test` 5
+  scenarios ok; `boards_test.py` 86 tests OK.
+- Rebuild: kernel (goodix.c changed) 18421824 B sha256
+  `2fd93e07…`; swapped into payload (non-kernel entries
+  byte-identical, round-trip asserted), payload 26908456 B
+  sha256 `84c610d2…`; full `boot-test.sh build` verdict ok.
+  Build23 boot image `a15cb448…` at `tmp/boot-a15cb448.img`
+  (8863744 B) is the current candidate (build22 superseded).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
