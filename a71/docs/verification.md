@@ -6264,7 +6264,22 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
 - Candidate `boot-displaydxe4.img` sha256
   `418a4eb6d32f82b55313d988ce63e064a4cc3a4b59eb0373de428a91e851c454`
   (8640512 B, FD `3fa55a2b…` + payload `a71-2` with dyld env fix), round-trip
-  front/payload/dtb exact, header v1. Device proof pending flash.
+  front/payload/dtb exact, header v1. Superseded before flashing by
+  `boot-displaydxe5.img` below (same FD, diagnostic loader marker added).
+- Loader alive marker (hakios `21597228`): `efi_main` prints `LOADER_ALIVE`
+  and calls `flush_log()` right after the platform line, before payload
+  parse/kernel run. The staged log then proves the loader ran even if the
+  kernel never returns or the screen stays black. Loader rebuilt with the
+  A71 flags (`-DLOG_PARTITION=u"boot"`,
+  `-DLOG_PARTITION_OFFSET=0x3000000ULL`): sha256 `23737852…`, 95232 B,
+  `boot` UTF-16 name present, no `logdump`. Payload `a71-3`
+  (sha256 `ee22efc0…`) = `a71-2` with only the loader entry swapped
+  (round-trip: 4 other entries byte-identical).
+- Candidate `boot-displaydxe5.img` sha256
+  `3ad72e943f079861a452b1ed2ea51558d4c0fda47634bc1c7acaf881314474c0`
+  (8640512 B, FD `3fa55a2b…` + payload `a71-3`), round-trip exact,
+  `verify.py fd` ok, `boot_audit_test.py` `FAILURES: none`, `verdict: ok`.
+  Device proof pending flash.
 - If still black: DisplayDxe dispatches but entry/panel-init fails soft
   (next trace: FUN_6714 MDP init return paths, FUN_6ba4, FUN_7b6c XML parse)
   or CPRDxe omission itself breaks gx_gdsc clock voting (test: restore CPR
