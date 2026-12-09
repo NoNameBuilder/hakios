@@ -50,6 +50,9 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 		return 0;
 	}
 	read = (bytes + bs - 1) / bs * bs;
+	if (read > BLOCK_BUFFER_SIZE) {	/* the round-up past bytes must still fit the buffer */
+		return 0;
+	}
 	if (EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, entries_lba, read, block_buffer)) ||
 	    block_gpt_crc32(block_buffer, bytes) != entries_crc) {
 		print("ufs: unit GPT table CRC failed; refusing its partitions\n");

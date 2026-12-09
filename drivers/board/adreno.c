@@ -1785,6 +1785,10 @@ step_gmu_firmware(void)
 
 			memcpy(&block, gmu_firmware + at, sizeof(block));
 			at += sizeof(block) + block.size;
+			if (at > gmu_firmware_size) {
+				printf("adreno: %u: the file ends inside a block\n", step);
+				return false;
+			}
 			if (block.size == 0) {
 				continue;
 			}

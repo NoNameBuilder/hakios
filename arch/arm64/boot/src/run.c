@@ -643,7 +643,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 					continue;
 				}
 				state = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
-				if (state == 1 || state == PSCI_NOT_SUPPORTED) {
+				if ((state == 1 || state == PSCI_NOT_SUPPORTED) && cpu_count < 8) {
 					cpu_mpidr[cpu_count++] = mpidr;
 				} else if (state >= 0) {
 					print("core %x is not off (the firmware says %d): not the kernel's to take\n", mpidr, (uint64_t)state);
