@@ -990,6 +990,46 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `verdict: ok` (108 DIR64). Boot candidate unchanged
   (`tmp/boot-9af72479.img`). Not flashed; no device.
 
+## Init/libmini area-5 audit, second pass (2026-12-09)
+
+- Confirmed bug fixed (`init/init.c parse_number`, was `:618-619`):
+  mode/uid/gid fields of `etc/var.skel` lines accumulated with no bound
+  (`value = value * radix + digit`), so enough digits are signed long
+  overflow — UB, and pid1 then hands mkdir/chown any mode/owner at all.
+  The sibling `decimal_at_most` saturates for exactly this reason; its
+  callers here just were not using it. Proven pre-fix host-side:
+  extraction under UBSan aborts `signed integer overflow:
+  999999999999999999 * 10`. Fix saturates at INT_MAX (every caller casts
+  to int: mode, uid, gid); normal inputs unchanged.
+- Latent hang fixed (same file, `launchservices_for_this_image`): both
+  directory walks advanced by `d_reclen` with no zero-length-record
+  guard, unlike `own_tree`/`copy_tree`/`graft_tree` which all break on
+  `d_reclen == 0` ("the walk would never move on"). A zero record would
+  loop pid1 forever in the same entry. Guards added, house pattern.
+- New harness `scripts/verify.py initparse`: extracted function under
+  UBSan — `ok parse_number cases (14) — all 14 cases`; saturation-removed
+  mutated copy `ok mutated copy is caught by the cases`; source check
+  `ok launchservices walks guard zero-length records (both loops) — 2
+  guards`; `verdict: ok`.
+- Fresh reads clean otherwise: bplist parser (`bplist_open` table/count
+  bounds, `bplist_count` size checks, value rewrite `delta` cannot
+  underflow because the canonical new head never exceeds the old head
+  for the decremented count), `read_whole` size-1+drop-partial-line,
+  `run_command` argv[64] bound, `boot_arg` value[128] bound, `join`/
+  `in_image` length gates, `vdprintf` digits[24] (u64 decimal+sign=21).
+- Binaries rebuilt: init pc `0x10000bcd4` (was `0x10000bbb4`), child/
+  stage0/var_store pcs identical (`0x1000052d4`/`0x1000052fc`/
+  `0x100009394`); ramdisk 8388608 B, APFS-cat init byte-identical to
+  built. Payload repacked (loader/kernel/cmdline byte-identical).
+  Full `boot-test.sh build` EXIT=0, 0 FAIL lines: keys/glue `all checks
+  passed`, fw `listed: 78, disabled: 2` `verdict: ok`, payload/fd/
+  bootimg `verdict: ok`. Regression: `verify.py selftest` `selftest: ok`,
+  `verify.py varstore` `verdict: ok`, `boards_test` `Ran 86 tests … OK`.
+  New candidate `tmp/boot-28b45f2f.img` 8478720 B sha256
+  `28b45f2f7b2422b95e0918e64678303f2de9c58d123b4632d46e77a429e2275a`
+  (appended DTB still the 2748 B repo-DTS substitute, not stock).
+  Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

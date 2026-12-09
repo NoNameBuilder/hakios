@@ -1414,6 +1414,92 @@ def cmd_epoch(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_initparse(args) -> int:
+    """parse_number() must not overflow signed long on long digit strings.
+
+    init.c parses mode/uid/gid fields of etc/var.skel lines with
+    parse_number(); the sibling decimal_at_most() already saturates, but
+    parse_number() accumulated unchecked: enough digits are signed
+    overflow (UBSan: signed integer overflow in value * radix), so a
+    crafted skeleton line handed pid1 any mode/owner at all. Extracted
+    function, host-compiled with UBSan; a mutated copy (saturation
+    removed) must fail. Also checks launchservices_for_this_image()'s
+    directory walks carry the zero-reclen guard its three sibling walks
+    in init.c have (a zero-length record would otherwise never advance).
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  init.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    mfn = re.search(r"static long\nparse_number\(const char \*text, int radix\)\n\{.*?\n\}\n", body, re.S)
+    check(mfn is not None, "parse_number(live) found in init.c")
+    ls = body[body.index("launchservices_for_this_image(void)"):body.index("restore_var(void)")]
+    check(ls.count("d_reclen == 0") == 2,
+          "launchservices walks guard zero-length records (both loops)",
+          f"{ls.count('d_reclen == 0')} guards")
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    check(cc is not None, "host C compiler available")
+    if not (mfn and cc):
+        print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+        return 0 if not fails else 1
+    cases = [
+        ("755", 8, 493), ("501", 10, 501), ("0", 10, 0), ("", 10, 0),
+        ("8", 8, 0), ("0000755", 8, 493),
+        ("99999999999999999999999", 10, 2147483647),
+        ("2147483647", 10, 2147483647), ("2147483648", 10, 2147483647),
+        ("2147483646", 10, 2147483646),
+        ("7777777777777777777777", 8, 2147483647),
+        ("20000000000", 8, 2147483647),
+        ("12a3", 10, 12), (" 12", 10, 0),
+    ]
+    head = '#include <stdio.h>\n#include <limits.h>\n'
+    lines = "".join(
+        f'  fails += chk("{s}", parse_number("{s}", {r}), {w}L);\n'
+        for s, r, w in cases)
+    tail = ('static int chk(const char *name, long got, long want){\n'
+            '  if (got != want) printf("FAIL %s got %ld want %ld\\n", name, got, want);\n'
+            '  return got != want;\n}\n'
+            'int main(void){ int fails=0;\n' + lines +
+            '  printf(fails?"%d case(s) failed\\n":"all %d cases\\n", fails ? fails : ' + str(len(cases)) + ');\n'
+            '  return fails!=0;\n}\n')
+    fn = mfn.group(0)
+    with tempfile.TemporaryDirectory() as td:
+        c = Path(td) / "t.c"; exe = Path(td) / "t"
+        c.write_text(head + fn + tail)
+        r = subprocess.run([cc, "-std=c99", "-fsanitize=undefined",
+                            "-fno-sanitize-recover=all", "-o", str(exe), str(c)],
+                           capture_output=True, text=True)
+        check(r.returncode == 0, "extracted parse_number compiles (UBSan)", r.stderr.strip()[:200])
+        if r.returncode == 0:
+            r = subprocess.run([str(exe)], capture_output=True, text=True)
+            check(r.returncode == 0, f"parse_number cases ({len(cases)})",
+                  (r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr.strip()[:120]))
+            if r.returncode != 0:
+                print(r.stdout)
+        mut = re.sub(r"\n\t\t/\* saturate at INT_MAX[^\n]*\n\t\tif \(value > \(2147483647L - digit\) / radix\) \{\n\t\t\treturn 2147483647L;\n\t\t\}", "", fn)
+        check(mut != fn and "2147483647L - digit" not in mut,
+              "mutated copy differs (saturation removed)")
+        if mut != fn:
+            c.write_text(head + mut + tail)
+            r = subprocess.run([cc, "-std=c99", "-fsanitize=undefined",
+                                "-fno-sanitize-recover=all", "-o", str(exe), str(c)],
+                               capture_output=True, text=True)
+            bad = subprocess.run([str(exe)], capture_output=True, text=True) if r.returncode == 0 else None
+            check(r.returncode != 0 or bad is None or bad.returncode != 0,
+                  "mutated copy is caught by the cases (UBSan abort or mismatch)")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_devpath(args) -> int:
     """The loader must not walk a firmware device path past a sanity bound.
 
@@ -1674,6 +1760,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src/devicetree.c"),
                    help="hakios devicetree.c")
     p.set_defaults(func=cmd_epoch)
+    p = sub.add_parser("initparse", help="check init.c parse_number saturation and directory-walk guards")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/init/init.c"),
+                   help="hakios init.c")
+    p.set_defaults(func=cmd_initparse)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()
