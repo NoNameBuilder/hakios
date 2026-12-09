@@ -6522,3 +6522,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   + HakiShim in both. verify.py fd on extracted candidate7 FD
   verdict ok (built FVMAIN embedded offset 8, sha 961c6df2).
   Single-variable CPR difference proven at image level.
+- Round 17 (host full harness suite, no QEMU): all 62
+  tmp/work/*_audit_test.py run; 61 verdict ok initially,
+  mkboot_audit_test FAIL on stale expectations (old candidate
+  boot-mkboot-displaydxe.img + FD sha 0e7d27eb). Fixed harness
+  to candidate7 (boot-displaydxe7.img, FD db92cd71, payload
+  a71-3.payload): verdict ok. Suite now 62/62 verdict ok.
