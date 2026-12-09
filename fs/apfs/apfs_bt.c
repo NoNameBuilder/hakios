@@ -84,7 +84,8 @@ rnode_read(struct apfs_wtree *t, uint64_t id, struct rnode *r)
 	r->end = bs - ((r->flags & APFS_BTNODE_ROOT) ? 40 : 0);
 	r->ksize = fixed ? t->key_size : 0;
 	r->vsize = fixed ? (r->level == 0 ? t->val_size : 8) : 0;
-	if (r->toc > bs || r->keys > r->end || r->nrec * (fixed ? 4u : 8u) > ts_len || (fixed && r->ksize == 0)) {
+	/* (the record count bound divides instead of multiplying: nrec is the disk's, and nrec * 8 wraps u32) */
+	if (r->toc > bs || r->keys > r->end || r->nrec > ts_len / (fixed ? 4u : 8u) || (fixed && r->ksize == 0)) {
 		t->w->why = "a node of a tree that does not hold together";
 		return EIO;
 	}
