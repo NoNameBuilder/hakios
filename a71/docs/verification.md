@@ -7182,3 +7182,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   verdict: ok. Cand9 image sha256 re-confirmed
   844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84dc2954161
   b95b399 unchanged. No code change.
+- PUBLISHER APRIORI POSITION (new harness checks in
+  stock_fv_audit_test.py, verdict: ok): all seven true
+  publishers of DisplayDxe's runtime-located protocols are
+  apriori BEFORE DisplayDxe in BOTH stock FV (Display idx62)
+  and cand9 FV (Display idx61):
+  PlatformInfoDxe 13/14, ChipInfoDxe 12/13, TLMMDxe(DALTLMM)
+  33/32, I2CDxe 49/47, PmicDxe 36/35 (publishes both Pmic
+  slots), SmemDxe 9/10, ClockDxe 20/21 (stock/cand9 indices).
+  UI-name caveat measured: stock names differ for four
+  (PlatformInfoDxeDriver, ChipInfo, DALTLMM, I2C vs ours
+  PlatformInfoDxe, ChipInfoDxe, TLMMDxe, I2CDxe); harness
+  maps both. GUID-hit consumers (ButtonsDxe, Vib, TsensDxe,
+  LimitsDxe etc.) excluded by name. No timing gap at entry.
