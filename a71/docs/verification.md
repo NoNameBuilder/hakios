@@ -2684,6 +2684,67 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   adsp/fastrpc/ssc/ufshc/mic harnesses `HARNESS ok`;
   `SYSCHECK ok`; darwin_gpt_test ok. Not flashed; no device.
 
+## Speaker area-6 audit: ACF monitor file input (2026-12-09)
+
+- File read in full fresh: `drivers/board/speaker.c` (1187 lines);
+  contracts `i2c_gpio.h` (`i2c_gpio_read` returns uint8_t),
+  `cmd_db.h` (NULL-safe via `hakios_cmd_db_valid`), `boards.py`
+  speaker validation (addresses distinct 0x08..0x77, pins distinct
+  0..255, tdm 0..4, sound_function 1..15).
+- Bugs fixed (hakios, speaker.c +5/−2):
+  1. `acf_profiles` formed `acf + offset` for a monitor entry even
+     when `offset` lay past the file end (length clamped to 0, and
+     `acf_monitor` returns on `length < 0x48` before dereferencing,
+     so no bad read — but forming the pointer is UB). The pointer
+     is now formed only when `offset + length` fits the file;
+     otherwise `acf` itself is passed with length 0.
+  2. `acf_monitor` added the vbat row's computed reduction into a
+     `uint16_t` field with a truncating cast. With a small
+     `per_eighth` (derived from the temp rows) and a large |vmax|
+     the sum wrapped to a small reduction, which would let the
+     guard allow more volume than the battery table asks. The sum
+     now saturates at 0xffff. The shipped file's shape (per_eighth
+     ≈149, reductions ≈24) is unchanged.
+- Harness `tmp/work/speaker_audit_test.py` (kept): old form wraps
+  (60000 + 2^31 → ≠0xffff), new saturates; real-file-shape vectors
+  identical. Pre-fix: `verdict: 4 mismatches` exit 1; fixed:
+  `HARNESS ok`, `verdict: ok` exit 0.
+- Host workbench (kernel-view setup in `tmp/work/wbufs`, host cc +
+  ASan/UBSan, NO QEMU): `speaker_driver_test` 45 scenarios ok.
+- Candidates examined, disproven: ACF entry walk — `entry_size /
+  entries ≥ 0x30` and `at + entry_size ≤ size` (u64) bound every
+  per-entry read (name at +4..+20, kind/length/offset at +28..+40)
+  inside the file; Music block `data_length == 4 + 4*count` with
+  `count ≤ 64` checked in the same condition makes the
+  `0x3c + data_length` sum wrap-free, and reads at +0x10/+0x20/
+  +0x24/+0x3c are covered by `length ≥ 0x40`; monitor rows —
+  counts ≤ 8, sizes ≥ 12, `(u64)at + count*size ≤ length` checked
+  before any row read, `per_eighth` division guarded by
+  `less != 0` and `per_eighth > 0`; `volume_at` max
+  15·48+63 = 783 and profiles with `volume_at ≥ 720` refused;
+  `hakios_speaker_volume` adds `volume_at + below` only when
+  `below ≤ 720` (larger clamps first), so no u32 wrap from any
+  caller; monitor averaging indices `looks % 3` with the divisor
+  `looks < 3 ? looks : 3` taken after increment (never 0), first
+  `looks` slots are exactly the written ones; fuse math
+  `icalk/vcalk` are 1000 + sign-extended 10-bit, i.e. 488..1511,
+  guarded `≤ 0` anyway, `8192*icalk` fits int.
+- Rebuild build21: kernel 18421856 B sha256
+  `2887643b5ee49db5348b700ba169faaf925594e0b6bf22d168782580d2074e07`,
+  payload 26908488 B sha256
+  `b366b3c86a8a1cfe9d4d6493fc1c1115999f820664494a16407984ab822106a1`
+  (non-kernel identical asserted, backup
+  `tmp/work/a71.payload.bak-area6speaker` kept), full
+  `boot-test.sh build` EXIT=0 (keys/glue `all checks passed`, fw
+  `listed: 78, disabled: 2`, six `verdict: ok`), candidate
+  `tmp/boot-7f6190f8.img` 8863744 B sha256
+  `7f6190f84fdabb6134c85c3701c83e1497b3fc5cac85640fd55f6cdb4f335ec1`
+  (build20 candidate deleted). Regressions fresh: smemwalk,
+  gmuwalk, frpcmap, cpufreqmap, bootwalk, apfsguard, ufsbench,
+  map, dts, fw all `verdict: ok`; wifi/camera/adreno/init/mpss/
+  adsp/fastrpc/ssc/ufshc/mic/speaker harnesses `HARNESS ok`;
+  `SYSCHECK ok`; darwin_gpt_test ok. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
