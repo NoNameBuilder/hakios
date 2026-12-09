@@ -2992,6 +2992,34 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   either file.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## RTC area-6 audit: count read, carry retry (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/rtc.c` (200 lines);
+  contracts `spmi.h` (read refuses count 0/>8; channels masked
+  & 0x7ff), `boards.py` rtc validation (peripheral id form).
+- Candidates examined, disproven with numbers:
+  - `read_count` uninitialized use: `*carried = problem == NULL
+    && again < b[0]` — C short-circuit means `again`/`b[0]` are
+    never evaluated when either read failed; when
+    `problem == NULL` both reads succeeded and both are defined.
+  - Buffer sizes: `b[4]`/count 4, `again`/count 1, `kind[2]`/
+    count 2 at every call site.
+  - `kind[]` used only after the problem returns at
+    rtc.c:173-176, i.e. only after both reads succeeded.
+  - sysctl accumulation is u64 (`count_at_boot` promoted);
+    `since` is a tick difference read after `read_at` was
+    stored — no wrap; sum cannot overflow u64 in any uptime.
+  - Carry retry mirrors Linux's single re-read: a second carry
+    inside the re-read window (microseconds) is a functional
+    accuracy edge (~≤255 s), not a memory bug; accepted as-is.
+  - Read-only driver: the only bus writes are arbiter read
+    command words.
+- Harness `tmp/work/rtc_audit_test.py` (kept): `HARNESS ok`,
+  `verdict: ok`. Host workbench (kernel-view setup in
+  `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `rtc_driver_test` 14 scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
