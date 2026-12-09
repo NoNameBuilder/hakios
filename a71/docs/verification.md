@@ -6528,3 +6528,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   boot-mkboot-displaydxe.img + FD sha 0e7d27eb). Fixed harness
   to candidate7 (boot-displaydxe7.img, FD db92cd71, payload
   a71-3.payload): verdict ok. Suite now 62/62 verdict ok.
+- Hang audit round 18 (host harnesses, no QEMU): extended
+  display_candidate_diff_test.py — shipped DisplayDxe DEPEX in
+  candidate7 FV == canonical fixed 7-GUID depex (157a5c45,
+  b0760469, 5bef7c41, c1bff82d, ad9aec18, b27ae8b1, 241afae6),
+  publisherless GUIDs absent; FV layout order Clock(1898456) <
+  CPR(2177080) < Display(2780384). SimpleFb FD c7a3a013 FV has
+  92 FFS with CPRDxe and DisplayDxe both ABSENT, ClockDxe present
+  -> Clock entry device-proven, CPR entry never device-proven in
+  any booting image. Harness verdict ok.
