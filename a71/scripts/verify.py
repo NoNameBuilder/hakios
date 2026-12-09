@@ -1292,6 +1292,113 @@ int main(void){
     return 0 if not fails else 1
 
 
+def cmd_devpath(args) -> int:
+    """The loader must not walk a firmware device path past a sanity bound.
+
+    device_path_bytes() walked node lengths with no cap: a malformed length
+    claim walked the loader's reads megabytes past the path allocation, in
+    the normal ufs=2 listing path (ufs_service.c) and the unit-prefix memcmp.
+    Checked by extracting the shipped functions verbatim, compiling on the
+    host with ASan/UBSan, and running exact-size-buffer cases.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  ufs_block.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    mdef = re.search(r"#define DEVICE_PATH_MAX_BYTES \d+u.*", body)
+    mbytes = re.search(r"static uint64_t\ndevice_path_bytes\(const efi_device_path \*dp\)\n\{.*?\n\}\n", body, re.S)
+    mprint = re.search(r"static uint8_t\ndevice_path_print\(uint64_t unit, const efi_device_path \*dp\)\n\{.*?\n\}\n", body, re.S)
+    check(mdef is not None, "DEVICE_PATH_MAX_BYTES bound defined")
+    check(mbytes is not None, "device_path_bytes found")
+    check(mprint is not None, "device_path_print found")
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    check(cc is not None, "host C compiler available")
+    if not (mdef and mbytes and mprint and cc):
+        print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+        return 0 if not fails else 1
+    head = ('#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdint.h>\n'
+            '#include <stdarg.h>\ntypedef struct { uint8_t type, subtype; uint16_t length; } efi_device_path;\n'
+            'static void print(const char *f, ...) { (void)f; }\n')
+    tail = r'''
+static int fails;
+static void chk(const char *name, uint64_t got, uint64_t want){
+  printf("%s %s got %llu want %llu\n", got==want?"ok":"FAIL",name,
+         (unsigned long long)got,(unsigned long long)want);
+  fails += got!=want;
+}
+static uint8_t *dup(const uint8_t *b, size_t n){ uint8_t *p=malloc(n); memcpy(p,b,n); return p; }
+static const uint8_t endnode[4] = {0x7f,0xff,4,0};
+int main(void){
+  { /* well-formed: UFS node (lun 2) + short node + end */
+    static const uint8_t b[] = {3,0x19,6,0, 0,2, 4,1,4,0, 0x7f,0xff,4,0};
+    uint8_t *p = dup(b,sizeof b);
+    chk("wellformed-bytes", device_path_bytes((efi_device_path*)p), 10);
+    chk("wellformed-lun", device_path_print(0,(efi_device_path*)p), 2);
+    free(p);
+  }
+  { static const uint8_t b[] = {0x7f,0xff,4,0};
+    uint8_t *p = dup(b,sizeof b);
+    chk("end-first", device_path_bytes((efi_device_path*)p), 0);
+    free(p);
+  }
+  { static const uint8_t b[] = {4,1,2,0, 0x7f,0xff,4,0};
+    uint8_t *p = dup(b,sizeof b);
+    chk("short-length", device_path_bytes((efi_device_path*)p), 0);
+    free(p);
+  }
+  { /* second node claims 4000 bytes in a 14-byte allocation */
+    static const uint8_t b[] = {3,0x19,6,0, 0,2, 4,1,0xa0,0x0f, 0x7f,0xff,4,0};
+    uint8_t *p = dup(b,sizeof b);
+    chk("oversize-claim", device_path_bytes((efi_device_path*)p), 6);
+    chk("oversize-print-lun", device_path_print(0,(efi_device_path*)p), 2);
+    free(p);
+  }
+  { /* one node exactly at the bound, then end */
+    size_t n = 1024 + 4; uint8_t *p = calloc(1,n);
+    p[0]=4; p[1]=1; p[2]=0x00; p[3]=0x04; memcpy(p+1024,endnode,4);
+    chk("at-bound", device_path_bytes((efi_device_path*)p), 1024);
+    free(p);
+  }
+  { /* one node claiming one past the bound */
+    size_t n = 1025 + 4; uint8_t *p = calloc(1,n);
+    p[0]=4; p[1]=1; p[2]=0x01; p[3]=0x04; memcpy(p+1025,endnode,4);
+    chk("past-bound", device_path_bytes((efi_device_path*)p), 0);
+    free(p);
+  }
+  { /* 100 short nodes: the 64-node cap stops the walk */
+    size_t n = 100*4 + 4; uint8_t *p = calloc(1,n);
+    for (int i=0;i<100;i++){ p[i*4]=4; p[i*4+1]=1; p[i*4+2]=4; }
+    memcpy(p+400,endnode,4);
+    chk("node-cap", device_path_bytes((efi_device_path*)p), 256);
+    free(p);
+  }
+  printf(fails?"%d case(s) failed\n":"all 8 cases\n",fails);
+  return fails!=0;
+}
+'''
+    with tempfile.TemporaryDirectory() as td:
+        c = Path(td) / "t.c"; exe = Path(td) / "t"
+        c.write_text(head + mdef.group(0) + "\n" + mbytes.group(0) + "\n" + mprint.group(0) + tail)
+        r = subprocess.run([cc, "-fsanitize=address,undefined", "-o", str(exe), str(c)], capture_output=True, text=True)
+        check(r.returncode == 0, "extracted device_path functions compile (ASan/UBSan)", r.stderr.strip()[:200])
+        if r.returncode == 0:
+            r = subprocess.run([str(exe)], capture_output=True, text=True)
+            check(r.returncode == 0, "device_path cases (ASan clean)", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr.strip()[:200])
+            if r.returncode != 0:
+                print(r.stdout); print(r.stderr[:2000])
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1348,6 +1455,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src/othercore.c"),
                    help="hakios othercore.c")
     p.set_defaults(func=cmd_loglive)
+    p = sub.add_parser("devpath", help="check device-path walk stays inside its sanity bound")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src/ufs_block.c"),
+                   help="hakios ufs_block.c")
+    p.set_defaults(func=cmd_devpath)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()

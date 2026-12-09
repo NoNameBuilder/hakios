@@ -669,6 +669,50 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `33ed77f42968eeada2ccc2386a5979ece3ce323dcca61a574b7a2e896b4c7715`
   (supersedes `37a372e1…`). DTB caveat unchanged. Not flashed; no device.
 
+## Bootloader device-path walk + DSU zero block size (2026-12-09, area 1)
+
+- Confirmed bug (`ufs_block.c`, `device_path_bytes`): node lengths walked
+  with no bound except 64 nodes — one node claiming 4000 bytes in a 14-byte
+  buffer reads 3994 bytes past it (pre-fix ASan verbatim:
+  `ERROR: AddressSanitizer: heap-buffer-overflow`, `READ of size 1`,
+  `#0 device_path_bytes`, `3994 bytes after 14-byte region`). Reached in
+  the normal `ufs=2` listing (`ufs_service.c:127,128,165`) and the
+  unit-prefix `memcmp` (`ufs_service.c:168-169`), not only in probe mode.
+  Stock DXE paths are well-formed; the bound removes the class anyway.
+- Fix (hakios, local): walk capped at `DEVICE_PATH_MAX_BYTES` 1024
+  (firmware paths are a few dozen bytes): header read only inside the
+  bound, node accepted only if it fits whole; `device_path_print` walks
+  only the returned total. Same cycle, zero guards: `dsu_find` refuses
+  `block_size == 0` (was `% bs` / `at / bs` div-by-zero), `dsu_read`
+  returns `EFI_INVALID_PARAMETER` on `bs == 0` instead of `% bs`.
+- Harness `scripts/verify.py devpath`: extracted functions compiled
+  host-side ASan/UBSan, exact-size buffers. Verbatim: `ok device_path
+  cases (ASan clean) — all 8 cases`, `verdict: ok`. Pre-fix copy:
+  `FAIL device_path cases (ASan clean)`, ASan heap-buffer-overflow above.
+- Other area-1 candidates re-read and disproven this cycle: `dsu_parse`
+  table/extent bounds (u64 casts, `count`/`sector` checked without sum
+  wrap, name compare needs the NUL), `dsu_find` copy-compare
+  (short-circuited `memcmp`, `first_table` sized `DSU_MAX_EXTENTS`),
+  `block_poll` (kept-copies bounds, RAW_GPT `io_lba` wrap guard,
+  subtraction short-circuit), `own_partition` gate (name incl. NUL, both
+  GUIDs, LBA, unit 0, 4096, block count, not RO; subtraction safe by the
+  first clause), `partition_named`/`ufs_name` (NUL within size),
+  `board.dts storage{}` vs docs GPT record: first 2475264, last 31218654,
+  both GUIDs `1B81E7E6-…3335`, write_first 2042368 — all consistent
+  (28743391 blocks). Cosmetic only: `%d` prints u64 LBA/count
+  (`own_partition.c:39`, `ufs_service.c:396,425`; values < 2^31).
+- Loader rebuilt (identity.h unchanged): 93696 B sha256
+  `3e8e99ccdbe2dfaf0315f11c7d9bc4955495dea7c566e6ce2f4b0ead0a209d7c`,
+  UTF-16 `logfs` hits 0. Payload repacked 26908488 B (kernel/cmdline/
+  identity/ramdisk byte-identical), `verify.py payload` `verdict: ok`
+  (108 DIR64). Full `boot-test.sh build`: keys `all checks passed`, fw
+  `listed: 78, disabled: 2` `verdict: ok`, payload/sec/fd/bootimg
+  `verdict: ok`, 0 FAIL lines. New candidate `tmp/boot-cc6aadae.img`
+  8478720 B sha256
+  `cc6aadaec54b57d847e6702d8d481ae340cc16b89f787f7f73e086e64008ffa0`
+  (supersedes `33ed77f4…`). DTB caveat unchanged (2748 B substitute).
+  Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
