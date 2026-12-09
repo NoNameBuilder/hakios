@@ -6280,6 +6280,25 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (8640512 B, FD `3fa55a2b…` + payload `a71-3`), round-trip exact,
   `verify.py fd` ok, `boot_audit_test.py` `FAILURES: none`, `verdict: ok`.
   Device proof pending flash.
+- Candidate 5 device result (user-flashed, TWRP read-only pull): staged log
+  unchanged (`72716e4b…`), zero `LOADER_ALIVE`. So boot hangs before the
+  post-console marker flush — in firmware, HakiShim, or the loader's own
+  console/GOP path (`console_banner` -> ConOut set_mode/output_string runs
+  before that flush; a GOP Blt hang leaves no trace).
+- REA trace of SetMode callees (FUN_7160 SetupPipe FUN_829c, panel init
+  FUN_8118->FUN_17da0, FUN_9830, FUN_8198, FUN_17684 packet send, FUN_e908
+  lcd_id): loops bounded (e908 compare loop caps at 6 tries; 829c counts
+  pipes). No unbounded poll proven. FUN_17684's command-string walk
+  pointer advance not fully verified.
+- Loader entry marker (hakios `2b1ae114`): `efi_main` seeds `LOADER_START`
+  into the log buffer and flushes before `console_banner`. Loader sha256
+  `c7172a41…`. Payload `a71-4` sha256 `327b3c9d…` (only loader swapped vs
+  `a71-3`). Candidate `boot-displaydxe6.img` sha256
+  `f1e102c9b79f6bb230ef222d22ece988e9a9249eba2a44d54edd6bffaa65a395`
+  (8640512 B, same FD `3fa55a2b…`), round-trip exact, `verify.py fd` ok,
+  `boot_audit_test.py` ok. Decision rule: `LOADER_START` present +
+  `LOADER_ALIVE` absent = hang in console/GOP path; both absent = firmware
+  never reached loader. Device proof pending flash.
 - If still black: DisplayDxe dispatches but entry/panel-init fails soft
   (next trace: FUN_6714 MDP init return paths, FUN_6ba4, FUN_7b6c XML parse)
   or CPRDxe omission itself breaks gx_gdsc clock voting (test: restore CPR
