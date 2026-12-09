@@ -1618,6 +1618,90 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `nanc <= MAX_DEPTH` (48), `read_chunk` clamped 4096..4 MiB
   (`:137`), symlink hash bounded by `MAXPATHLEN` ≤ buffer.
 
+## SMEM walks, GMU walk, loader bounds (2026-12-09)
+
+- SMEM allocation walks (`our_item_make` adsp.c/wifi.c, `smem_item_make`
+  mpss.c) advanced `at += sizeof(entry) + padding_header + size` in u32
+  with only `size > header.size` checked: padding_header 0xFFFFFFE0 +
+  size 16 advances exactly 2^32 ≡ 0 (mod 2^32) — infinite re-read of one
+  entry holding the SMEM hardware lock. Fixed: break when the u64 sum
+  passes `header.free_uncached`, mirroring smem.h's read walk. Harness
+  `verify.py smemwalk`: fixed source `verdict: ok`; pre-fix HEAD sources
+  `verdict: 3 mismatches`, EXIT=1.
+- Adreno `step_gmu_firmware` (adreno.c:1787) lacked the file-end check
+  its sibling `step_gmu_space` (:1736-1740) has before copying
+  block.size bytes out of the GMU firmware file. Sequencing made it
+  unreachable (step loop breaks on step failure; skipping step 13 or
+  `adreno_only=14` leaves gmu_firmware NULL), but the copy now carries
+  its own guard: `if (at > gmu_firmware_size) return false;` after the
+  advance. Harness `verify.py gmuwalk`: fixed `verdict: ok`; pre-fix
+  HEAD `verdict: 1 mismatches`, EXIT=1.
+- Kernel rebuilt with both: 18421856 B sha256
+  `aafa1e2ef0f3763cb8f29f70c11f86090d07290c91ada75f112441e9a730107a`
+  (supersedes smemwalk-only `62de23e1…`, itself superseding fastrpc
+  `575a5ab6…`). Swapped into payload round-trip asserted (non-kernel
+  entries byte-identical). Full `boot-test.sh build` build9 EXIT=0:
+  keys/glue `all checks passed`, fw `listed: 78, disabled: 2`, six
+  `verdict: ok`; candidate 8863744 B sha256 `fb759789…` (superseded).
+- Loader (arch/arm64/boot/src) full read, every file, this cycle. Three
+  bounds bugs, one harness (`verify.py bootwalk`: fixed `verdict: ok`;
+  pre-fix HEAD `verdict: 3 mismatches`, EXIT=1):
+  - `block_gpt_fallback` (ufs_service.c) checked the GPT entry table
+    fits BLOCK_BUFFER_SIZE (4 MiB), then read_blocks asked for bytes
+    rounded UP to a media block: bytes just under the limit with a
+    block size not dividing them read past block_buffer. Rounded count
+    now refused past the buffer.
+  - Same pattern in `ufs_check_gpt` (ufs_survey.c, 1 MiB ufs_buffer):
+    rounded read now refused past the buffer.
+  - `run.c` appended every OFF core to `cpu_mpidr[8]` unchecked:
+    harmless only while the platform says cores ≤ 8 (A71 soc.dtsi:
+    `cores = <8>`, so ≤8 entries incl. boot core). Append now stops
+    at 8.
+- Candidates examined in boot/src, disproven with numbers: payload.c
+  `kernel_layout` checks every load command inside sizeofcmds room,
+  segment file part inside entry and ≤ vmsize, vmaddr+vmsize no wrap,
+  entry inside segments — run.c's segment memset/memcpy and pac.c's
+  walks are bounded by it. pac.c `pac_sign_chain` checks
+  `sg->vmsize - off < 8` each step (advance ≥8, no stall/wrap);
+  fixup offsets checked against datasize end before every read
+  (:330 short-circuit order keeps cs ≤ data_end). identity_given.c:
+  length ≤ size-at-36 checked before advance, count ≤128 = array,
+  at>size refused. devicetree.c: dt_room before every write, depth
+  ≤16. ufs_service.c block_poll write gate: part < block_parts_kept
+  (loader-kept copy, not kernel-writable shared page), count ≤
+  BUFFER/block_size, lba+count inside partition, write only to the
+  darwin partition at lba ≥ BLOCK_WRITE_FIRST, RAW_GPT refused.
+  logstore.c compose_logs: klog_len clamped to
+  sizeof(out_buf)-n-KERNEL_PART_ROOM (n ≤32768, no underflow at 2 MiB).
+  othercore.c `kernel_log_believable`: log_head+log_ring ≤64 MiB cap,
+  all four fields inside window, total fits after log_pa. commands.c
+  `oem read`: off/len checked against partition size without adding
+  (off > total, len > total-off), len ≤2 MiB. download.c
+  `download_room`: no host-chosen sum (patch room = resident-at).
+  storage{} in board.dts vs GPT partition 32: type/unique GUID
+  1B81E7E6-…3335, first-lba 2475264, last-lba 31218654, write-first
+  2042368 — verbatim match.
+- Board-driver disproofs same rotation: wifi.c `step_image` refuses
+  `(at|memory_size)&7` (:1641) so word writes exactly fill segments;
+  GLINK INTENT `whole=round8(8+8*param2)` u64, `whole>theirs_size-8`
+  breaks (:2220); camera.c ctab parser: modes ≤16, `at+12<=end`
+  checks, count promoted to 64-bit before multiply; adreno
+  `zap_header`: size 116..PAGE_SIZE checked before reads, exact
+  `52+32*segments+hashes==size`; sta.c channel count clamped
+  CHANNELS_MOST before memcpy (≤8). mpss.c: qrtr length >8192
+  (HAKIOS_QRTR_MAX) refused before padded alloc (:3335), tftp blksize
+  clamped 8..8000, write length ≥4 checked, written_size+n >1 MiB
+  refused before memcpy, IPA rules count ≤64 with size==1+count*173
+  exact, UIM AID ≤32 into ready_aid[33].
+- Full `boot-test.sh build` build10 (loader fixes; kernel unchanged
+  `aafa1e2e…`) EXIT=0: keys/glue `all checks passed`, fw
+  `listed: 78, disabled: 2`, six `verdict: ok`. Candidate
+  `tmp/boot-339e1bbdd259.img` 8863744 B sha256
+  `339e1bbdd259f09793a88f6e5487cace98785fda71476635f1fa84aa48db2cd4`.
+  Superseded build8 candidate deleted. Not flashed; no device.
+  Regression `verify.py smemwalk gmuwalk frpcmap cpufreqmap bootwalk`
+  run singly: all `verdict: ok`, EXIT=0.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

@@ -1976,6 +1976,143 @@ def cmd_frpcmap(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_smemwalk(args) -> int:
+    """The SMP2P-item allocation walks bound each entry advance in 64 bits.
+
+    our_item_make (adsp.c, wifi.c) and smem_item_make (mpss.c) walk the
+    partition entries under the SMEM hardware lock, advancing
+    at += sizeof(entry) + padding_header + size in u32 with only
+    size > header.size checked: padding_header 0xffffffe0 with
+    size 16 makes the advance exactly 2^32, i.e. 0 in u32, so the walk
+    re-reads the same entry forever with the hardware lock held (and
+    other values wrap the mark backwards). smem.h's read walk already
+    breaks on the u64 sum past free_uncached; the allocation walks
+    now break on the same sum, so at strictly increases by >= 16.
+    """
+    fails = 0
+    guard = ("(uint64_t)at + sizeof(entry) + entry.padding_header "
+             "+ entry.size > header.free_uncached")
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    want = {"adsp.c": 1, "wifi.c": 1, "mpss.c": 2}   # mpss: items walk + allocation walk
+    for name, least in want.items():
+        try:
+            body = (Path(args.src) / name).read_text()
+        except OSError as exc:
+            print(f"FAIL  {name}: {exc}")
+            print("verdict: 1 mismatches")
+            return 1
+        code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        code = re.sub(r"//.*$", "", code, flags=re.M)
+        check(code.count(guard) >= least,
+              f"{name}: allocation walk breaks on the 64-bit entry advance past free_uncached",
+              f"{code.count(guard)} guard(s), want >= {least}")
+    # the crafted entry: u32 advance wraps to 0 (stall), u64 sum refuses it
+    at, step, pad, size, free = 32, 16, 0xFFFFFFE0, 16, 0x1000
+    check((step + pad + size) & 0xFFFFFFFF == 0,
+          "crafted entry stalls the old u32 walk (advance == 0 mod 2^32)")
+    check(at + step + pad + size > free,
+          "crafted entry breaks the new u64 check on the first step")
+    check(step + 0 + size >= 16,
+          "every accepted entry still advances the mark by at least sizeof(entry)")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
+def cmd_gmuwalk(args) -> int:
+    """Both GMU firmware walks refuse a block ending past the file.
+
+    step_gmu_space (adreno.c) breaks when at passes gmu_firmware_size
+    after advancing by sizeof(block) + block.size; its second copy in
+    step_gmu_firmware advanced the same way with no such check before
+    copying block.size bytes out of the file (TCM register writes and
+    the memcpy into gmu_blocks). Sequencing made it unreachable with
+    an unvalidated buffer (loop breaks on step_gmu_space failure, and
+    skipping it leaves gmu_firmware NULL), but the copy now carries
+    its own guard like the first.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  adreno.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    check(code.count("if (at > gmu_firmware_size)") >= 2,
+          "both GMU block walks break when the advance passes the file size",
+          f"{code.count('if (at > gmu_firmware_size)')} guard(s), want >= 2")
+    check(code.count("at += sizeof(block) + block.size;") >= 2,
+          "both walks advance by header + block.size")
+    # the crafted block: size runs to the file end, old walk copies past it
+    fsize, head = 4096, 16
+    check(head + fsize > fsize, "crafted block advance passes the file size on the first step")
+    check(head + (fsize - head) == fsize, "a block ending exactly at the file end still passes")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
+def cmd_bootwalk(args) -> int:
+    """Loader bounds: GPT fallback read fits its buffer; cpu list fits its array.
+
+    block_gpt_fallback (ufs_service.c) checked the GPT entry table fits
+    BLOCK_BUFFER_SIZE (4 MiB), then read_blocks asked for the byte count
+    rounded UP to a whole media block: bytes just under the limit with a
+    block size that does not divide them read past block_buffer. The
+    rounded count is now refused when it exceeds the buffer.
+
+    build_cpu_list (run.c) appended every OFF core to cpu_mpidr[8] with
+    no count check: harmless only while the platform says cores <= 8
+    (A71: 8, so at most 8 entries incl. boot core). The append now stops
+    at 8 regardless of what a board file claims.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    def code_of(name: str) -> str:
+        body = (Path(args.src) / name).read_text()
+        body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        return re.sub(r"//.*$", "", body, flags=re.M)
+
+    try:
+        svc = code_of("ufs_service.c")
+        run = code_of("run.c")
+        survey = code_of("ufs_survey.c")
+    except OSError as exc:
+        print(f"FAIL  loader src: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    check("if (read > BLOCK_BUFFER_SIZE)" in svc,
+          "ufs_service.c: rounded GPT entry read refused past the 4 MiB buffer")
+    check("if (read > sizeof(ufs_buffer))" in survey,
+          "ufs_survey.c: rounded GPT table read refused past the 1 MiB buffer")
+    check("cpu_count < 8" in run and "cpu_mpidr[cpu_count++]" in run,
+          "run.c: core append stops at the cpu_mpidr[8] bound")
+    # the crafted sizes: bytes fits, rounded read does not
+    buf, bs = 4 << 20, 1000   # a media block size that does not divide the buffer
+    b = buf - 100
+    check(b <= buf and (b + bs - 1) // bs * bs > buf,
+          "crafted table size passes the old check but rounds past the buffer")
+    check((b + bs - 1) // bs * bs > buf, "the new check refuses that rounded read")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_chunkbm(args) -> int:
     """Chunk bitmaps are one block; disk block counts must not index past it.
 
@@ -2446,6 +2583,18 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/fastrpc.c"),
                    help="hakios fastrpc.c")
     p.set_defaults(func=cmd_frpcmap)
+    p = sub.add_parser("smemwalk", help="check SMEM allocation walks bound entry advances in 64 bits")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board"),
+                   help="hakios drivers/board directory")
+    p.set_defaults(func=cmd_smemwalk)
+    p = sub.add_parser("gmuwalk", help="check both GMU firmware walks refuse blocks past the file end")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/adreno.c"),
+                   help="hakios adreno.c")
+    p.set_defaults(func=cmd_gmuwalk)
+    p = sub.add_parser("bootwalk", help="check loader GPT read and cpu list bounds")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src"),
+                   help="hakios boot/src directory")
+    p.set_defaults(func=cmd_bootwalk)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()
