@@ -5710,6 +5710,45 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   PPI27 runtime delivery, exec EFAULT root cause (numeric errno from
   rebuilt init on device). Candidate `7e4f5dd0…` unchanged.
 
+## Device session — TWRP pulls + candidate flash (2026-12-09)
+
+- Attached device verified before any action: `adb devices` =
+  `RZ8N71R3BSA recovery` (A71 only; no other device attached, nothing
+  else touched). TWRP root shell (`uid=0`), kernel 4.14.190.
+- GPT pulled read-only from live device (`dd /dev/block/sda`, first
+  40 blocks + backup blocks, saved `artifacts/android/gpt-head.bin` /
+  `gpt-tail.bin`): header `EFI PART`, header-size 92, header CRC ok,
+  **36 entries** × 128 B (answers the owed entry-count question),
+  entries CRC ok. Entry 31: name `userdata`, type GUID =
+  unique GUID = `1b81e7e6-f50d-419b-a739-2aeef8da3335`, first 2475264,
+  last 31218654, 28743391 blocks — matches board.dts storage{} and
+  `firmware/a71/darwin.json` exactly on the real device. Backup GPT
+  header present (LBA 31218687) but its entry blocks read zeroed on
+  this unit; primary GPT is CRC-valid and authoritative.
+- Live DT pulled read-only (`tar /sys/firmware/devicetree/base`,
+  22700 entries, saved `artifacts/android/dt.tar`). Panel ground
+  truth recovered: node
+  `soc/qcom,mdss_mdp@ae00000/ss_dsi_panel_S6E3FA9_AMB667UM06_FHD`,
+  timing `fhd`: width 1080, height 2400, framerate 60, h-pulse 121,
+  h-front 120, h-back 122, v-pulse 2, v-back 16, v-front 248
+  (the previously missing panel reference is now on disk in DT form).
+  Fresh `/proc/last_kmsg` (16686 lines) saved
+  `artifacts/android/last_kmsg.txt`.
+- Boot partition before flash: first 2164 blocks sha256
+  `253981fe…` — NOT the hang-fix candidate (candidate was not on
+  device yet). Stock recovery image on host:
+  `a71-work/boot-stock-a715f.img` sha256 `85ffbaad…` (64 MiB).
+- Flash (candidate `7e4f5dd0…`, harness-passed, standing approval):
+  pushed to device `/tmp/boot.img`, on-device sha256 matched
+  `7e4f5dd0cdeeac7e…` before write; `dd bs=4096 conv=fsync` to
+  `/dev/block/by-name/boot` (2164 blocks, 8863744 B); on-device
+  readback sha256 `7e4f5dd0…` match; host pull-back `cmp`
+  byte-identical (`READBACK_BYTE_IDENTICAL`).
+- Reboot NOT performed by assistant. User manual reboot owed;
+  expected evidence: sec_log line `connect: ramdisk storage already
+  connected, skipping full connect` then `config:` line (logo pass),
+  plus numeric execve errno / `--time--` completion if reached.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
