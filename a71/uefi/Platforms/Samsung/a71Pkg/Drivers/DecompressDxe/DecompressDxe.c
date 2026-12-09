@@ -75,16 +75,31 @@ Decompress (
   IN     UINT32                   ScratchSize
   )
 {
+  UINT32  NeededDestination;
+  UINT32  NeededScratch;
+  EFI_STATUS  Status;
+
   if ((Source == NULL) || (Destination == NULL) || (Scratch == NULL)) {
     return EFI_INVALID_PARAMETER;
   }
 
   //
-  // This MdePkg UefiDecompressLib is the legacy 3-argument form; it reads the
-  // uncompressed size from the Tiano header, so DestinationSize is unused here.
+  // The legacy 3-argument UefiDecompress() writes exactly the size its
+  // Tiano header declares and never sees DestinationSize or ScratchSize:
+  // a caller that undersized either buffer would be overrun silently.
+  // Ask the header first (bounded by SourceSize) and refuse any buffer
+  // smaller than the header needs. Our one caller already checks this
+  // way; the protocol must not rely on every caller doing so.
   //
-  (VOID) SourceSize;
-  (VOID) DestinationSize;
+  Status = UefiDecompressGetInfo (Source, SourceSize, &NeededDestination, &NeededScratch);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if ((NeededDestination > DestinationSize) || (NeededScratch > ScratchSize)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
   return UefiDecompress (Source, Destination, Scratch);
 }
 

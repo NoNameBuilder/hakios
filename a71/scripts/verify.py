@@ -1591,6 +1591,49 @@ def cmd_loaderfmt(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_decompress(args) -> int:
+    """DecompressDxe must refuse buffers smaller than the Tiano header needs.
+
+    The MdePkg legacy UefiDecompress() takes no sizes: it writes exactly
+    the header's declared output size. The wrapper used to cast
+    DestinationSize/ScratchSize away unused, so a caller that undersized
+    either buffer was overrun silently. The one real caller
+    (UniXNURamDiskDxe) pre-validates DestinationBytes against its chunk
+    geometry, but the protocol must not depend on that. The wrapper now
+    calls UefiDecompressGetInfo() (itself bounded by SourceSize) before
+    decompressing and refuses undersized destination or scratch.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  DecompressDxe.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    m = re.search(r"EFIAPI\s*\nDecompress\s*\(.*?\n\}\n", code, re.S)
+    check(m is not None, "Decompress() found")
+    if m:
+        fn = m.group(0)
+        gi = fn.find("UefiDecompressGetInfo (Source, SourceSize")
+        dc = fn.find("UefiDecompress (Source, Destination, Scratch)")
+        check(0 <= gi < dc, "header sizes asked before decompressing")
+        check("NeededDestination > DestinationSize" in fn,
+              "undersized destination refused")
+        check("NeededScratch > ScratchSize" in fn, "undersized scratch refused")
+        check("(VOID) DestinationSize" not in fn and "(VOID) SourceSize" not in fn,
+              "no size argument cast away unused")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_devpath(args) -> int:
     """The loader must not walk a firmware device path past a sanity bound.
 
@@ -1859,6 +1902,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src"),
                    help="hakios loader source directory")
     p.set_defaults(func=cmd_loaderfmt)
+    p = sub.add_parser("decompress", help="check DecompressDxe refuses undersized buffers")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[1] / "uefi/Platforms/Samsung/a71Pkg/Drivers/DecompressDxe/DecompressDxe.c"),
+                   help="DecompressDxe.c")
+    p.set_defaults(func=cmd_decompress)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()
