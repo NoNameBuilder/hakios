@@ -1850,20 +1850,79 @@ numeric execve errno). Fresh disassembly of the built kernel
 
 No code changed; candidate unchanged.
 
-## Area 5 partial — init/libmini test sections (2026-12-09)
+## Area 5 audit — init/libmini/var_store, full inventory (2026-12-09)
 
-Read this cycle: init.c `test_processes` (525–594: fork/execve child with
-numeric errno print, pipe child), `test_time` (2384–2396), `configure_inject`
-(4 KiB buffer, truncation handled by returning early reads), `configure_vnodes`,
-main tail (2465–2519), and libmini `usleep` (mini.c:171–190).
-`usleep` is a documented busy-wait on `gettimeofday` until PPI27 delivery is
-proven (`ponytail:` comment in source): so a passing `--time--` line on device
-proves CNTV/gettimeofday only, NOT timer interrupts — the real proof still
-needs a select/nanosleep timeout wait on device.
-Unread this cycle, listed honestly: init.c lines 341–524, 595–2264,
-2295–2383, 2520–2522; stage0.c (41), child.c (20), var_store.c (2270),
-mini.c/mini.h remainder beyond usleep. These were covered in earlier cycles'
-records where noted there; a full re-read remains owed.
+Read in full this cycle: `init/init.c` (2522 lines, every range),
+`init/var_store.c` (2270), `init/stage0.c` (41), `init/stage0dsu.c` (50),
+`init/child.c` (20), `lib/libmini/mini.c` (644), `mini.h` (202), `start.S` (60).
+Call chains followed into `syscalls.master` (xnu tree) for every number in
+mini.h: harness `tmp/work/syscall_check.py` (kept) — `checked 54 mini.h
+numbers; mismatches: 0`, `SYSCHECK ok`, plus start.S fork=2/pipe=42.
+
+Bugs fixed (hakios local, init only; kernel entry byte-identical in payload):
+
+1. `var_store.c:390` `parse_number` (watch seconds) accumulated in signed
+   `long` with no saturation — signed overflow UB. Pre-fix, extracted verbatim
+   from HEAD and compiled with `-fsanitize=undefined`: `runtime error: signed
+   integer overflow: 999999999999999999 * 10 cannot be represented`, values
+   `200376420520689663` and `2147483648` (casts to INT_MIN in the caller).
+   Now saturates at INT_MAX, mirroring init.c's own `parse_number`.
+2. `init.c:1134` `var_apfs_format` size check multiplied in u64:
+   `dev_blocks * dev_bs < head.blocks * 4096` wraps for head.blocks ≥ 2^52.
+   Now `dev_blocks > UINT64_MAX / dev_bs || head.blocks > dev_blocks * dev_bs
+   / 4096` (short-circuit order keeps the division safe).
+3. `init.c:1151` run check `run[0] + run[1] > head.blocks` wraps in u64
+   (run=(2^64−1,10) passed). Now
+   `run[0] > head.blocks || run[1] > head.blocks - run[0]`.
+
+Harness `tmp/work/init_overflow_test.py` (kept, compiles the extracted real
+`parse_number`): `HARNESS ok`, all saturation vectors pass, old multiplying
+forms shown to admit crafted values, new forms refuse; `verdict: ok` EXIT=0.
+Rebuild: init/child/stage0/var_store recompiled (xnu-clang, build.sh flags),
+unixthread.py converted, `mk-ramdisk-userdata.py` (8388608 B = Boot 4194304 +
+small 4194304, OK), `repack-userdata.py` asserted kernel identical, payload
+26908488 B sha256 `73375d75…`. Full `boot-test.sh build` EXIT=0 (build11):
+candidate `tmp/boot-f6db709e.img` 8863744 B sha256
+`f6db709e32fe56969bc4cbb3b647b2a0349edc9230490c44889383a46f2b9d44`, all
+`verdict: ok` lines. Regressions fresh: `smemwalk`, `gmuwalk`, `frpcmap`,
+`cpufreqmap`, `bootwalk`, `apfsguard` — each `verdict: ok`.
+
+Candidates examined and disproven this cycle (numbers):
+- `var_store out_flush(last)` padding into a BUFFER-sized mmap: BUFFER is
+  4 MiB, a multiple of BLOCK 4096, so padding from `buffered ≤ BUFFER` stops
+  at ≤ BUFFER; index stays inside (var_store.c:541–543, 2207).
+- bplist walk (`bplist_open/object/count/drop_old_date`): table bound
+  `objects ≤ (len−32−table)/offset_size` keeps every offset-table read
+  `< len−32`; `count ≤ 0xffffff` caps key/value walks;
+  `values + count*rs ≤ table` checked before any move; delta =
+  head−new_head+2·rs cannot underflow — extended encoding is monotonic in
+  count, so head ≥ minimal-for-count ≥ new_head for count−1; exponent shift
+  `mantissa >> (52−exponent)` runs only when 0 ≤ exponent ≤ 40 (known gate).
+- Every getdirentries walk guards `d_reclen == 0` (init.c ×7 sites,
+  var_store.c gather_names/ls). A reclen past the remaining bytes ends the
+  walk (`at < n` test) without dereferencing past the record; name reads rely
+  on the kernel NUL-terminating within the record, same trust as
+  `listxattr` name iteration in pack_xattrs.
+- `whole_path` (var_store.c:1361): len < 1010 keeps
+  `path[13+len] ≤ 1022 < MAX_PATH 1024`; `..` check indexes `relative[i+2]`
+  only when `i+2 < len` (short-circuit at `i+2 == len`).
+- `mount_cryptex` buffers: at[64] holds the 31-char prefix + OS/App; spec[200]
+  holds devpath ≤ 95 + ",c=1"; what[200] worst ≈ 19+99+6+34 < 200 for the two
+  real callers. `in_image`/`join` refuse (empty string) past their static
+  buffers instead of truncating.
+- libmini printf: `digits[24]` holds u64 decimal (20) + sign; width overflow
+  needs a format literal with a ≥10-digit width — every caller's formats are
+  literals with widths ≤ 8 (grep of init/var_store).
+- `usleep` is a documented busy-wait on gettimeofday (`ponytail:` at
+  mini.c:164): a passing `--time--` on device proves CNTV/gettimeofday only,
+  NOT PPI27 delivery. Runtime timer proof still owed on device.
+- mini.h `struct stat` layout is used by every stat read in init/var_store;
+  host cannot prove it against the kernel — the pattern-file test on a device
+  boot is the proof. Listed, not claimed.
+
+Still unproven (device): all of the above runtime paths, execve EFAULT
+numeric errno (init prints it at init.c:539), PPI27 delivery, var_store
+save/load round-trip on flash (ufs_write gate), var_apfs format path.
 
 ## Not verified
 
