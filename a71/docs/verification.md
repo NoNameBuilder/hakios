@@ -6572,3 +6572,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   exercised by PmicDxe init in every booting SimpleFb image,
   so arbiter transaction terminates on this hardware.
   Harness gained PE32==stock checks, verdict ok.
+- Hang audit round 24 (host objdump xbl.elf): XBL function
+  0x1484fde4 does smem_get_addr(473) then smem_alloc(473,0x3000)
+  if null (spin only if alloc also fails), then ULog append via
+  0x1486fb40. Called by wrappers 0x14851074/0x14851238 from XBL
+  CPR rail-init 0x148500e4 (rail ids 0x100/0x101/0x102/0x103/
+  0x400/0x401), reached via op-thunk table slot @0x14843580.
+  XBL+AOP run before abl/UEFI in every boot on this phone, so
+  SMEM item 473 is allocated (XBL) and populated (AOP stock
+  flow) before CPRDxe executes: FUN_35d4 null-return deadloop
+  in CPR FUN_3a70 eliminated. Remaining CPR suspect: FUN_2c6c
+  measurement range match only.
