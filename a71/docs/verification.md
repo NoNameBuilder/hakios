@@ -4753,6 +4753,75 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build28 candidate remains
   current.
 
+## Area 1 fresh audit: bootloader loader (2026-12-09)
+
+- Inventory: every file of the loader read in full this cycle —
+  `loader.c`, `efi.h`, `identity.h` (generated), `src/*.c` all 28,
+  `src/conventions.h`, `src/platform.h`, `src/xnu.h`, `src/block_page.h`
+  (pre-checkpoint read, unchanged), `build.sh`, `mkboot.py`,
+  `mkidentity.py`, `mkpayload.py`, `dts/a71/board.dts` storage{},
+  `dts/a71/board.toml`, boards.py storage schema/validation/gen, and
+  the generated `platforms.h`/`board_table.h`. No unread files.
+- Bugs fixed (hakios `db0dd004`, +36/−2):
+  1. `dsu_read` (dsu_place.c) passed a piece cut at a mid-block extent
+     end to `read_blocks` in non-whole blocks. Simulated old pieces for
+     extents [(16,7),(1000,16)] sectors, bs 4096: `[(8192, 3584),
+     (512000, 4608)]` — 3584 % 4096 != 0. Now pre-validates every piece
+     boundary before reading, mirroring `dsu_write`.
+  2. `oem dsu load` inline loop (dsu.c) had the same piece defect
+     (simulated first piece 3584) and its misaligned-extent FAIL
+     returned without clearing `resident_rd_size`, leaving a stale
+     image claimed resident. Pre-check added; reset before the loop.
+  3. `pac.c` MULTI-chain gate formed `&cs->page_start[idx]` (idx up to
+     65535, i.e. up to ~131110 B past `cs`) before checking bounds.
+     Now offset-form; brute-force gate equivalence old==new for all
+     idx 0..65535 sampled with cs_size/avail corners.
+- Candidates examined and disproven with numbers: `kernel_layout`
+  gates (cmdsize >= 8, %8, <= end-at; segment >= 72) close every pac
+  walk (`find_segment`, section room subtraction); `parse_payload`
+  entry-vs-remaining and text NUL checks; DT writer overflow latch +
+  depth cap 16; `choose_window` exclusion without sums;
+  `block_start`/`block_gpt_fallback` parts caps (160, trailing-unit
+  appends exactly fit), CRCs verified; write gate (`part ==
+  block_write_part`, lba >= 2042368, kept-table bounds);
+  `block_is_darwin` GUIDs/LBA/unit/block_size/read-only all refused
+  otherwise; `logstore` compose caps; `dsu_extents` total bound
+  4096 extents x 229907128 sectors x 512 = 482234079379456 < 2^64;
+  `identity_from_blob` at<=size invariant; identity.h props in bounds
+  (root 7/100 B, product 52/368 B, camera 31/124 B, offsets
+  sequential); ufs_survey super gate short-circuits before header
+  deref and 16384 tables cap bounds dumps inside the 256 KiB buffer;
+  `ufs_hash_partition` want % bs == 0 for bs 512/1024/4096.
+- Storage chain verified end to end: board.dts storage{} ==
+  generated platforms.h `.own` == board_table.h `.storage`:
+  first 2475264, last 31218654, write_first 2042368, blocks
+  28743391. Both GUIDs `1B81E7E6-F50D-419B-A739-2AEEF8DA3335` in
+  type and unique slots, as recorded from sgdisk partition 32
+  (`docs/darwin-root.md`); if that record is wrong the write gate
+  refuses, never writes — re-pull owed with device.
+- Residuals accepted: `oem dsu load` final round-up can read < 1
+  block past `want` (bounded by RESIDENT_RD_RESERVE); `run.c`
+  `loader_return_after=` parse has no token boundary check (payload-
+  trusted, cosmetic); media `last_block` near 2^64 from lying
+  firmware bounded by `read` deriving from capped `bytes`.
+- Harness `tmp/work/boot_audit_test.py` (kept): pre-fix EXIT=1 with
+  exactly the 3 source asserts failing; post-fix verbatim
+  `FAILURES: none`, `verdict: ok`. Host test
+  `workbench/tools_test.py` BOOT_LINE_LENGTH compare: `Ran 1 test`,
+  `OK` (TMPDIR in project tmp, no QEMU anywhere).
+- Rebuild: loader built clean (94208 B, sha256 `ae8d2f81...5477`),
+  swapped into a71.payload via `tmp/work/swap_loader.py` (non-loader
+  entries byte-identical asserted; backup
+  `tmp/work/a71.payload.bak-area1boot`). Payload 26908968 B sha256
+  `8b3ef349...bd3`; kernel entry unchanged `058e7139...fd6`.
+  First `boot-test.sh build` correctly refused: `FAIL loader in the
+  payload equals loader.efi on disk — payload 93ea27d1fe4e4a04`
+  (UniXNU packs a71.payload verbatim; the swap is the step that
+  refreshes it). Second build EXIT=0, all steps `verdict: ok`,
+  boot.img 8863744 B sha256
+  `5f2f6d58ced59fb2bacc61dd1c1e6e473403f0363c5fb2f6797aef7eab5298cd`
+  at `tmp/boot-5f2f6d58.img`; build28 candidate deleted.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
