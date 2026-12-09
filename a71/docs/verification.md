@@ -5749,6 +5749,60 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   connected, skipping full connect` then `config:` line (logo pass),
   plus numeric execve errno / `--time--` completion if reached.
 
+## Area 1 pass 4 — full-screen console + persisted panic log (2026-12-09, device-driven)
+
+- Device evidence that forced this pass: candidate `7e4f5dd0…` booted
+  past the UniXNU logo (skip-connect line seen in sec_log), kernel ran
+  and panicked far in; user saw the loader's returned-log echo in a
+  small centered text patch (not full screen) and the panic text
+  existed nowhere else: the loader's log partition (`logdump`, the
+  conventions.h default) does not exist on the A71 GPT (32 entries,
+  pulled live this session), so `find_log_partition` returned NULL and
+  `write_logs` only echoed. TWRP RAM recovery also impossible (no
+  /dev/mem, /dev/kmem ENODEV under TWRP kernel) — that boot's panic
+  text is lost; this pass makes the next one recoverable.
+- Fix 1, full screen (`arch/arm64/boot/src/console.c`, hakios
+  `f1f5195f`): firmware GraphicsConsole starts at its spec mode
+  (80x25/80x50, centered; Mu_Basecore GraphicsConsole.c appends the
+  max-columns×max-rows mode last). New `console_fullscreen()` queries
+  every SimpleTextOut mode once at banner time and selects the
+  largest cols×rows. Applies to loader output and to the returned
+  kernel-log echo (same ConOut).
+- Fix 2, log persistence (`src/conventions.h` +
+  `src/logstore.c`, same commit): new `LOG_PARTITION_OFFSET`
+  (default 0, block-aligned) added to every log offset/size guard;
+  `echo_kernel_log()` factored out and now also called when the
+  UEFI-transfer-list gate refuses the write and when the size guard
+  refuses, so a refused write never hides a panic. A71 loader built
+  with `-DLOG_PARTITION=u"boot" -DLOG_PARTITION_OFFSET=0x3000000ULL`:
+  staged log at boot-partition 48 MiB (blocks 12288.., ≤2 MiB), panic
+  log at +2 MiB (≤1 MiB), all inside the 64 MiB partition and past the
+  8863744 B image end. Built loader sha256 `62d232c6…` (94720 B,
+  verified `boot` name embedded, no `logdump`), swapped into payload
+  (non-loader entries byte-identical), full `boot-test.sh build`
+  EXIT=0 (6× `verdict: ok` + bootimg ok). New candidate sha256
+  `7817ab83ff0197d0fab2dcdc532788f4598b4eaba432e759fa4ac10ed18a66c2`
+  at `/home/signalss/boot.img` + `tmp/boot-7817ab83.img`.
+- Harness: `boot_audit_test.py` pass-4 section (offset default,
+  panic/staged offset uses, guard arithmetic, echo call count = 3,
+  fullscreen pick + ordering, 48 MiB + 3 MiB ≤ 64 MiB, image < offset,
+  built-loader name) `FAILURES: none`, `verdict: ok`. Regressions
+  fresh: uefi/darwin/timer_exec/init/hang audits + init_overflow all
+  `FAILURES: none`/`verdict: ok`.
+- Device: A71 `RZ8N71R3BSA` re-verified in TWRP; cold-cache UFS read
+  after drop_caches: 8 MiB in 0.061 s = 131 MB/s (real flash; earlier
+  430 MB/s was page cache). Candidate flashed by dd to
+  `/dev/block/by-name/boot`, on-device sha256 match, host pullback
+  `cmp` byte-identical (`READBACK_BYTE_IDENTICAL`). Reboot not
+  performed by assistant. Next boot owed evidence: full-screen logs;
+  after any panic, boot-partition blocks 12288.. hold staged log and
+  12800.. hold panic log for TWRP `dd` pull.
+- Still unproven: the kernel panic's root cause (that boot's text is
+  lost); whether the UEFI transfer-list gate (`hc_list_is_uefis`)
+  passes after a kernel panic on device — if it refuses, the echo
+  still shows fullscreen but the tail copy stays stale (check the
+  `log: NOT WRITTEN` line in the staged log / on screen).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
