@@ -95,6 +95,9 @@ dsu_command(char *cmd)
 
 			if (want - got < n) {
 				n = (want - got + bs - 1) / bs * bs;
+				if (n > left) {
+					n = left;   /* (the round-up must not pass the extent's end: left -= n below) */
+				}
 			}
 			if (EFI_ERROR(data->read_blocks(data, data->media->media_id, start / bs, n, dest + got))) {
 				print("dsu: read failed at sector %x\n", start / 512);
