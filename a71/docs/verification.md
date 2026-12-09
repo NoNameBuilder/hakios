@@ -3054,6 +3054,40 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `verdict: ok`. No workbench test exists for hid.c.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Bench area-6 audit: membench/cpuload math (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/bench.c` (238 lines).
+  No device touched; boot-arg gated (`membench=`, `cpuload=`).
+  `workbench/bench_test.py` tests the unrelated host `bench`
+  tool, not this driver — not run for this file.
+- Candidates examined, disproven with numbers:
+  - `memory_bench` divisions by `ns[0..2]`: each sums 4 rounds
+    of 32 MiB ops; even at an impossible 100 GB/s one round is
+    ≥335,544 ns, so the accumulated ns is never 0 on any real
+    clock. (Sibling `bench_all` divisions are ternary-guarded;
+    ARM64 has no divide instruction — compiler-rt's unsigned
+    divide returns 0 on a zero divisor rather than trapping.)
+  - `load_thread` percent division by `(now−then)`:
+    `cpuload=` start refuses 0, so the delay is ≥1 ms and
+    `now−then` ≥1 ms of ticks > 0. `busy ≤ now−then` by
+    construction, percent ≤100.
+  - `load_thread` line build: prefix ≤25 chars; per-core entry
+    worst " 255:100" (8 chars) appended only when
+    `at < sizeof−12`, keeping the snprintf size ≥13 — no
+    truncation, no size underflow.
+  - Array bounds: bench threads capped by
+    `MIN(num_cpus, BENCH_THREADS)`; load loop bounded by
+    `num_cpus && MAX_CPUS` for `idle_before[MAX_CPUS]`.
+  - Read sweeps step 8 u64 over 16/32 MiB (64 B multiples):
+    the last element ends exactly at `end`.
+  - Partial `kmem_alloc` unwind frees the first buffer iff
+    `a != 0`; `bench.core/ns` reads in `bench_all` happen
+    after the release-incremented `done` counter (acquire
+    load), so writes happen-before reads.
+- Harness `tmp/work/bench_audit_test.py` (kept): `HARNESS ok`,
+  `verdict: ok`.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
