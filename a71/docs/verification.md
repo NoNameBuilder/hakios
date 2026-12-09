@@ -6756,3 +6756,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   guarded used+8+namelen+vlen<=XPACK, 64-bit sums); mini
   _exit/usleep for(;;) are exit/deadline loops by design.
   init_audit_test.py extended, verdict ok.
+- Ramfs shared-mmap flake, fresh host trace (no fix on guess):
+  pread visibility depends on ubc_msync PUSHDIRTY in
+  ramfs_read -> memory_object_lock_request RETURN_DIRTY, dirty
+  test = vmp_dirty || pmap_is_modified (memory_object.c:133).
+  Eliminated by code reading: (1) ramfs_pageout EAGAIN try-lock
+  path is daemon-only (hakios_vm_privileged = TH_OPT_VMPRIV,
+  osfmk/arm64/vm_bsd.c:16); the pread caller blocks and copies.
+  (2) pmap_enter applies pp_attr_bits unconditionally after
+  commit (arm/pmap/pmap.c:6547), not dropped on existing-PTE
+  update. (3) MODFAULT write upgrade sets PP_ATTR_MODIFIED in
+  arm_clear_fast_fault (pmap.c:8454); direct write enter sets
+  it at pmap.c:6166. Remaining unproven area is 4K-in-16K
+  sub-page enter semantics only; needs device repeat-boot
+  statistics. No change made.
