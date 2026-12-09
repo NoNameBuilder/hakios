@@ -6904,3 +6904,36 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   DAT_d4ec=0 always (FUN_3184 stub). DAT_d4f4=FUN_3120 via ChipInfoDxe
   DAL dev 0x0200006f entry9, fallback 0. Missing inputs to close:
   SMEM473 per-rail rows + this unit's fuse return. Host-exhausted.
+- STOCK FVMAIN EXTRACTED FROM xbl.elf (host, decisive): xbl FV at
+  535472 carries type-11 file 9E21FD93-9C72-4C15-8C4B-E77F1DB2D792
+  (1824658 B) whose first section is GUID-defined gzip
+  (1D301FE9-BE79-4353-91C2-D23BC959AE0C, dataoff 24) -> 5932488 B FV,
+  104 files (79 type7 drivers, 23 type2, DxeCore, 1 app). Saved
+  tmp/work/xbl-fvmain.bin. Module diff vs our FVMAIN: 68 common,
+  36 stock-only (SamsungDxe Chg/Muic/Ccic/RidAdc/GpioExp, Qcom
+  VariableDxe, FvSimpleFileSystem, QcomWDog + EDK2 variants),
+  24 ours-only (generic EDK2 set). DisplayDxe file present
+  (4138022F..., 323806 B); its stock DEPEX section decoded: same 9
+  PUSH GUIDs as Binaries depex, incl. publisher-less A966CC4F /
+  47861DFF (occur only in that DEPEX stream in whole stock FV).
+- CORRECTION to DEPEX root-cause theory (devices e35986c8): DisplayDxe
+  is in APRIORI in stock (idx 62/73) and in cand7/cand8 (idx 62/72).
+  EDK2 Dispatcher.c:1434 sets Apriori drivers Dependent=FALSE,
+  Scheduled=TRUE: DEPEX is never evaluated for them. The 7-GUID
+  depex rewrite is therefore dispatch-neutral (harmless, kept);
+  cand5/cand7 black cause is NOT DEPEX non-dispatch.
+- APRIORI DIFF (stock 73 vs cand8 72): CPRDxe (1B52138D...) is NOT in
+  stock apriori (module present in stock FV, DEPEX-dispatched after
+  apriori queue). Ours had CPRDxe forced apriori at idx 22, right
+  after ClockDxe, before TLMM/SPMI/Pmic/GpioExp init the apriori
+  queue runs later in stock — CPR entry deadloops if gx_gdsc
+  acquire fails, so forced early dispatch is a real deviation.
+  FIX: removed CPRDxe INF from canonical APRIORI.inc only (DXE.inc
+  module line kept after ClockDxe); reinstall identical (diff -rq
+  clean); FD rebuilt fdbuild.sh EXIT=0.
+- CANDIDATE 9 (verified host-side, NOT flashed): boot-displaydxe9.img
+  = mkboot(new FD a2fec53d... + payload a71-5 unchanged + stock DTB).
+  verify.py fd verdict ok; verify.py bootimg verdict ok; embedded
+  apriori n=71, DisplayDxe idx 61, CPR module in FV but NOT apriori
+  (stock-faithful). mkboot_audit_test.py + displaydxe_audit_test.py
+  verdict ok post-fix.

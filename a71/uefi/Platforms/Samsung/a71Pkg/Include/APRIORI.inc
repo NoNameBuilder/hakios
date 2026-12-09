@@ -24,7 +24,6 @@ APRIORI DXE {
   INF Binaries/a71/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/PdcDxe/PdcDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
-  INF Binaries/a71/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
   INF Binaries/a71/QcomPkg/Drivers/TzDxe/ScmDxeLA.inf
 
