@@ -5260,6 +5260,26 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   values survive in board.dts/darwin.json; write gate refuses
   safely if wrong; re-pull owed on device return.
 
+## Area 4 fresh re-verification: timer/exec (2026-12-09) — zero confirmed bugs
+
+- `timer_exec_audit_test.py` re-run fresh: verbatim `FAILURES: none`,
+  `verdict: ok`, EXIT=0.
+- `_ml_set_decrementer` disasm re-read fresh (unstripped kernel,
+  `llvm-objdump` @fffffff007579ff0): `ubfiz x10,x0,#2,#32` zero-extends
+  32-bit dec, `+4`, `umulh` by 0x3334… (= unsigned /5), `csel` gated on
+  `hakios_timebase_24` byte (`ldrb`/`tst #1`/`csel eq`). Matches
+  `machine_routines.c:2570` `(dec*4+4)/5`. Gate set at
+  `pexpert/arm/pe_identify_machine.c:174` (note: `arm/`, not `arm64/`).
+- `thread_userstack` cast discrepancy resolved: patch 0002 DOES carry
+  the fix (`status.c` ARM_THREAD_STATE64 case: state32 cast → state64
+  cast, patch line 2057). Current tree `status.c:2375/2386`: STATE32
+  case casts state32 and requires `!is_64bit_data`; STATE64 case casts
+  state64 and requires `is_64bit_data`. Both gates present, casts
+  match flavor. Earlier summary claim "not in patch" was wrong;
+  tree + built kernel have the fix. No bug.
+- Still device-only: PPI27 runtime delivery, exec EFAULT root cause
+  (numeric errno from rebuilt init on device). Host chains proven.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
