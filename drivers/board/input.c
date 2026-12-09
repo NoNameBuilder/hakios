@@ -241,12 +241,16 @@ touch_open(__unused dev_t dev, int flags, __unused int devtype, __unused struct 
 	return error;
 }
 
-/* (the node's last close: nobody has it open any more) */
+/* (the reader's own close: nobody has it open for reading any more. A writer's close -- root's rwtouch
+ * comes and goes while the window server reads -- must not free the slot: that would let a second
+ * reader in beside the first, which touch_open exists to refuse) */
 static int
 touch_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
 {
 	lck_mtx_lock(&touch_lock);
-	touch_reader = 0;
+	if (touch_reader == proc_selfpid()) {
+		touch_reader = 0;
+	}
 	lck_mtx_unlock(&touch_lock);
 	return 0;
 }
