@@ -6705,3 +6705,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Candidate 7 payload a71-3 verified separately ok (loader
   23737852 LOADER_ALIVE, no LOADER_START). Canonical rebuild
   is repo hygiene only, NOT a flash candidate.
+- Hang audit round 32 (host): display-thread path eliminated.
+  FUN_11b88 locates GUID bedaeabc-5e70-4d66-9733-213d072b9d04 =
+  gEfiShimLibraryHobGuid (QcomPkg.dec:13); FUN_32e4 resolves
+  "UEFI Config Lib" via shim HOB (PlatformPeiLib/ShimLoader.c,
+  ConfigLib ops LocateConfigurationEntry String/32/64);
+  FUN_338c queries "EnableDisplayThread" into DAT_44e68 (file
+  BSS qword 0). a71 ConfigurationMapLib.c:48 (devices copy =
+  installed uefi copy, values from phone XBL config text) sets
+  {"EnableDisplayThread", 0}. So entry FUN_156c never creates
+  DispInit thread; FUN_53ac semaphore spins unreachable in our
+  FD. No other binary in Binaries/a71 references the variable.
