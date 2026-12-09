@@ -4277,6 +4277,84 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `tmp/boot-2fec4c8d.img` (8863744 B) is the current
   candidate.
 
+## Backlight area-6 audit: panel light + DCS backend (2026-12-09, two latent board-data bugs fixed)
+
+- Files read in full fresh: `drivers/board/backlight.c`
+  (769 lines), `drivers/board/backlight_core.h` (256
+  lines); callers checked (drivers.c init once,
+  loader_return quiesce, thermal set_cap, ssc als_report,
+  MiniIOMobileFramebuffer soft dim). A71 ships a dcs
+  backlight section (min 1, max 0x1a9, 2 bytes, msb-first,
+  command mode); reaching the panel still needs the phone.
+- Two latent bugs fixed in `tools/boards.py` (hakios
+  `6aff7b28`; tooling only, no device code, no rebuild —
+  valid boards generate identical headers; boards_test
+  86 OK):
+  1. [clocks] offsets had no range check. Backlight and
+     adreno's display probe map 0x80000 of GCC and 0x4000
+     of DISPCC and rd/wr through them at
+     gcc_disp_ahb_cbcr / dispcc_mdss_*; a soc.dtsi offset
+     past the map (or unaligned) generated a board.h the
+     drivers would access outside the mapping. Now:
+     gcc_disp_ahb_cbcr multiple of 4, <0x80000; the four
+     dispcc_mdss_* offsets multiple of 4, <0x4000. Shipped
+     values (a71 0xb00c/0x3000/0x2080; template
+     0x27004/0x3000/0x2080/0x2004/0x200c) pass unchanged —
+     proven live in the harness sandbox.
+  2. backlight `restore` was never compared to `max`;
+     quiesce sends raw_restore as it stands (the DCS word
+     builder clamps only to the command width), so
+     restore > max would leave the panel above its rated
+     maximum. Now refused when both are given
+     (restore == max accepted; absent = 0 = none, as
+     before).
+- Candidates examined, disproven with numbers:
+  - `bl_light_q16`: level ≥1000 (or any caller value)
+    early-returns table[16]; worst in-table level 999
+    gives index 15, part 255 — table[i+1] never past 16.
+  - `bl_level_to_raw`/`bl_level_to_dim`: u64 products
+    (<2^48 even at full u32 range), rounding never
+    exceeds raw_max; floor clamped to 256.
+  - `bl_log2_lux_q8` at millilux=UINT32_MAX: x+1000 in
+    u64 cannot wrap; halving stops in [1000,2000),
+    t ≤255, frac clamped ≤255, whole ≤22.
+  - `bl_step`: move ≥128 but capped by remaining
+    distance; modelled monotone, no overshoot, always
+    reaches target (20000 pairs).
+  - `bl_thread` starts from user_level≪10; every writer
+    clamps user_level to ≤1000 (sysctl incl. negative
+    writes → 0xffffffff clamps to 1000; bl_level boot-arg;
+    set_cap; auto target clamped in core), so
+    goal≪10, now+512 and the by-hand quarter-step all
+    fit u32 with huge margin.
+  - DCS completeness gate in bl_choose (dsi/dispcc/gcc
+    nonzero, raw_min ≠0, raw_max > raw_min, bytes 1|2,
+    1-byte max ≤0xff) runs after boot-arg overrides and
+    degrades the backend to none rather than running
+    half-configured. `bl_dcs_brightness_words` returns
+    2 words for both widths into words[4] and clamps raw
+    to the command width.
+  - bl_backend[8]: PE_parse_boot_argn NUL-terminates on
+    every string path (disasm of the shipped kernel's
+    _PE_parse_boot_argn_internal: strb wzr at copy end
+    and at size−1); real values are ≤4 chars.
+  - auto_offset stays in [−1000,940] (both terms
+    clamped ≤1000/≥60); sysctl power 0/1/2 normalized;
+    DCS waits bounded (20 ms send, 20 s busy cap).
+  - Residuals accepted: apply() records shown_level
+    before a failed send succeeds (bl_thread retries via
+    `behind`); backend/als sysctl names before bl_choose
+    read the zero-init profile ("none"/"virtual").
+- Harness `tmp/work/backlight_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok` (incl. live sandbox runs of
+  boards.py load(): bad gcc/dispcc offsets and
+  restore>max refused, shipped values accepted). Host
+  workbench (kernel-view setup in `tmp/work/wbufs`, NO
+  QEMU): `backlight_test` 10164 checks 0 failed,
+  `backlight_driver_test` 33 scenarios ok.
+- No device code changed, no rebuild. Build27 candidate
+  remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
