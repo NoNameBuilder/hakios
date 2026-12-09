@@ -6745,3 +6745,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   memcpy (size>sizeof(nvm) refused). Harness ufshc section
   extended, verdict ok.
 - Drift check (host): payload kernel 058e7139 == xnu-12377-hakios BUILD kernel (18421824 B); devices a71Pkg == installed uefi a71Pkg (diff -rq clean); installed DisplayDxe.depex == canonical; hakios tree clean at 2b1ae114.
+- Area-5 fresh pass (host, no change): pattern sweep over
+  init.c/var_store.c/mini.c strcpy/memcpy/loops. Candidates
+  disproven with numbers: mount_cryptex dests (callers are the
+  literals "OS"/"App" + ",c=1/2" + devpath gated <96: at<=30<64,
+  spec<=98<200, what<=154<200, marker<=37<256); flash_root app
+  names (len>=256 refused: to<=277<400, from<=571<800);
+  list_tree (full gate before strcpy, names[32][64] gated
+  strlen<64, mode[12] writes 11); xpack memcpy (every site
+  guarded used+8+namelen+vlen<=XPACK, 64-bit sums); mini
+  _exit/usleep for(;;) are exit/deadline loops by design.
+  init_audit_test.py extended, verdict ok.
