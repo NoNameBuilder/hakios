@@ -2812,6 +2812,43 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   adsp/fastrpc/ssc/ufshc/mic/speaker/ipa harnesses `HARNESS ok`;
   `SYSCHECK ok`; darwin_gpt_test ok. Not flashed; no device.
 
+## Cell area-6 audit: en1 bounds (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/cell.c` (436 lines);
+  contracts `ipa.c` receive length bound (QMAP packet−pad ≤16384 by
+  construction), `net.c hakios_net_input_unit` (refuses length >
+  HAKIOS_NET_FRAME_MAX=1514 itself).
+- Candidates examined, disproven with numbers:
+  - DHCP options walk (`dhcp_answer`): the `2+option[1]` increment is
+    reached only when the inner `option + 2 + option[1] > end` break
+    did not fire, so the pointer lands at most exactly on `end`; pad
+    advance is +1 from `option+2<=end`. Body reads (type at +2,
+    wanted at +2..+5) sit inside the same check. Harness
+    `tmp/work/cell_audit_test.py` (kept) mirrors the walk over 3000
+    random option buffers: pointer and reads never past end —
+    `HARNESS ok`, `verdict: ok`.
+  - `dhcp_request` reads ports only after `14+ihl+8+240 ≤ length`
+    with ihl ≤60 (no size_t wrap); `dhcp_answer` reads
+    `request[0..2]` and magic at +236 only inside that guaranteed
+    240 bytes.
+  - Reply construction: worst-case options 3+8+8+8+8+10+4+1 = 50
+    bytes after bootp+240; size clamps to 300 minimum; input length
+    14+20+8+300 = 342 ≤ 346-byte reply ≤ 1514 frame max.
+  - `cell_mask`: bits 24..8 so the shift is 8..24 (no UB); 10.0.1.0
+    takes /23, 10.0.0.5 and 192.168.0.1 take /24, x.0.0.0 shapes take
+    the /24 fallback (functional edge only, `session.up` already
+    requires address ≠ 0); router derivation ≠ address in all vectors.
+  - `cell_receive`: `length + 14` cannot wrap from the sole caller
+    (ipa.c delivers packet−pad ≤ 16384); `packet[0]` guarded by
+    `length > 0` before the `< 20` refusal.
+  - `arp_answer` reads stay inside its `length ≥ 42` gate
+    (arp+28 = frame+42); `checksum` odd-byte tail handled, sum over a
+    header cannot wrap u32.
+  - Lock order: cell_lock → ipa_lock on output; poll takes ipa_lock
+    and `cell_receive` never takes cell_lock — no inversion.
+- No code changed, no rebuild. Candidate from the previous build22
+  image remains current (`tmp/boot-3c609811.img`).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
