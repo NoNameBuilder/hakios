@@ -4223,6 +4223,60 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build26 candidate remains
   current.
 
+## Input area-6 audit: /dev/hakios-touch queue (2026-12-09, one bug fixed)
+
+- File read in full fresh: `drivers/board/input.c` (323
+  lines) — the 512-slot touch sample ring behind
+  /dev/hakios-touch, its single-reader open rule, root-only
+  writes, the 5-finger exit gesture, and the
+  kern.hakios.restart_phone sysctl.
+- Confirmed bug fixed (hakios `a88c0f7f`; host regression
+  `db5fdf02`): `touch_close` cleared `touch_reader` on ANY
+  close. Root's rwtouch opens O_WRONLY, writes samples and
+  closes — all while the window server reads — so the
+  single-reader slot the open path exists to guard was
+  freed by an unrelated close; any app could then open
+  O_RDONLY as co-reader and watch every sample (passcode
+  touches included, per the file header). The host test
+  caught it: scenario `one_reader` failed after the fix
+  draft because it modelled the old unconditional clear;
+  the scenario now checks a stranger's close keeps the
+  slot and only the reader's own close frees it. Fix:
+  clear only when `proc_selfpid() == touch_reader` (root
+  readers are never recorded, so their closes are slot
+  no-ops by construction).
+- Candidates examined, disproven with numbers:
+  - Ring: 512 slots (power of two); head/tail u32
+    wrap-exact (diff ≤512 ≪ 2^31; 512 divides 2^32). Full
+    queue drops oldest under lock. Reader copies under
+    lock, uiomoves unlocked — safe: the producer can only
+    rewrite that slot after 512 newer records.
+  - Read: resid < 24 B refused EINVAL before sleeping;
+    uiomove exactly 24 B per record. Residual accepted:
+    a faulting uiomove loses that one sample (head
+    already advanced).
+  - Write: root re-checked at write (a handed-on fd from
+    root still can't be written by uid 501); type
+    range-checked [1,5] before posting; kernel overwrites
+    time and clamps x/y to 65535.
+  - Exit gesture: finger ≥32 refused before `1u<<finger`;
+    armed only on the 4→5 crossing, cancelled on 5→4.
+  - restart_phone sysctl: `CTLFLAG_RW` without
+    `CTLFLAG_ANYBODY`; kern_newsysctl.c's legacy
+    enforcement requires proc_suser on write (verified in
+    xnu source), so only root can trigger the PSCI reset.
+    Value must be 1.
+  - Record line: vsnprintf into a 192-byte buffer.
+- Harness `tmp/work/input_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `input_queue_test`
+  16 scenarios ok.
+- Rebuild: kernel 18421824 B sha256 `aa7b3a06…`; payload
+  26908456 B sha256 `2ac345cd…`; full `boot-test.sh build`
+  verdict ok. Build27 boot image `2fec4c8d…` at
+  `tmp/boot-2fec4c8d.img` (8863744 B) is the current
+  candidate.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
