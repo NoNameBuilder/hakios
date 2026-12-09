@@ -7124,3 +7124,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   added to stock_fv_audit_test.py, verdict ok. Combined with
   PE32-content EQ (42 Binaries) + DEPEX diff (known-only), FFS
   packaging of common modules is now proven stock-equivalent.
+- FV HEADER DIFF (stock xbl-fvmain vs our FVMAIN.Fv): FS GUID
+  8C8CE578-8A3D-4F1C-9935-896185C32DD3 identical, Attributes
+  0x3FEFF identical (erase polarity etc), HeaderLength 72 and
+  ExtHeaderOffset 96 identical. Only BlockMap block size differs:
+  stock 64B blocks (92695x64=5932480) vs ours GenFv-standard
+  4096B (1626x4096=6660096). DxeCore parses FVMAIN directly for
+  dispatch/section extraction (block size only feeds FvBlock
+  protocol for variable-store writes, not Display path; whole
+  FV processing device-proven in SimpleFb era). FFS attr byte
+  (off+19) = 0 for all 104 stock + 92 ours files; state byte
+  differs on 6/68 common files (GenFv construction flags
+  0x00-0x04, ignored by dispatcher on read-only FV). FV/FFS
+  packaging inventory now complete: PE32 EQ, DEPEX known-only,
+  section types 68/68, headers equivalent modulo GenFv blocksize.
