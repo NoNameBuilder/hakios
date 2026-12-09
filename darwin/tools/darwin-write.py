@@ -84,7 +84,7 @@ def load_identity():
     if not all(isinstance(v, int) and not isinstance(v, bool) for v in (lun, partn, first, last)) or \
             not re.fullmatch(r'[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}', typ) or \
             not re.fullmatch(r'[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}', uniq) or \
-            not re.fullmatch(r'/dev/block/[A-Za-z0-9]+', node):
+            not isinstance(node, str) or not re.fullmatch(r'/dev/block/[A-Za-z0-9]+', node):
         sys.exit(f'darwin-write: {path} is not sane darwin identity data (plain numbers, GUIDs and a /dev/block/... node expected)')
     return lun, partn, first, last, typ, uniq, node
 
@@ -129,6 +129,9 @@ def check_gpt(raw):
         return ['no GPT header at LBA 1']
     hsize = struct.unpack_from('<I', hdr, 12)[0]
     hcrc = struct.unpack_from('<I', hdr, 16)[0]
+    if hsize < 92 or hsize > BS:   # a GPT header is at least the fields through offset 92, at most one block here
+        bad.append('GPT header size %d implausible' % hsize)
+        hsize = 92
     h = bytearray(hdr[:hsize])
     h[16:20] = b'\0\0\0\0'
     if binascii.crc32(bytes(h)) & 0xffffffff != hcrc:
@@ -347,9 +350,22 @@ def cmd_selftest():
             log('selftest: block %r was NOT refused' % s)
         except Refused as e:
             log('selftest: block %r refused: %s' % (s, e))
-    raw = phone_bytes('dd if=%s bs=%d skip=1 count=3 2>/dev/null' % (UNIT, BS))
-    log('selftest: the GPT read now: %s' % ('; '.join(check_gpt(raw)) or 'darwin as it was'))
-    ok &= not check_gpt(raw)
+    # read the GPT the way identity() does: header first, then the table to the header's own size
+    hdr = phone_bytes('dd if=%s bs=%d skip=1 count=1 2>/dev/null' % (UNIT, BS))
+    raw = b''
+    if len(hdr) == BS and hdr[:8] == b'EFI PART':
+        ent_lba, n, esize = struct.unpack_from('<QII', hdr, 72)
+        need = (n * esize + BS - 1) // BS if 0 < n <= 4096 and 32 <= esize <= 4096 and ent_lba <= 1024 else 0
+        if need:
+            table = phone_bytes('dd if=%s bs=%d skip=%d count=%d 2>/dev/null' % (UNIT, BS, ent_lba, need))
+            if len(table) == need * BS:
+                raw = hdr + table
+    problems = check_gpt(raw) if raw else ['GPT not read as identity() reads it']
+    log('selftest: the GPT read now: %s' % ('; '.join(problems) or 'darwin as it was'))
+    ok &= not problems
+    if not raw:
+        log('selftest: FAILED')
+        return ok
     # the same GPT changed in one place at a time: each must be refused
     def entry_off(field):
         return BS + (PARTN - 1) * 128 + field
