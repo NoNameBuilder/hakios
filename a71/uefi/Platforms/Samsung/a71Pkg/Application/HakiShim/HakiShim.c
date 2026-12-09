@@ -196,13 +196,13 @@ ReadPayload (
   Trace ("payload: %u bytes", (UINT32)Size);
 
   Pages  = EFI_SIZE_TO_PAGES (Size);
-  Base   = HAKIOS_PAYLOAD_BASE;
-  Trace ("payload: allocate %u pages at %x", (UINT32)Pages, (UINT64)HAKIOS_PAYLOAD_BASE);
-  Status = gBS->AllocatePages (AllocateAddress, EfiLoaderData, Pages, &Base);
+  Base   = 0;
+  Trace ("payload: allocate %u pages", (UINT32)Pages);
+  Status = gBS->AllocatePages (AllocateAnyPages, EfiLoaderData, Pages, &Base);
   if (EFI_ERROR (Status)) {
     File->Close (File);
     Trace ("payload: allocate failed %r", Status);
-    Print (L"HakiShim: no %u pages at %x: %r\r\n", (UINT32)Pages, (UINT64)HAKIOS_PAYLOAD_BASE, Status);
+    Print (L"HakiShim: no %u pages: %r\r\n", (UINT32)Pages, Status);
     return Status;
   }
 
@@ -237,7 +237,12 @@ ReadPayload (
   }
   Trace ("payload: read ok");
 
-  *Payload     = (VOID *)(UINTN)Base;
+  /* (the payload range is Reserved, never allocatable: copy there as the boot
+     shim does for its own copy, then the temporary buffer is free again) */
+  CopyMem ((VOID *)(UINTN)HAKIOS_PAYLOAD_BASE, (VOID *)(UINTN)Base, Size);
+  gBS->FreePages (Base, Pages);
+
+  *Payload     = (VOID *)(UINTN)HAKIOS_PAYLOAD_BASE;
   *PayloadSize = Size;
 
   Print (L"HakiShim: payload %u bytes at %x\r\n", (UINT32)Size, (UINT64)HAKIOS_PAYLOAD_BASE);
@@ -578,16 +583,11 @@ HakiShimEntry (
   EFI_FILE_PROTOCOL          *Root;
   VOID                       *Payload;
   UINTN                      PayloadSize;
-  BOOLEAN                    FromShim;
 
   Trace ("entry");
   Root     = NULL;
-  FromShim = FALSE;
 
   Status = PayloadFromShim (&Payload, &PayloadSize);
-  if (!EFI_ERROR (Status)) {
-    FromShim = TRUE;
-  }
   if (EFI_ERROR (Status)) {
     Status = FindHakiosVolume (&Root);
     if (EFI_ERROR (Status)) {
@@ -602,9 +602,6 @@ HakiShimEntry (
 
   if (!EFI_ERROR (Status)) {
     Status = StartLoader (ImageHandle, Payload, PayloadSize);
-    if (!FromShim) {
-      gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Payload, EFI_SIZE_TO_PAGES (PayloadSize));
-    }
   }
 
   if (Root != NULL) {

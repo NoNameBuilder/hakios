@@ -6812,3 +6812,35 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   source-to-image bit reproduction. Not chasing EDK2 determinism;
   recorded as known ceiling. Next automation check: loader fresh
   audit subagent results.
+- LOADER FRESH AUDIT (host, subagent notes tmp/work/loader_fresh_audit.md,
+  every finding re-verified on source before touching): 6 confirmed.
+  Fixes (hakios 57eaf34a + devices shim/mkboot sync):
+  1. HakiShim volume fallback: AllocateAddress at Reserved PAYLOAD_BASE
+     always EFI_NOT_FOUND on A71; now AllocateAnyPages + CopyMem into
+     PAYLOAD_BASE + FreePages temp; shim-path FreePages removed (payload
+     lives in Reserved range, never loader-owned).
+  2. mkboot.pack(): payload size word now asserted == len(payload)-8
+     (host proof pre-fix: 32B payload claiming 1MiB accepted, 1048552B
+     over-read); payload-less image gains 16B zero tail so shim size-word
+     read stays inside blob.
+  3. echo_kernel_log: log_len saved/restored (echo no longer pollutes
+     log_buf, capped 32767 dropped later loader lines pre-fix);
+     kernel_panicked reset per returned log (sticky echo pre-fix);
+     panic scan >=6 (exact "PANIC:" was missed pre-fix).
+  4. console echo: (unsigned char)c zero-extends (windows-target signed
+     char sign-extended >=0x80 to U+FF80+ pre-fix; log buf unaffected);
+     output_string NULL-checked.
+  5. window.c/run.c: desc_size==0 break guards (infinite loop pre-fix on
+     malformed map); forced physbase window overlap vs payload rejected.
+  6. logstore: bio->media NULL -> echo path.
+  Rebuilt loader cd25b196 (94720B, LOADER_ALIVE present, utf16 "boot"
+  present); payload a71-5 0f17af04... (26909480B; kernel/cmdline/
+  identity/ramdisk byte-identical vs a71-3, loader only swapped);
+  FD 252b1821... (fdbuild EXIT=0); candidate boot-displaydxe8.img
+  4a54c820fc5856812d5eeb5dffb5d2356f8100b33a9d2bcdc072ba770c45494a
+  (8654848B): verify.py fd verdict ok, verify.py bootimg verdict ok,
+  mkboot rejects lying-size payload (host proof), mkboot_audit_test.py
+  verdict ok (updated: cand7 checked vs embedded FD db92cd71 due FD
+  nondeterminism; cand8 asserted), displaydxe_audit_test.py ok,
+  display_candidate_diff_test.py ok. NOT flashed: awaiting explicit
+  user go for this exact image; cand7 on device, outcome unknown.
