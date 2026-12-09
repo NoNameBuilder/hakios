@@ -4074,6 +4074,59 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build26 candidate remains
   current.
 
+## Lx area-6 audit: ath11k layer glue (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/lx.c` (665
+  lines) — the kernel services the externally built ath11k
+  object (kernel/lx) binds to: memory, the early radio pool,
+  register-window mapping, threads/sleep, the TX frame
+  queue, the MSI vector dispatch, and weak stubs when the
+  object is absent. (The shipped kernel's wifi object
+  presence was measured in the wlfw cycle; lx_start's ENXIO
+  stub is the absent path.)
+- Candidates examined, disproven with numbers:
+  - `lx_os_map_registers`: the window check is
+    subtraction-form and short-circuit ordered
+    (physical<window, then physical−window > window_size,
+    then size > window_size−(physical−window)) — no
+    underflow at any step; a zero-size window refuses
+    every nonzero size. Modelled over window/phys/size
+    combinations: accepted ranges never escape the window.
+  - Radio memory: size page-rounded; the early pool is
+    taken only when it fits and is nonzero, consumed
+    exactly once, and restored (or the contiguous block
+    freed) on the failure path. A failed pool reservation
+    leaves the pointer 0, so the normal path is used.
+  - TX queue ring (256 slots): producer refuses full
+    (in−out == 256) and length > 1514 before copying;
+    the consumer holds its slot until out++ after
+    transmit, and in%256 == out%256 only at diff 256,
+    which the producer refuses — the in-flight slot
+    cannot be overwritten. u32 wrap is exact (diff ≤256).
+  - IRQ vectors: attach/enable/disable/count all gate
+    vector <32; the arrived handler is registered only
+    for first+v (v<32), so `1u << (intid−first)` is <32
+    by construction. detach_all clears attached under
+    the lock and waits running==0 before masking lines.
+  - Sleep deadline: now+converted ns; u64 wrap yields an
+    already-past deadline (immediate timeout), the safe
+    direction. Firmware length u64→unsigned long is
+    width-preserving on LP64.
+  - Residuals accepted (driver contract): two concurrent
+    irq_attach calls could both start the dispatch thread
+    (init is single-threaded; worst one leaked thread,
+    pending still xchg-safe); irq_disable reads attached
+    unlocked (benign bool); net_attach memcpy assumes
+    the caller's 6-byte MAC (ours, both sides).
+- Harness `tmp/work/lx_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU; recipes per
+  workbench/run.sh): `lx_test` 2 scenarios ok,
+  `lx_wpa_test` 6 scenarios ok, `lx_base_test`
+  4 scenarios ok.
+- No code changed, no rebuild. Build26 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
