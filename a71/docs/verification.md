@@ -7222,3 +7222,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   No-match path (0x6a0c): prints, returns error 2, init
   aborts before any use - fail-soft, no null deref.
   Static table is in the identical binary both chains.
+- FUN_15664 CHIPSET-ID SOURCE (llvm-objdump): lazy init
+  (flag [0x4a6a8]) locates PlatformInfo protocol (GUID
+  0x3e170 via gBS+0x140 at 0x15744), calls iface+0x8 into
+  cache [0x4a738]; locates ChipInfo (0x3e180 at 0x157a8),
+  calls iface+0x18 -> cache+0x98 and iface+0x30 ->
+  cache+0x9c. Dispatch via jump table @0x31b48 (w1<=0xd);
+  case5 (0x159b4, the MDP-init call at 0x6914) memcpy's
+  0x88 B cache -> caller out; MDP init then reads out+4
+  ([sp+0x1c]) as the chipset-table key. Locate/call
+  failures: print, w25=5, continue on memset-zero cache
+  (no hang, no null deref). Publishers are the identical
+  ChipInfoDxe/PlatformInfoDxe binaries, apriori-before-
+  Display proven both FVs (cycle 23) -> same id both chains.
