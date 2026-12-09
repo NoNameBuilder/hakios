@@ -4664,6 +4664,43 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build28 candidate remains
   current.
 
+## Nas area-6 audit: QMI NAS parser/client (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/nas.c` (197
+  lines) + `include/board/nas.h`; caller is mpss's
+  nas_changed via the QRTR client. Inactive on A71
+  (modem-gated, as loc).
+- Candidates examined, disproven:
+  - Frame gate: length ≥7 covers le16 at +3/+5;
+    payload_size must equal length−7 exactly.
+  - TLV walk: <3 bytes remaining refused before type/size
+    reads; size>remaining refused before value reads; at
+    advances by 3+size ≤length — always terminates.
+  - Result TLV: size==4 before le16. Serving TLV (0x24/1):
+    size<5 short-circuits before value[4]; size≥5+value[4]
+    covers the log's value[5]. PLMN TLV (0x10): same
+    short-circuit; name copy ≤31 bytes reads value[5+i]
+    at indices <size, NUL-terminates in operator_name[32];
+    non-printables become '?'.
+  - Signal TLVs size-gated before reads (0x17≥4/value,
+    0x14≥6/value+2, 0x13/0x12≥1/value[0]); level stored
+    only in [-150,-30].
+  - strcmp on operator_name: both sides from zero-init
+    states (open zeroes, server-gone resets) and every
+    write NUL-terminates within [32].
+  - Client: open NULL-checks ops, closes idempotently on
+    lookup failure; poll refuses disconnected/NULL port,
+    u16 transaction skips 0 on wrap; receive forwards
+    only the connected peer's frames.
+  - Residual accepted: the first-4 log counter is a plain
+    static, serialized by transport callbacks (nas.h).
+- Harness `tmp/work/nas_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `nas_test`
+  4 scenarios ok.
+- No code changed, no rebuild. Build28 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
