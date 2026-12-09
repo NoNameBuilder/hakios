@@ -1114,6 +1114,24 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `a9e8bceba1164d9b0e4e2af3d5341711a6d09bd78b475296467efe5ad28d5489`.
   Superseded `tmp/boot-2ca70f1e.img` deleted. Not flashed; no device.
 
+## Timer/exec fresh re-read (2026-12-09, same cycle, no change)
+
+- `osfmk/arm/rtclock.c deadline_to_decrementer:373`: past deadline →
+  `DECREMENTER_MIN`, delta clamped at `DECREMENTER_MAX`, no wrap on
+  `deadline - now` (guarded by `deadline <= now` first). `setPop`
+  adds clamped delta to `mach_absolute_time()` — delta ≤
+  `DECREMENTER_MAX` (0x7FFFFFFF ticks ≈ 112 s at 19.2 MHz), sum
+  cannot wrap a u64 clock. No bug.
+- `bsd/kern/mach_loader.c` LC_UNIXTHREAD path (our dyld-less pid1
+  binaries): `load_threadstate:3220` validates each flavor/run with
+  `os_add_and_mul_overflow` + `os_sub_overflow` before trusting sizes;
+  `load_threadstack:3270` checks `size+2` against `UINT32_MAX` and
+  `stack_size` against `total_size` before calling
+  `thread_userstack`. The execve EFAULT (14) seen on device is in the
+  pre-commit copyin (`exec_save_path`/`exec_extract_strings`), not
+  here — still needs the on-device numeric errno from the rebuilt
+  init. No change.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
