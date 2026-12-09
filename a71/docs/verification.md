@@ -5972,6 +5972,14 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   the `39872e73…` boot, and the only FD change is the BdsWait timeout,
   so recorded as a suspect flaky ramfs fault race, NOT attributed to
   direct boot without a repeat sample.
+- Repeat sample (same `a82855de…` image, immediate reboot): staged log
+  sha256 `67b967b1…`, panic-area sha256 `82a97650…`, 0 `PANIC:`,
+  `=== 36 checks, 1 failed ===` — shared-mapping pair PASSED. Flaky
+  confirmed: same image fails the pair 1 boot in 3 (pass on
+  `39872e73…`, fail+pass on `a82855de…`). Root cause unresolved;
+  next audit candidate is the ramfs shared-fault/page-in path in
+  `hakios/fs/ramfs/ramfs.c` (needs repeated-boot statistics or a host
+  repro, neither faked here).
 
 ## Not verified
 
