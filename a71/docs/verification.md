@@ -2745,6 +2745,73 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   adsp/fastrpc/ssc/ufshc/mic/speaker harnesses `HARNESS ok`;
   `SYSCHECK ok`; darwin_gpt_test ok. Not flashed; no device.
 
+## IPA area-6 audit: transmit length wrap, IPA base identity (2026-12-09)
+
+- Files read in full fresh: `drivers/board/ipa.c` (922 lines),
+  `include/board/ipa.h` (59); call chains `mpss.c` setup/stop call
+  sites (:2444, :2486, :5822 endpoints), `cell.c` transmit/poll/status
+  callers (:295, :336, :360) and its receive lock ordering; stock A71
+  DTS `qcom,ipa@1e00000` regs (ipa-base 0x1e00000+0x34000, gsi-base
+  0x1e04000+0x2c000) from `tmp/live.dts`.
+- Bugs fixed (hakios, ipa.c +9/−1):
+  1. `hakios_ipa_transmit` refused `length + 4 > buffer_size`: a
+     length near SIZE_MAX wrapped the sum small, passed, and memcpy'd
+     past the 2 KB slot. Only caller (cell.c) passes frame lengths
+     today — latent class. Now `length > buffer_size - 4`.
+  2. `hakios_ipa_data_setup` trusted the IPA_SHARED_MEM_SIZE register
+     read through the boot-arg-or-default IPA base with no sanity
+     check, then wrote endpoint registers through that base. The
+     defaults are the first phone's (0x1e40000; stock A71 is
+     0x1e00000) and no producer of `soc_ipa_base` exists in tree, so
+     on a board with a different base the driver would write another
+     device's registers. Setup now refuses when the register reports
+     zero local-memory bytes or an offset whose 0x3000 bytes fall
+     outside the 0x4000 SRAM window — the same bound mpss.c
+     `ipa_memory_init()` already applies. The path is inactive on
+     A71 as shipped (no `modem=1` in the payload cmdline, no modem
+     node in board.dts); POCO's live register value is unconfirmed
+     host-side, and if it ever exceeded this bound the data path
+     refuses cleanly instead of writing blind.
+- Harness `tmp/work/ipa_audit_test.py` (kept): old form admits
+  SIZE_MAX−2, new refuses; boundary vectors 0/1/2044/2045/100000
+  agree. Pre-fix: `verdict: 5 mismatches` exit 1; fixed:
+  `HARNESS ok`, `verdict: ok` exit 0. No host workbench test exists
+  for ipa.c; the kernel build is its compile check.
+- Candidates examined, disproven: slot addressing — `slot_virt/phys`
+  index `pages[at/PAGE_SIZE]` only with slot < slots (checked in
+  receive_event, modulo in transmit/command, posted range in setup),
+  page_count covers all four channels (command 1, lan-rx 16, modem-tx
+  8, modem-rx 64 pages); `dma_sync` length sum — every caller passes
+  ≤16384 bytes at a kernel VA, no wrap; QMAP parse — pad ≤ packet and
+  `at + 4 + packet ≤ length` checked before the receive call, clamped
+  length ≤ buffer_size; trace printf reads buffer[0..7] inside the
+  slot allocation (≥64 B) even when length < 8, log data only;
+  event-ring walk — write pointer bounds-checked u32 against the
+  ring, index < slots terminates the loop in ≤ slots steps, slots are
+  powers of two so u32 counter wrap stays consistent; doorbell/endp
+  register offsets — max ENDP_STATUS(16) = 0xf40 < 0x1000 map, max GSI
+  offset used 0x6210 < 0x7000 map; lock order — cell.c takes cell_lock
+  then ipa_lock on output, poll takes ipa_lock then calls receive
+  which never takes cell_lock; `ipa_command` already refuses
+  size > 64-byte slot and ≥ slots−1 outstanding; setup retry leaks
+  pages only if called again after partial failure — single call
+  site in mpss.c, accepted like the ufshc probe leak.
+- Rebuild build22: kernel 18421824 B sha256
+  `2f18af930e30665d1c25c3da0d6227035aaad49224fbe38911599b3b8afc65cb`,
+  payload 26908456 B sha256
+  `7b9becfe5cbb9bb9cf1fc7507a210d2fdc5d08bcd69209852dee5d2a2ba81d41`
+  (non-kernel identical asserted, backup
+  `tmp/work/a71.payload.bak-area6ipa` kept), full
+  `boot-test.sh build` EXIT=0 (keys/glue `all checks passed`, fw
+  `listed: 78, disabled: 2`, six `verdict: ok`), candidate
+  `tmp/boot-3c609811.img` 8863744 B sha256
+  `3c609811b72e402782839f52b762e9937ba49433cf0335279401c4ea24e9a154`
+  (build21 candidate deleted). Regressions fresh: smemwalk,
+  gmuwalk, frpcmap, cpufreqmap, bootwalk, apfsguard, ufsbench,
+  map, dts, fw all `verdict: ok`; wifi/camera/adreno/init/mpss/
+  adsp/fastrpc/ssc/ufshc/mic/speaker/ipa harnesses `HARNESS ok`;
+  `SYSCHECK ok`; darwin_gpt_test ok. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
