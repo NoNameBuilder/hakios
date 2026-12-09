@@ -6728,3 +6728,4 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   asserts; with CPR restored the voltage/NPA ack path matches
   stock (same binaries, stock completion per last_kmsg).
   Harness section 11 verdict ok.
+- Verify sweep after canonical payload rebuild: all 25 no-arg verify.py subcommands verdict ok; harness suite 63/63 verdict ok (62 *_audit_test.py + display_candidate_diff_test.py).
