@@ -6421,3 +6421,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   register access stalls on the fabric (no code loop). Candidate
   7 (CPR restored, 0eccd4ab) is the exact single-variable test;
   its reboot result decides. No new candidate built this round.
+- Hang audit round 7 (host REA): Clock_SourceOn FUN_5ba8 has four
+  deadloop exits (unconfigured source, missing calibration config,
+  calibrate fail, enable/vote fail) but is reachable only via
+  FUN_5828 for non-'/' sources. mdss enable path never gets there:
+  FUN_3788 (from FUN_3b34 Clock_EnableClock) calls FUN_5828 on
+  src[3] = rail_xo descriptor and FUN_3b34 calls FUN_5828(rail_xo)
+  directly; name starts '/' so FUN_5ba8 takes the FUN_5ed8 branch,
+  a no-op (rail_xo handles +0x88/+0x90 zero, refcount +0x50 and
+  parent +0x68 zero; harness section 7 checks all five fields).
+  FUN_347c source-configure loop bounded by *(src+1) (4 for
+  mdss_mdp), deadloop only on pool allocation failure. CPR
+  FUN_1bc0(1,1): DAT_d4e8 set in first block before second-block
+  check, deadloop unreachable from entry; FUN_3870 deadloops only
+  for rail id >= 5. Clock FUN_94f8/FUN_9448 zero loops. Untraced
+  remainder: CPR FUN_1ed0 per-rail init, FUN_2f40/FUN_3098, Clock
+  FUN_5828 callers at 0x41xx/0x54xx (not the enable path).
