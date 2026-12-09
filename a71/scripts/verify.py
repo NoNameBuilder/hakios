@@ -1736,6 +1736,43 @@ def cmd_apfsguard(args) -> int:
     print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
     return 0 if not fails or w is None or n is None else 1
 
+def cmd_rnode(args) -> int:
+    """rnode_read must bound the disk's record count overflow-safely.
+
+    The read-side node parser checked `nrec * (fixed ? 4 : 8) > ts_len`
+    in u32: a node claiming nrec = 0x20000001 wraps the product to 8,
+    passes, and rnode_floor/rnode_rec then index the table of contents
+    billions of bytes past the block. The bound divides instead
+    (nrec > ts_len / entry_size), which cannot wrap. The write-side
+    parser (apfs_enode_load) already caps its count separately.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  apfs_bt.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    m = re.search(r"\nrnode_read\s*\(.*?\n\}\n", code, re.S)
+    check(m is not None, "rnode_read() found")
+    if m:
+        fn = m.group(0)
+        check("r->nrec > ts_len / (fixed ? 4u : 8u)" in fn,
+              "record count bounded by division, not a wrapping multiply")
+        check("r->nrec * (fixed ? 4u : 8u) > ts_len" not in fn,
+              "no u32-wrapping nrec multiply in the bound")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_fsmap(args) -> int:
     """apfs_fs_map must never succeed with a zero run.
 
@@ -2091,6 +2128,10 @@ def main() -> int:
     p.add_argument("--nsrc", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_node.c"),
                    help="hakios apfs_node.c")
     p.set_defaults(func=cmd_apfsguard)
+    p = sub.add_parser("rnode", help="check rnode_read bounds nrec overflow-safely")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_bt.c"),
+                   help="hakios apfs_bt.c")
+    p.set_defaults(func=cmd_rnode)
     p = sub.add_parser("fsmap", help="check apfs_fs_map/stream_fill never return a zero run")
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_fsw.c"),
                    help="hakios apfs_fsw.c")
