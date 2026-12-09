@@ -6622,3 +6622,28 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   EmbeddedMonotonicCounter) are the only publisher candidates
   for A966CC4F/47861DFF; no binary/source on disk, no GUID hit
   in uefi tree. DEPEX override (devices e35986c8) stays the fix.
+- Hang audit round 28 (host REA + objdump): ClockDxe DAL ops
+  table located static in .text @0x12960 (header {0x1998,1,
+  0x2b1f0,0x1998} + ops array, base idx3). DisplayDxe-called ops
+  mapped outer->wrapper->inner->thunk->impl: GetClock
+  (+0x08->inner+0x48->thunk 0x1b6c->FUN_31a8, counted while over
+  ctx count+0x28 stride 0x60); Enable (+0x10->+0x50->0x1b80->
+  FUN_3b34); Disable (+0x18->+0x58->0x1bc8->FUN_3dd4, deadloop
+  only if rail_xo resolve FUN_3d48 fails - descriptor proven
+  present round 6); SetRate (+0x30->+0x60->0x1c10->FUN_4418, no
+  loops/deadloop in body; helper FUN_3f88 counted nearest-freq
+  search fail-soft; FUN_40e4 reconfigure no deadloop/no while,
+  FUN_5828 only at zero refcounts); Config (+0x48->+0xa0->
+  0x1ea8->FUN_4a24, deadloop only on external-source alloc fail
+  FUN_9058 when param4!=-1); Acquire/GetPDID (+0x50->+0xa8->
+  0x1f38->FUN_4db0, counted over ctx count+0x68 stride 0x48);
+  EnablePD (+0x58->+0xb0->0x1f4c->FUN_4e78 clean);
+  DisablePD (+0x60->+0xb8->0x1f94->FUN_4f58 clean).
+  Correction: FUN_5068 is inner+0x100 impl (thunk 0x206c), NOT
+  ConfigClock as round 8 stated. Config deadloop unreachable
+  via DisplayDxe: FUN_db90 calls Config only when entry cfgptr
+  (+0x28) != 0, and all 40 mdss clock entries in DisplayDxe
+  static tables (0x2ec98.. stride 0x38, harness-checked) have
+  cfgptr=0, so SetRate branch taken instead (freq!=0 entries:
+  gcc_disp_hf_axi_clk, disp_cc_mdss_mdp_clk variants only).
+  Harness displaydxe_audit_test.py section 9 verdict ok.
