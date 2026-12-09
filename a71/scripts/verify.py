@@ -1736,6 +1736,40 @@ def cmd_apfsguard(args) -> int:
     print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
     return 0 if not fails or w is None or n is None else 1
 
+def cmd_chunkbm(args) -> int:
+    """Chunk bitmaps are one block; disk block counts must not index past it.
+
+    chunk_bitmap() allocates exactly w->bs bytes per chunk. mark_main()
+    indexed it by (addr % sm_blocks_per_chunk) with the disk-supplied
+    blocks-per-chunk checked only for nonzero, and apfs_w_alloc_run()
+    bounded its run search by the disk ci_block_count: either value
+    past bs*8 (32768 bits in one 4096-byte block) read/wrote past the
+    buffer in kernel heap. w_open now refuses blocks_per_chunk > bs*8,
+    and the run search caps ci_block_count at bs*8.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  apfs_w.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    check("SM(w)->sm_blocks_per_chunk > w->bs * 8" in code,
+          "w_open refuses blocks_per_chunk past one bitmap block")
+    check("MIN((uint64_t)ci->ci_block_count, (uint64_t)w->bs * 8)" in code,
+          "run search caps the disk block count at one bitmap block")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_rnode(args) -> int:
     """rnode_read must bound the disk's record count overflow-safely.
 
@@ -2128,6 +2162,10 @@ def main() -> int:
     p.add_argument("--nsrc", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_node.c"),
                    help="hakios apfs_node.c")
     p.set_defaults(func=cmd_apfsguard)
+    p = sub.add_parser("chunkbm", help="check chunk bitmap indexing stays within one block")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_w.c"),
+                   help="hakios apfs_w.c")
+    p.set_defaults(func=cmd_chunkbm)
     p = sub.add_parser("rnode", help="check rnode_read bounds nrec overflow-safely")
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_bt.c"),
                    help="hakios apfs_bt.c")
