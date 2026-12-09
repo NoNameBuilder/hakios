@@ -6954,3 +6954,7 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   in SimpleFb era. Left unchanged (no variable churn). EDK2-generic
   ours-only apriori GUIDs are version variants of stock Qcom
   equivalents (VariableDxe 2B0ECDCE, FvSimpleFileSystem 907125C0).
+- Post-cand9 full host suite: 64/64 verdict ok (63 *_audit_test.py +
+  display_candidate_diff_test.py... incl. cand78_fd_diff_test.py in
+  loop count), no regressions from APRIORI CPR removal. Cand9
+  844ecf16... remains verified-not-flashed, awaits explicit user go.
