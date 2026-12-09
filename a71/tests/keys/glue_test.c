@@ -54,6 +54,9 @@ STATIC struct {
 
   INTN        GpioConfigCalls;
   UINT32      GpioConfigArg[6];
+
+  EFI_TPL     CurrentTpl;
+  EFI_TPL     MaxHwTpl;   /* highest TPL at which a PMIC hardware read happened */
 } F;
 
 STATIC UINT8   gPower;
@@ -70,6 +73,10 @@ FakePonStatus (
   OUT UINT8   *Pressed
   )
 {
+  if (F.CurrentTpl > F.MaxHwTpl) {
+    F.MaxHwTpl = F.CurrentTpl;
+  }
+
   if (PmicDeviceIndex != 0) {
     return EFI_INVALID_PARAMETER;
   }
@@ -117,6 +124,10 @@ FakeGpioStatus (
   OUT UINT8   *Pressed
   )
 {
+  if (F.CurrentTpl > F.MaxHwTpl) {
+    F.MaxHwTpl = F.CurrentTpl;
+  }
+
   gGpioStatusArgs[0] = Arg0;
   gGpioStatusArgs[1] = Arg1;
   gGpioStatusArgs[2] = Arg2;
@@ -230,8 +241,11 @@ FakeRaiseTPL (
   EFI_TPL  NewTpl
   )
 {
-  (VOID)NewTpl;
-  return 0;
+  EFI_TPL  OldTpl;
+
+  OldTpl         = F.CurrentTpl;
+  F.CurrentTpl   = NewTpl;
+  return OldTpl;
 }
 
 STATIC VOID
@@ -240,7 +254,7 @@ FakeRestoreTPL (
   EFI_TPL  OldTpl
   )
 {
-  (VOID)OldTpl;
+  F.CurrentTpl = OldTpl;
 }
 
 STATIC EFI_STATUS
@@ -391,6 +405,7 @@ static void
 Reset (void)
 {
   memset (&F, 0, sizeof (F));
+  F.CurrentTpl = TPL_APPLICATION;
   F.PonStatus  = EFI_SUCCESS;
   F.GpioStatus = EFI_SUCCESS;
   gPower = gDown = gUp = 0;
@@ -646,6 +661,36 @@ TestTimerFailure (void)
 }
 
 static void
+TestReset (void)
+{
+  EFI_INPUT_KEY  Key;
+
+  StartWithHardware ();
+
+  gPower = 1;
+  PollTwice ();   /* a press is now queued, unpopped */
+
+  F.MaxHwTpl = 0;
+  CHECK (!EFI_ERROR (mContext->TextIn.Reset (&mContext->TextIn, FALSE)),
+         "reset failed");
+  CHECK (F.MaxHwTpl < TPL_NOTIFY,
+         "reset read the PMIC at TPL %u (not guaranteed at TPL_NOTIFY)", (unsigned)F.MaxHwTpl);
+  CHECK (F.CurrentTpl == TPL_APPLICATION, "TPL left at %u after reset", (unsigned)F.CurrentTpl);
+  CHECK (ReadKey (&Key) == EFI_NOT_READY, "reset left the queued key readable");
+
+  PollTimes (10);
+  CHECK (ReadKey (&Key) == EFI_NOT_READY, "held power re-answered after reset");
+
+  gPower = 0;
+  PollTimes (4);
+  gPower = 1;
+  PollTwice ();
+  CHECK (ReadKey (&Key) == EFI_SUCCESS, "press after reset did not register");
+
+  ClearDriver ();
+}
+
+static void
 TestInstallFailure (void)
 {
   Reset ();
@@ -707,6 +752,7 @@ main (void)
   TestWithoutGpio ();
   TestLatePon ();
   TestTimerFailure ();
+  TestReset ();
   TestInstallFailure ();
   TestAllocationFailure ();
   TestNullProtocolMethod ();

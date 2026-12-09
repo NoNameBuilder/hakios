@@ -100,4 +100,23 @@ A71KeysFlush (
   IN OUT A71_KEYS  *Keys
   );
 
+//
+// The two halves of a flush, split for the TextIn Reset path: reading the
+// hardware is only guaranteed at or below TPL_CALLBACK (see PollKeys in
+// A71KeysDxe.c), while adopting the snapshot and clearing the queue must be
+// atomic against the poll timer, which needs TPL_NOTIFY.  A71KeysFlush is
+// exactly Snapshot followed by FlushAdopt, for callers already at a safe TPL.
+//
+VOID
+A71KeysSnapshot (
+  IN  A71_KEYS  *Keys,
+  OUT BOOLEAN   States[A71_KEY_COUNT]
+  );
+
+VOID
+A71KeysFlushAdopt (
+  IN OUT A71_KEYS       *Keys,
+  IN     CONST BOOLEAN  States[A71_KEY_COUNT]
+  );
+
 #endif

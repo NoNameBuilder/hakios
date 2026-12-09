@@ -153,8 +153,22 @@ A71KeysPop (
 }
 
 VOID
-A71KeysFlush (
-  IN OUT A71_KEYS  *Keys
+A71KeysSnapshot (
+  IN  A71_KEYS  *Keys,
+  OUT BOOLEAN   States[A71_KEY_COUNT]
+  )
+{
+  UINTN  Index;
+
+  for (Index = 0; Index < A71_KEY_COUNT; Index++) {
+    States[Index] = ReadKey (Keys, Index);
+  }
+}
+
+VOID
+A71KeysFlushAdopt (
+  IN OUT A71_KEYS       *Keys,
+  IN     CONST BOOLEAN  States[A71_KEY_COUNT]
   )
 {
   UINTN  Index;
@@ -162,7 +176,18 @@ A71KeysFlush (
   Keys->Head = 0;
   Keys->Tail = 0;
   for (Index = 0; Index < A71_KEY_COUNT; Index++) {
-    Keys->Stable[Index] = ReadKey (Keys, Index);
+    Keys->Stable[Index] = States[Index];
     Keys->Count[Index]  = 0;
   }
+}
+
+VOID
+A71KeysFlush (
+  IN OUT A71_KEYS  *Keys
+  )
+{
+  BOOLEAN  States[A71_KEY_COUNT];
+
+  A71KeysSnapshot (Keys, States);
+  A71KeysFlushAdopt (Keys, States);
 }

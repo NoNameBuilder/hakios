@@ -325,6 +325,7 @@ KeyReset (
   )
 {
   A71_KEYS_CONTEXT  *Ctx;
+  BOOLEAN           States[A71_KEY_COUNT];
   EFI_TPL           OldTpl;
 
   (VOID)ExtendedVerification;
@@ -333,9 +334,17 @@ KeyReset (
     return EFI_INVALID_PARAMETER;
   }
 
-  Ctx    = (A71_KEYS_CONTEXT *)This;
+  Ctx = (A71_KEYS_CONTEXT *)This;
+  //
+  // Snapshot the hardware BEFORE raising: the PMIC protocols are not
+  // guaranteed usable at TPL_NOTIFY (see PollKeys), but clearing the queue
+  // and adopting the snapshot must be atomic against that poll timer, which
+  // needs the raise.  A press that lands in between is a genuinely new
+  // press after the snapshot; anything queued by then is discarded anyway.
+  //
+  A71KeysSnapshot (&Ctx->Keys, States);
   OldTpl = gBS->RaiseTPL (TPL_NOTIFY);
-  A71KeysFlush (&Ctx->Keys);
+  A71KeysFlushAdopt (&Ctx->Keys, States);
   gBS->RestoreTPL (OldTpl);
   return EFI_SUCCESS;
 }
