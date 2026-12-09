@@ -6882,3 +6882,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
 - CPR FUN_2c6c fuse trace dispatched (single General subagent,
   ses_da33b01e...): DAT_d4f4 origin + table ranges vs stock blobs.
   Result pending; runtime unknowns otherwise unchanged.
+- STOCK ABL CHAIN RE-OPENED (user: "you have kernel, xbl, abl, what is
+  missing?"): abl-stock.bin (4MiB, device-pull) carries FV at 12288
+  (2MiB) with one type-11 file whose section is LZMA-GUID-defined
+  (EE4E5898..., props 5D dict 16MiB usize 5103944) -> abl-fvmain.bin,
+  the LinuxLoader FV: 3 files (Odin 2207788B, LinuxLoader 2854968B
+  PE32, QuestSOD 41012B). Stock FVMAIN DXE set is inside LinuxLoader
+  PE32 .data (1.8MiB): no _FVH, no FV-FS GUID, no module GUIDs, no
+  LZMA-alone headers (0 candidates) -> compressed, scheme still
+  unidentified (prior LZMA/brotli/zlib/gzip/XZ scans + this pass).
+  MISSING for host proof: (1) stock FVMAIN module list/publisher set
+  from abl; (2) any host DXE execution path (QEMU banned by user);
+  (3) cand7 device outcome. Kernel+xbl.elf+abl binaries themselves
+  are all on disk; the gap is extraction of (1), not possession.
