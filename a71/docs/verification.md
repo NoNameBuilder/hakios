@@ -530,6 +530,31 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   2748 B repo-compiled substitute, not stock. No device attached; nothing
   flashed.
 
+## Timer/exec host trace, built-kernel disassembly (2026-12-09)
+
+- Timer chain re-read end to end: loader reads `CNTFRQ_EL0` (`run.c:420`)
+  into `timebase-frequency`/`fixed-frequency` u64 props (`run.c:669-670`);
+  kernel `pe_identify_machine.c:169` flips 19200000 to the 24 MHz emulated
+  timebase (`hakios_timebase_24`, `tb24=0` opts out). Conversion math
+  verified in source and in the shipped kernel binary (`a71.payload`
+  kernel entry, `llvm-objdump`): `_ml_set_decrementer` computes
+  `(dec*4+4)/5` (ubfiz #2, +4, umulh magic `0x3334…`, csel on the flag,
+  `msr CNTV_TVAL_EL0`); `_ml_get_hwclock` computes `hw + (hw>>2)`.
+  Runtime PPI27 delivery still has no host proof — no `gic: v3` line in any
+  surviving sec_log; only a device boot settles it.
+- Exec EFAULT=14 candidate narrowed by disassembly: `_IS_64BIT_PROCESS`
+  in the built kernel is the real P_LP64 test (`ldrb w8,[x0,#0x46c]`,
+  `tbnz #0x2`), not the `__arm__` return-0 inline from
+  `bsd/sys/proc_private.h:124` (clang arm64 does not define `__arm__`, and
+  no build flag adds it). `activate_exec_state` sets P_LP64 and
+  `load_machfile` sets `IMGPF_IS_64BIT_ADDR` for cputype `0x0100000C`, so
+  the ptr_size=4 truncation theory is disproven in the shipped binary.
+  Remaining suspects are runtime-only (user stack copyin in the fork
+  child); the numeric errno print (`%d`, current image) on the next device
+  boot is the deciding evidence.
+- `_thread_userstack` re-verified in the shipped kernel: STATE64 branch
+  `ldr x8,[x2,#0xf8]`, STATE32 branch keeps `ldr w8,[x2,#0x34]`.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
