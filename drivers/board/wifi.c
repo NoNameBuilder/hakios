@@ -3946,6 +3946,7 @@ hakios_wifi_quiesce(void)
 		 * bring-up gave up before it, leaves the mapping -- and the next kernel would find a match for the radio's stream
 		 * that is nobody's) */
 		leaving = true;
+		new_from = ~0u;                         /* (no pauses: put() would sleep in hold() with wifi_fine, as below) */
 		radio_space_off();
 		return;
 	}
