@@ -5803,6 +5803,67 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   still shows fullscreen but the tail copy stays stale (check the
   `log: NOT WRITTEN` line in the staged log / on screen).
 
+## Exec root cause found on device — chained fixups (2026-12-09, Area 4/5)
+
+- Device boot of candidate `7817ab83…`: user saw no logs, phone just
+  rebooted (loader returned from kernel panic, wrote log, cold-reset;
+  write succeeded so nothing echoed). Boot-tail panic log pulled from
+  TWRP proves the new persistence: staged log ends `log: 36864 bytes
+  written … read back the same (0)`; panic log shows kernel reaching
+  pid1, then `crash launchd[1] signal 11 pc 100004ef0 lr 1000052c8 …
+  far 30000100005384 … x16 3b` and `PANIC: initproc failed to start`.
+- Symbolication (stage0 rebuilt with the build.sh recipe, instruction
+  offsets match device frames exactly): pc 0x4ef0 = `_vdprintf` %s
+  strlen loop; lr chain 0x5310 (_start/_mini_syscall) → 0x4148
+  (__mini_start) → 0x4104 (_main after printf, before reboot(8)).
+  So: mount ok, `execve("/hakios/sbin/init", …)` failed, error
+  `printf("…cannot run %s…", init_argv[0], errno)` crashed taking
+  `%s` arg = `0x30000100005384`.
+- Candidates examined, disproven: (1) mini.c vdprintf/va_arg bug —
+  disasm shows AAPCS-Darwin stack varargs correct (`_printf` ap =
+  caller sp slot; caller `stp` pair (argv0, errno) at [sp]);
+  (2) kernel user-exception handler corrupting the faulting load —
+  sleh.c hakios block only logs (first 16), faults were demand
+  pageins (DFSC 7/4) that recovered; (3) execve stack-image overwrite
+  of the pair slot — the garbage value exists verbatim in the binary.
+- Root cause: that garbage qword sits at stage0 file offset 0x8000 =
+  __const template VA 0x100008000 (`ldr q0` in _main copies the
+  `{"/hakios/sbin/init", NULL}` template to stack). ld64 emitted
+  `LC_DYLD_CHAINED_FIXUPS`; __const pointers hold chained rebase
+  encodings (`0x30000100005384`: bits[42:0] = correct 0x100005384,
+  top bits = subchain metadata). Nothing applies them: no dyld runs
+  these statics (kernel jumps to _start) and mach_loader does not
+  apply chained fixups to the main executable. Hence argv[0] passed
+  to execve was garbage → kernel copyinptr EFAULT (the long-standing
+  device execve errno 14), and the error printf crashed on the same
+  pointer. This also explains earlier execve EFAULTs wherever a
+  __const argv/template pointer was involved.
+- Fix (hakios `a918a2cd`): link all libmini statics with
+  `-Wl,-no_fixup_chains` (userland/build.sh LD + root26-darwin.sh LD,
+  the only two pagezero link sites in the trees). Rebuilt
+  stage0/init/child/var_store + unixthread conversion: 0 chained LC
+  in all 4; __const absolute-VA qwords 101/164/100/171, encoded-looking
+  0/0/0/0; device garbage qword absent, absolute `0x100005384`
+  present. Ramdisk rebuilt (8388608 B, sha256 `8d6cd503…` pre-repack),
+  payload repacked (kernel byte-identical asserted), loader rebuilt
+  same A71 flags.
+- Loader UX (same commit): silent reboot loop fixed — `write_logs`
+  scans the returned log for `PANIC:`; on panic the success path also
+  echoes the kernel log (full-screen mode) and `efi_main` holds
+  (watchdog-pet loop, power button restarts) instead of cold-resetting.
+- Build: full `boot-test.sh build` EXIT=0, 7× `verdict: ok`. New
+  candidate sha256 `08ab617b2afd38c9d01fd5594076361994478c4894a4581acb0ceaad182b4e97`
+  (8867840 B) at `/home/signalss/boot.img` + `tmp/boot-08ab617b.img`.
+  NOT flashed this cycle (host-side only); flash + manual reboot owed.
+- Harnesses fresh: boot_audit (pass-5 hold checks) `FAILURES: none`,
+  `verdict: ok`; timer_exec_audit (pass-4fix: both LD sites, 4 rebuilt
+  binaries no-chained-LC + absolute scan, garbage qword absent)
+  `FAILURES: none`, `verdict: ok`; uefi/darwin/init/hang audits +
+  init_overflow all `verdict: ok`.
+- Still unproven: next boot reaching init's own checks (execve
+  success on device), flash_root soft-fail path, and whether loader
+  echo/hold is visible after kernel GOP mode switches.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
