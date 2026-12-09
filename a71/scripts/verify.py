@@ -1905,6 +1905,38 @@ def cmd_virtioin(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_cpufreqmap(args) -> int:
+    """Every ml_io_map result in cpufreq.c is checked before dereference.
+
+    domain_map read the enable word through a possibly failed mapping,
+    and l3_raise/llcc_setup dereferenced their blocks unguarded: a
+    failed ml_io_map (0) would fault at a null-plus-offset address.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  cpufreq.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    check("base != 0 && (rd(base + layout->enable)" in code,
+          "domain_map refuses a failed mapping before reading the enable word")
+    check("if (base == 0) {" in code and "the block could not be mapped" in code,
+          "l3_raise refuses a failed mapping before reading the table")
+    check("if (llcc_bcast == 0 || bank0 == 0) {" in code,
+          "llcc_setup refuses failed mappings before reading the blocks")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_chunkbm(args) -> int:
     """Chunk bitmaps are one block; disk block counts must not index past it.
 
@@ -2367,6 +2399,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/virtio_input.c"),
                    help="hakios virtio_input.c")
     p.set_defaults(func=cmd_virtioin)
+    p = sub.add_parser("cpufreqmap", help="check cpufreq.c checks every ml_io_map before use")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/drivers/board/cpufreq.c"),
+                   help="hakios cpufreq.c")
+    p.set_defaults(func=cmd_cpufreqmap)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()

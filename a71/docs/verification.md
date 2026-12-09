@@ -1487,10 +1487,70 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   window kept only on exact address+size equality with the known
   radio window (`:561`); cfg pipe/service loops bounded by the same
   generated tables that size the generated structs (`:399-413`).
-- Prior-segment reads (`guard.c`, `buttons.c`, `spmi.h` tail,
-  `rtc.c`, `input.c`, `board.c`, `backlight.c`) are NOT claimed
-  here: their findings were not recorded then and are being
-  re-read fresh in the rotation before any claim.
+- Confirmed fault (`drivers/board/cpufreq.c`): three unchecked
+  `ml_io_map` dereferences — `domain_map` read the EPSS enable word
+  through a possibly failed (0) mapping, and `l3_raise`/`llcc_setup`
+  dereferenced their blocks unguarded; a failed map faults at
+  null-plus-offset. Fixed: `base != 0` guard in `domain_map`,
+  early refuses in `l3_raise` and `llcc_setup`. Harness
+  `verify.py cpufreqmap`: 3 checks `ok`, `verdict: ok`;
+  guard-removed mutant FAILs `verdict: 1 mismatches`, exit 1.
+  Kernel rebuilt 18421856 B sha256
+  `f9ddf7a3a98a49a49403658a6a0a7f180176f068ee3cbc535e377ab094e87e4d`,
+  swapped into payload round-trip asserted. Full
+  `boot-test.sh build` EXIT=0: keys `all checks passed`, glue
+  `all checks passed`, fw `listed: 78, disabled: 2`, six
+  `verdict: ok`. New candidate `tmp/boot-be9b447c670c.img`
+  8863744 B sha256
+  `be9b447c670cdaed0dd117d439cc2333b553a959020c1d5d1895575bdab43e87`.
+  Superseded `tmp/boot-e2ddbc7e55cc.img` deleted. Not flashed.
+- Board drivers re-read in full this cycle (prior-segment claims
+  void, now fresh), candidates disproven with numbers: `lx.c` —
+  register window subtraction-form bounds (`:138-139`), queue full
+  check `in-out==256` before slot reuse (`:350`), length >1514
+  refused before copy, IRQ vector guards on attach/enable/disable/
+  count. `sec_ts.c` — `id>contacts` refused, contacts 1..10,
+  `x*65535/panel_x` fits u32 (12-bit x, panel ≤0x1000), events ≤31
+  bounded, SPMI chain: v5 channel word max 0x10FC<0x1100, v7 table
+  max 0x27FC<0x2800 with `before+channels ≤512` (`spmi.h:126`).
+  `fts.c` — dead on A71 (SEC Y771); buffers exact-fit 71 B
+  (`FTS_SPI_BYTES`), decode masks 12-bit + count≤10 refused, RPMh
+  count capped, panel ≤`FTS_COORDINATE_MAX` refused at init.
+  `backlight.c` — A71 offsets 0xb00c/0x3000/0x2080 inside
+  0x80000/0x4000 mappings; `backlight_core.h` divisions
+  const-guarded, curve `x1==x0` guarded (`:135`). `buttons.c` +
+  `spmi.h` tail — every `hakios_spmi_read` caller count 1–8 with
+  exact buffers (buttons/rtc/torch/wifi/camera/bt_uart chains
+  followed). `guard.c` — caller bounds verified: attenuation
+  ≤960 via `sound.c` chain (`below>960` EINVAL `:269`, gain
+  clamped `HAKIOS_GUARD_MAX_GAIN` `:1571`). `rtc.c` — carry
+  re-read guarded by `problem==NULL` short-circuit (`:109`),
+  sysctl u64 count overflow only after ~584 years uptime.
+  `input.c` — queue 512 full-check before slot reuse (`:172`),
+  `finger>=32` refused before shift (`:145`), x/y clamped 65535
+  (`:185-186`), touch type range 1..5 exact (`:300`).
+  `torch.c` — `wanted` clamped ≤1000 before `light()` (`:551`),
+  `ua` max 125000·1000 fits u32, `code` clamped to Android ITARGET
+  9 (`:462`), `secs` clamp 1..120 with precedence verified
+  (`:741`), `max_secs` capped 3600 (`:734`); SPMI counts 1–8.
+  `bt_host.c` + `bt_queue.h` + `bt_hci.h` — `trace_packet` line
+  73 B fits exactly 24·3+1 (`:86-98`), `bt_line_put`/`bt_ring_put`
+  subtraction-form room checks, `bt_h4_length` reads only within
+  `have`, `(uint16_t)length` cast guarded by buflet-limit check
+  (`:287`). `ft5x06.c` — dead on A71; `ft5x06_slots` ≤ contacts
+  ≤10 so stack `points[60]` exact (`ft5x06_report.h:60-68`),
+  panel refused 0 or >0xfff at init (`:833`), TLMM 256 pins ·
+  0x1000 = 0x100000 mapping covers pin 255 (`tlmm.h:22`).
+  `ipa.c` — QMAP loop bounded `at+4+packet<=length`, `pad<=packet`
+  (`:679`); transmit length caller-capped 1514 (`cell.c:295`←
+  `net.c:182`) so no `length+4` wrap; event-ring write pointer
+  range-checked before index math (`:482`); `ml_io_map` results
+  checked (`:863`). `bt_uart.c` — event buffer 258 fits exactly
+  3+255 (`:586-598`), version reads bounded `length>=offset+12`
+  (`:570`); `supply_count>8` refused at init (`:966`, also
+  `boards.py:569`), votes five distinct 0..31 (`boards.py:559`)
+  so `1u<<votes[i]` safe; download size >4 GiB refused via
+  identify-with-0 path (`:683`).
 
 ## Not verified
 
