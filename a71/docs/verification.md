@@ -3541,6 +3541,50 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## FT5x06 area-6 audit: I2C reads, report decode (2026-12-09, zero confirmed bugs)
+
+- Files read in full fresh: `drivers/board/ft5x06.c` (905 lines),
+  `ft5x06_report.h`, `i2c_gpio.h` (loop bounds), `cmd_db.h`
+  (entry bounds), `boards.py` touch_i2c validation. Inactive
+  on A71 as shipped: features = "touch-sec-ts" only (the
+  touch-i2c section in A71 board.dts is the SEC chip's).
+  Never run on a phone per its own header.
+- Candidates examined, disproven with numbers:
+  - `ft5x06_slots` returns 0 for count > contacts, else
+    min(count+down, contacts) ≤ contacts ≤ 10 (exhaustive
+    model over all status/down/contacts), so `report_read`
+    writes ≤60 B into points[60].
+  - `ft5x06_decode`: loop bounded by slots and contacts,
+    slot bytes used max index 57 < 60; id ≥ contacts skipped
+    before any store; a coordinate past the panel rejects
+    the whole frame. A frame with fewer active fingers than
+    the count is accepted and missing fingers lift — data
+    semantics only.
+  - Scaling coord·65535/panel: coords ≤ panel after decode,
+    panel 0 or >4095 refused at init (no divide by zero);
+    product ≤ 4095·65535 < 2^32, quotient ≤ 65535.
+  - Board data validated in boards.py: pins 0..255 distinct
+    (TLMM offset ≤ 0xff·0x1000+4 < 0x100000), address
+    0x08..0x77 (ADDRESS<<1 fits a byte), contacts 1..10.
+    PIN_AVDD is only touched under HAS_AVDD.
+  - `pins_kept` ≤ 3 = KEPT_PINS; power_off restores only
+    recorded pins and early-returns when nothing was
+    powered. I2C clock-stretch <100 iterations, unwedge
+    ≤9 clocks, quiesce spin ≤100 ms. Trouble resets stop
+    polling after TROUBLE_RESETS+1 failures; tick wraparound
+    (~397 days at 8 ms) only fires one extra look/summary.
+  - cmd_db regulator lookup is size-bounded in u64
+    (cmd_db.h); RPMh sends pass count 1 or 3 through the
+    send_with gate (≤ RPMH_MOST_COMMANDS).
+  - `identify` stale-byte paths: a failed re-read leaves the
+    previous attempt's byte, but `identity` is recomputed
+    from `acknowledged` each attempt, so no stale accept.
+- Harness `tmp/work/ft5x06_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `touch_ft5x06_test` 34 scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
