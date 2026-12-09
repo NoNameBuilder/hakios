@@ -6660,3 +6660,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   entry completes (last_kmsg). Asserts unreachable on our chain.
   Harness section 10 verdict ok.
 - Round 29 correction: section 10 first run had 1 FAIL (bl opcode vs b in btarget helper); helper fixed to accept both, rerun verdict ok.
+- Hang audit round 30 (host REA + objdump): FUN_6564 voltage
+  vote clean (no loops/deadloop; bucket find FUN_665c, apply
+  FUN_6708 -> NPA client vote fail-soft per round 6). FUN_958c
+  EnablePD tail: null-checked indirect call through per-PD
+  descriptor vtable[0] (GDSC-on function pointer from target
+  config); poll-bound family already traced rounds 4-5
+  (FUN_9448, 250 tries, returns success on timeout). No new
+  unbounded wait reachable in DisplayDxe clock/powerdomain
+  calls: GetClock FUN_31a8 counted, SetRate FUN_4418 clean,
+  EnablePD FUN_4e78 clean, DisablePD FUN_4f58 clean, Acquire
+  FUN_4db0 counted, Config FUN_4a24 unreachable for mdss
+  (cfgptr=0), DisableClock FUN_3dd4 rail_xo-only deadloop
+  (descriptor proven). DisplayDxe wraps every clock op
+  fail-soft (FUN_db90/FUN_dd18 log + return).
+- Suite re-run: 62/62 *_audit_test.py verdict ok.
