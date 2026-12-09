@@ -6716,3 +6716,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   {"EnableDisplayThread", 0}. So entry FUN_156c never creates
   DispInit thread; FUN_53ac semaphore spins unreachable in our
   FD. No other binary in Binaries/a71 references the variable.
+- Hang audit round 33 (host REA + objdump): GDSC-on poll in
+  Clock EnableClock FUN_3b34 is bounded in the caller:
+  `while ((FUN_9448(desc) & 0xff) == 0) { if (0xf9 < i) warn
+  "Unable to turn ON clock" + break; i++; FUN_9098(); }`
+  (250 max, cmp w22,#0xf9 @0x3c54). FUN_9448 = null-checked
+  indirect dispatch (*(desc+0x20 vtable)+0x18); FUN_9098 =
+  null-checked DAL delay (*(DAT_3fa10+0xa0))(). Timeout warns
+  and proceeds; no code-level hang. Post-timeout fabric stall
+  would be hardware timing, only reachable if GDSC never
+  asserts; with CPR restored the voltage/NPA ack path matches
+  stock (same binaries, stock completion per last_kmsg).
+  Harness section 11 verdict ok.
