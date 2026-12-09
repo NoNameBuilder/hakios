@@ -601,6 +601,46 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   gate; candidate disproven, no change. The `System/` cryptex validation
   and unmount-on-wrong-volume path re-read and intact.
 
+## var_store unpack symlink-parent escape fixed (2026-12-09)
+
+- Bug confirmed in source (`hakios/init/var_store.c`, `unpack_one`):
+  `whole_path()` keeps the entry name inside ROOT and the final component
+  is opened with `O_NOFOLLOW`, but nothing stopped an archive whose entry
+  N is a symlink followed by entry N+1 under that symlink — open()/mkdir()
+  would follow the parent component out of `/private/var`. `pack` cannot
+  emit that order from a real tree (the walker does not descend symlinks),
+  so this needed a crafted/corrupt archive; the `whole_path` comment
+  claimed the stronger property anyway.
+- Fix: `parents_are_dirs()` lstat()s every component of the destination
+  path below ROOT and requires a real directory; `unpack_one` reads such
+  an entry past (`make = 0`) before the ENT_DIR/ENT_FILE creation switch.
+  Final-component symlinks are unaffected (still replaced by unlink, as
+  before).
+- Harness `scripts/verify.py varstore`: extracts the shipped function
+  verbatim, compiles it on the host, runs 7 cases (real dirs allow;
+  symlink-to-/etc, symlink-to-real-dir, missing parent reject;
+  final-component symlink allows). Verbatim: `ok parents_are_dirs()
+  functional cases — all 7 cases`, `verdict: ok`. Negative check (gate
+  removed in a copy): `verdict: 2 mismatches`, exit 1.
+- Candidates examined and disproven this cycle: `out_flush` tail pad
+  (BUFFER 4 MiB is a BLOCK multiple, padding cannot pass the buffer);
+  `in()` refill cap vs `stream_limit` (want==0 refused);
+  `gather_names`/sort (kernel dirent format trusted, arena-bounded);
+  `erase` byte rounding (h.bytes already bounded by read_head).
+- Binaries rebuilt (pcs unchanged for init/child/stage0: `0x10000bbb4` /
+  `0x1000052d4` / `0x1000052fc`; var_store `0x100009394`), ramdisk rebuilt
+  8388608 B, new var_store in the small APFS container byte-identical to
+  the built binary (`apfs.py cat` cmp OK, new string present, absent in
+  the old). Payload repacked (kernel/loader/cmdline byte-identical,
+  cmdline 191 chars ending `bootcpu=7`), `verify.py payload` `verdict: ok`
+  (108 DIR64).
+- Full `boot-test.sh build`: keys `all checks passed`, fw `listed: 78,
+  disabled: 2` `verdict: ok`, payload/sec/fd/bootimg `verdict: ok`. New
+  candidate `tmp/boot-37a372e1.img` 8478720 B sha256
+  `37a372e1a8854a5e6b0cc6f566483c990c079ec0341fd9a7d471e5a694f8dad5`
+  (supersedes `2a238481…`). DTB caveat unchanged (2748 B substitute).
+  Nothing flashed; no device attached.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

@@ -14,7 +14,10 @@ into pass/fail results so a boot attempt can be judged without guessing.
 import argparse
 import hashlib
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SHIM = b"A71SHIM cleared to jump"
@@ -1133,6 +1136,79 @@ def cmd_logstore(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_varstore(args) -> int:
+    """var_store unpack must not create entries under a symlinked parent.
+
+    whole_path() keeps the name inside ROOT, but O_NOFOLLOW covers only the
+    final component: an archive entry that is a symlink, followed by an
+    entry under it, would write outside /private/var. parents_are_dirs()
+    lstat()s every component below ROOT and the entry is read past unless
+    all are real directories. Checked here by extracting the shipped
+    function verbatim, compiling it on the host, and running it against a
+    scratch tree with real dirs, a symlink to /etc, a symlink to a real
+    dir, and a missing parent.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  var_store.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    m = re.search(r"static int\nparents_are_dirs\(void\)\n\{.*?\n\}\n", body, re.S)
+    check(m is not None, "parents_are_dirs() found in var_store.c")
+    gate = body.find("if (make && !parents_are_dirs())")
+    check(gate >= 0, "unpack_one gates creation on it")
+    check(gate >= 0 and gate < body.index("case ENT_DIR:"),
+          "gate precedes the ENT_DIR creation switch")
+    if not m:
+        print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+        return 0 if not fails else 1
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    check(cc is not None, "host C compiler available for the functional check")
+    if not cc:
+        print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+        return 0 if not fails else 1
+    head = ('#include <stdio.h>\n#include <string.h>\n#include <sys/stat.h>\n'
+            '#include <unistd.h>\n#include <stdlib.h>\n'
+            'static char path[1024];\n#define ROOT "/tmp/vstest-verify/root"\n')
+    tail = r'''
+static int t(const char *p){ snprintf(path,sizeof path,"%s",p); return parents_are_dirs(); }
+int main(void){
+  system("rm -rf /tmp/vstest-verify && mkdir -p /tmp/vstest-verify/root/real/sub && touch /tmp/vstest-verify/root/real/f && ln -s /etc /tmp/vstest-verify/root/link && ln -s real /tmp/vstest-verify/root/dlink");
+  int fails=0;
+  struct { const char *p; int want; } cases[] = {
+    {"/tmp/vstest-verify/root/real/f",1},
+    {"/tmp/vstest-verify/root/real/sub/x",1},
+    {"/tmp/vstest-verify/root/link/passwd",0},
+    {"/tmp/vstest-verify/root/dlink/f",0},
+    {"/tmp/vstest-verify/root/missing/f",0},
+    {"/tmp/vstest-verify/root/real",1},
+    {"/tmp/vstest-verify/root/link",1},
+  };
+  for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++){int got=t(cases[i].p); if(got!=cases[i].want){printf("FAIL %s want %d got %d\n",cases[i].p,cases[i].want,got); fails++;}}
+  printf(fails?"%d case(s) failed\n":"all 7 cases\n",fails); return fails!=0;
+}
+'''
+    with tempfile.TemporaryDirectory() as td:
+        c = Path(td) / "t.c"
+        exe = Path(td) / "t"
+        c.write_text(head + m.group(0) + tail)
+        r = subprocess.run([cc, "-o", str(exe), str(c)], capture_output=True, text=True)
+        check(r.returncode == 0, "extracted parents_are_dirs compiles", r.stderr.strip()[:200])
+        if r.returncode == 0:
+            r = subprocess.run([str(exe)], capture_output=True, text=True)
+            check(r.returncode == 0, "parents_are_dirs functional cases", r.stdout.strip())
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1181,6 +1257,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src"),
                    help="hakios loader source directory")
     p.set_defaults(func=cmd_logstore)
+    p = sub.add_parser("varstore", help="check var_store unpack rejects symlinked parents")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/init/var_store.c"),
+                   help="hakios var_store.c")
+    p.set_defaults(func=cmd_varstore)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()
