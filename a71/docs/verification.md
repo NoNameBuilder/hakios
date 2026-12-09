@@ -6342,3 +6342,23 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   `tmp/work/displaydxe_audit_test.py`: FAILURES none, verdict ok
   (all 8 publishers, SmemDxe strings, 23 packets max 11 B, maps,
   DXE wiring checked verbatim).
+- Hang audit round 2 (host REA): loader triggers the hang itself —
+  `console_banner`->`console_fullscreen` picks largest ConOut mode and
+  calls SetMode, GraphicsConsole mismatch -> GOP SetMode FUN_1d64 ->
+  FUN_7160 (GPIO op8, SetupPipe FUN_829c, panel init FUN_8118, pipe
+  start FUN_9830, init seq FUN_8198). All traced leaves bounded:
+  FUN_195ac poll counter param_3/100 x100us then 0xd; FUN_1835c/FUN_18858
+  and leaf register helpers FUN_1a224/1abe0/1a3e8/1a448/1aba8/1c400/
+  1bb30/1bcb0/1bba4 contain zero loops (single-shot via FUN_1a188);
+  FUN_2870c I2C init counted; FUN_18040/FUN_24a14 one for<4 loop;
+  FUN_21784 clock loops counted by DAT_4c6c0 table counts. FUN_53ac
+  spin = Osal semaphore assert-deadloop (misuse only); thread path
+  gated by EnableDisplayThread config (FUN_338c via "UEFI Config Lib"
+  FUN_32e4) — absent config leaves DAT_44e68=0, no sync waits.
+  No unbounded wait exists in DisplayDxe code on the SetMode path;
+  remaining mechanism is below code level: GDSC/clock power state of
+  MDSS (ClockDxe table has mdss_core_gdsc + disp_cc_* clocks; CPRDxe
+  presence is the candidate5->7 single variable) or aggregate bounded
+  DSI timeouts vs firmware watchdog. Candidate 7 (CPR restored,
+  0eccd4ab) reboot result still pending user report; staged-log
+  LOADER_ALIVE check decides proceed-vs-hang on next TWRP visit.
