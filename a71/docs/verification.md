@@ -7176,3 +7176,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Impl-internal poll bound not located host-side; caller
   semantics fail-soft measured, double-init panel already
   streaming does not change caller path. Residual runtime.
+- FRESH SPOT VERIFY (2026-12-10, docs-only cycles since
+  suite run): stock_fv_audit_test verdict: ok,
+  displaydxe_audit_test verdict: ok, mkboot_audit_test
+  verdict: ok. Cand9 image sha256 re-confirmed
+  844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84dc2954161
+  b95b399 unchanged. No code change.
