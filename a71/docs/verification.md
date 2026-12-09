@@ -4889,6 +4889,62 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `bc95982eebfb506a5acc8b4c0911d04818c7979ef4174836b0c14ebd551529dd`
   at `tmp/boot-bc95982e.img`; Area 1 candidate deleted.
 
+## Area 3 fresh audit: userdata/darwin (2026-12-09)
+
+- Inventory read in full: `hakios/darwin/tools/darwin-write.py`
+  (408, canonical — docs run it from the hakios checkout; the
+  `hakios-devices/darwin/` mirror is stale by the standing
+  not-synced pattern and differs by exactly the two prior fixes),
+  `scripts/mk-ramdisk-userdata.py`, `scripts/repack-userdata.py`,
+  `scripts/verify.py` `cmd_darwin` (2371-2451) plus its constants.
+  Other `darwin/tools/*` (aea/fips26/frames/mkimage26 etc.) are
+  iOS-image tooling outside the userdata write path; not re-read
+  this cycle.
+- Bugs fixed (hakios `e37f77a`, +20/−4, host tool only — no rebuild,
+  nothing in the payload changes):
+  1. `cmd_selftest` still read the GPT as a fixed 3 blocks while
+     `identity()` (since `d9301f88`) reads the table to the header's
+     size. On a 128-entry GPT the selftest's 3-block read is short
+     (`n*esize > len(raw)-BS`) and `check_gpt` refuses spuriously.
+     Simulated: 128-entry GPT fails check_gpt at 3 blocks, passes
+     header-sized; 32-entry passes both. Selftest now mirrors
+     `identity()` (header block, plausibility caps 0<n≤4096,
+     32≤esize≤4096, ent_lba≤1024, table to `need` blocks) and
+     returns FAILED cleanly if the read cannot be assembled.
+  2. `check_gpt` CRC'd `hdr[:hsize]` with no bounds: hsize > 4096
+     truncates the slice, hsize < 20 extends the bytearray via the
+     CRC-field zeroing slice-assign. Now refuses hsize < 92 or
+     > BS ('GPT header size %d implausible') and CRCs 92 bytes.
+  3. `load_identity`: a non-string `node` in darwin.json raised an
+     uncaught TypeError from `re.fullmatch` (traceback, still
+     fail-closed). `isinstance(node, str)` guard added.
+- Candidates examined and disproven with numbers: `blocks_ok`
+  (0+1374208, 1374208+665600, 2039808+2560 all ≤ 2042368; last block
+  2042367 ok, +1 refused; zero/negative refused); `number()` ASCII
+  loop (Unicode digit '٤٢' refused — the old isdigit+int accepted
+  it, already fixed); `check_gpt` field equality (number/type/
+  unique/first/last vs darwin.json, overlap scan, both CRCs,
+  ent_lba==2/esize==128 re-check after the header-sized read);
+  `guarded()` shell (node regex `/dev/block/[A-Za-z0-9]+` admits no
+  shell metachars, bytes int, DEV/TMP constants — dd target never
+  from argv); write path (DARWIN_WRITE=yes, phone-side sha256 of
+  the pushed copy, identity() twice, readback sha256 must equal);
+  UNIT derivation sda32→sda; verify.py `cmd_darwin` ran host-side:
+  `verdict: ok` (LBAs 2475264..31218654, SYSTEM_END == write_first
+  == 1374208+665600+2560 = 2042368, node partition number matches).
+  `verify.py darwin` verbatim tail: `verdict: ok`.
+- Harness `tmp/work/darwin_audit_test.py` (kept): pre-fix EXIT=1
+  with exactly the 3 fix asserts failing; post-fix verbatim
+  `FAILURES: none`, `verdict: ok`. Module imported host-side
+  (HAKIOS_BOARD=a71): synthetic 128/32-entry GPTs pass check_gpt,
+  hsize 8192/10 refused, blocks_ok/number gates verified against
+  the real functions. No QEMU anywhere.
+- No rebuild: darwin-write.py is not shipped in the payload.
+  Build candidate `tmp/boot-bc95982e.img` remains current.
+  Stale-mirror note: `hakios-devices/darwin/tools/darwin-write.py`
+  still lacks `d9301f88`+`3c03921e`+this fix; canonical use is
+  from the hakios checkout per `docs/darwin-root.md`.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
