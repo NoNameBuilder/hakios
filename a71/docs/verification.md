@@ -555,6 +555,33 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
 - `_thread_userstack` re-verified in the shipped kernel: STATE64 branch
   `ldr x8,[x2,#0xf8]`, STATE32 branch keeps `ldr w8,[x2,#0x34]`.
 
+## ConfigurationMapLib vs stock uefiplatLA.cfg (2026-12-09)
+
+- The stock config text is embedded in the restored `xbl.elf`
+  (`ConfigParameterCount = 58`, `PlatConfigFileName = "uefiplatLA.cfg"`).
+  Every numeric key in `ConfigurationMapLib.c` was compared against it.
+  29 of 31 keys matched stock exactly, including `TzAppsRegnAddr
+  0x86d00000`/`Size 0x04B00000`, `SharedIMEMBaseAddr 0x146AA000`,
+  `NumCpus 4`, `SecurityFlag 0xC4`.
+- Bug confirmed+fixed: `EnableLogFsSyncInRetail` was 1 in the table,
+  stock `uefiplatLA.cfg` says `0x0`. The 1 made XBL sync its log into the
+  Samsung logfs partition — this port never writes logfs. Set to stock 0
+  with comment in `ConfigurationMapLib.c`. Two remaining table keys not in
+  the stock text (`EnableUfsIOC`, `UfsSmmuConfigForOtherBootDev`, both 0)
+  are documented SMMU-safety additions, kept.
+- New harness `scripts/verify.py config` (stock block parsed from
+  `xbl.elf`, aligned `key = value` lines included): `compared 30 shared
+  keys`, `verdict: ok`; the old value 1 fails the dedicated stock-0 check.
+  Note: a PE-level descriptor-byte check inside the built SEC image was
+  attempted and abandoned as inconclusive (link-time RVAs); evidence is
+  source + harness + rebuilt image.
+- Firmware+bootimg rebuilt (`boot-test.sh build`): keys `all checks
+  passed`, fw `listed: 78, disabled: 2` `verdict: ok`, payload/sec/fd/
+  bootimg `verdict: ok`. New candidate `tmp/boot-2a238481.img` 8478720 B
+  sha256 `2a238481fcd757c5d3ba9aa2df39b55815b0a752dbd0f9fc4edb1213b625e74c`
+  (supersedes `c494e96e…`). DTB caveat unchanged (2748 B substitute).
+  Nothing flashed; no device attached.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

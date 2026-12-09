@@ -35,9 +35,10 @@ gConfigurationDescriptor[] = {
   {"SecurityFlag", 0xC4},
   {"TzAppsRegnAddr", 0x86D00000},
   {"TzAppsRegnSize", 0x04B00000},
-  // Stock is 0: the port asks for the bootloader's log on logfs as well. The
-  // loader writes its own log there afterwards, so this only adds XBL's lines.
-  {"EnableLogFsSyncInRetail", 0x1},
+  // Stock uefiplatLA.cfg (in xbl.elf) says 0: XBL does not sync its log to
+  // the logfs partition in retail. Keep stock: this port never writes logfs;
+  // its own log channel is the sec_log ring (/proc/last_kmsg).
+  {"EnableLogFsSyncInRetail", 0x0},
   {"DetectRetailUserAttentionHotkey", 0x00},
   {"DetectRetailUserAttentionHotkeyCode", 0x17},
   {"EnableOEMSetupAppInRetail", 0x0},

@@ -172,6 +172,56 @@ def listed_infos(inc: Path, defines: dict) -> list[tuple[str, bool]]:
     return out
 
 
+def cmd_config(args) -> int:
+    """ConfigurationMapLib values against the stock uefiplatLA.cfg in xbl.elf.
+
+    The stock config text is embedded in xbl.elf (readable with strings):
+    every numeric key the descriptor table shares with it must carry the
+    stock value. Two keys are allowed to differ: EnableLogFsSyncInRetail
+    was 1 where stock says 0 (firmware writing the logfs partition, which
+    this port never writes) and is now required to match stock like the
+    rest. Keys absent from the stock text (EnableUfsIOC,
+    UfsSmmuConfigForOtherBootDev) are port additions, reported not failed.
+    """
+    dev = Path(__file__).resolve().parent.parent
+    src = dev / "uefi/Platforms/Samsung/a71Pkg/Library/ConfigurationMapLib/ConfigurationMapLib.c"
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        table = dict((k, int(v, 0)) for k, v in
+                     re.findall(r'\{"(\w+)",\s*(0x[0-9a-fA-F]+|\d+)\s*\}', src.read_text()))
+    except OSError as exc:
+        print(f"FAIL  ConfigurationMapLib.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    try:
+        blob = Path(args.xbl).read_bytes()
+    except OSError as exc:
+        print(f"FAIL  xbl.elf: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    stock = {}
+    for k, v in re.findall(rb"(?m)^(\w+)\s+=\s+(0x[0-9a-fA-F]+|\d+)\s*$", blob):
+        stock[k.decode()] = int(v, 0)
+    check(bool(stock), "stock cfg text found in xbl.elf", f"{len(stock)} numeric keys")
+    compared = 0
+    for k in sorted(set(table) & set(stock)):
+        compared += 1
+        check(table[k] == stock[k], k, f"table {table[k]:#x} stock {stock[k]:#x}")
+    check(table.get("EnableLogFsSyncInRetail") == stock.get("EnableLogFsSyncInRetail") == 0,
+          "EnableLogFsSyncInRetail is stock 0", f"table {table.get('EnableLogFsSyncInRetail')}")
+    extra = sorted(set(table) - set(stock))
+    print(f"info  table keys not in stock cfg: {', '.join(extra) if extra else 'none'}")
+    print(f"info  compared {compared} shared keys")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_fw(args) -> int:
     dev = Path(__file__).resolve().parent.parent
     uefi = Path(args.uefi).resolve()
@@ -1089,6 +1139,10 @@ def main() -> int:
     p = sub.add_parser("log", help="analyse a sec_log/last_kmsg dump")
     p.add_argument("file")
     p.set_defaults(func=cmd_log)
+    p = sub.add_parser("config", help="check ConfigurationMapLib against the stock cfg in xbl.elf")
+    p.add_argument("--xbl", default=str(Path(__file__).resolve().parents[3] / "artifacts/android/partitions/full-20261202/xbl.elf"),
+                   help="stock xbl.elf (BL archive)")
+    p.set_defaults(func=cmd_config)
     p = sub.add_parser("fw", help="check the firmware volume against DXE.inc")
     p.add_argument("--uefi", default=str(Path.home() / "a71/uefi"))
     p.add_argument("--tree", help="assembled tree with UniXNUPkg/DarwinBootPkg "
