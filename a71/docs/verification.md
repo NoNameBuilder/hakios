@@ -1850,6 +1850,21 @@ numeric execve errno). Fresh disassembly of the built kernel
 
 No code changed; candidate unchanged.
 
+## Area 5 partial — init/libmini test sections (2026-12-09)
+
+Read this cycle: init.c `test_processes` (525–594: fork/execve child with
+numeric errno print, pipe child), `test_time` (2384–2396), `configure_inject`
+(4 KiB buffer, truncation handled by returning early reads), `configure_vnodes`,
+main tail (2465–2519), and libmini `usleep` (mini.c:171–190).
+`usleep` is a documented busy-wait on `gettimeofday` until PPI27 delivery is
+proven (`ponytail:` comment in source): so a passing `--time--` line on device
+proves CNTV/gettimeofday only, NOT timer interrupts — the real proof still
+needs a select/nanosleep timeout wait on device.
+Unread this cycle, listed honestly: init.c lines 341–524, 595–2264,
+2295–2383, 2520–2522; stage0.c (41), child.c (20), var_store.c (2270),
+mini.c/mini.h remainder beyond usleep. These were covered in earlier cycles'
+records where noted there; a full re-read remains owed.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
