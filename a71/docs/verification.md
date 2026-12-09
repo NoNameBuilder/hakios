@@ -5961,8 +5961,17 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `a82855de6c28643a7b7dad68771a17e82b1a2871b68a96031c8672c32c88729f`
   (8556544 B), `mkboot_audit_test.py` verdict ok (incl. both new
   timeout checks), `verify.py fd` ok. Flashed via TWRP dd, on-device
-  head sha256 `a82855de…` verified. Device boot of this candidate
-  pending user manual reboot.
+  head sha256 `a82855de…` verified.
+- Direct-boot device result: booted straight to loader/kernel/init
+  (staged log sha256 `7005d7f4…`, panic-area sha256 `87bfa232…`, 0
+  `PANIC:`), clean power-off halt. `=== 36 checks, 3 failed ===`: the
+  expected Darwin mount plus the shared-mapping pair. Second check
+  cascades (`good && …`, init.c), so one root: `memset` through a
+  MAP_SHARED ramfs mapping at offset 1000 not seen by `pread` (or
+  short/wrong read). Same kernel/binary/ramdisk passed both checks on
+  the `39872e73…` boot, and the only FD change is the BdsWait timeout,
+  so recorded as a suspect flaky ramfs fault race, NOT attributed to
+  direct boot without a repeat sample.
 
 ## Not verified
 
