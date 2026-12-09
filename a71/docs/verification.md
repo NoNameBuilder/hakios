@@ -2036,6 +2036,93 @@ QRTR exchange, ath11k handoff, SMMU context programming accepted by
 the hypervisor), the quiesce path under a real panic, and every
 holder of the comments' October device results.
 
+## Camera area-6 audit: camera.c full (2026-12-09)
+
+Read in full: `drivers/board/camera.c` (4444 lines, every range).
+Headers it includes read in their own areas or this cycle (`spmi.h`,
+`cmd_db.h`, `mmio.h`, `time.h`); `tlmm.h`/`i2c_gpio.h` macros in their
+driver areas.
+
+Bugs fixed (hakios local; kernel rebuilt + payload kernel swapped,
+non-kernel entries identical asserted):
+
+1. `ctab_load` refused a missing/short header and modes outside 1..16
+   but never checked the modes array against the file size: a tab
+   claiming 16 modes in a file holding 15 was accepted, and the mode
+   dump (and later capture setup) read up to 728 bytes past the file
+   end (48 B/mode, head 40 B). Now refuses
+   `ctab_size < sizeof(head) + modes * sizeof(mode)`; the product is
+   only reached with modes in 1..16 (short-circuit order).
+2. `frames_alloc` computed `frame_bytes = stride * height` in u32 from
+   file-controlled mode numbers (cam=4 takes any mode in the tab, no
+   pixel cap — the darwin path's 13 MP cap does not apply): at
+   0x40000000 x 4 the product wraps to 0, a 4 KiB allocation succeeds,
+   and the code then reads/flushes past it (`frames + CAM_HEADER_BYTES
+   + 256`, `p[0..9]`). Now computes in u64 and refuses a product past
+   0xffffffff (the header's frame_bytes is u32 anyway).
+3. `smmu_up` wrote `second[t]` for t < thirds with no cap: the table
+   has 512 entries (FRAME_ADDRESSES 0x40000000 is L1 index 0), so
+   thirds > 512 (frames past 1 GiB) wrote past the allocated page
+   tables. Unreachable while allocations of that size fail first,
+   fixed anyway. Now refuses thirds > 512 before allocating.
+
+Harness `tmp/work/camera_audit_test.py` (kept): compiles guard
+expressions extracted verbatim from the patched source and the pre-fix
+`b79bcc56` source — honest tabs/frames accepted (2 modes honest, 16
+honest, 15000x9000, thirds==512 exactly); pre-fix accepts 16 modes in a
+15-mode file and 1 mode in a head-only file, fixed refuses both;
+modes=0, modes=0xffffffff, modes=17, NULL tab, bad magic all refuse;
+0x40000000x4 wraps to 0 pre-fix and refuses fixed; 1 GiB+1 page
+(thirds 513) and 8 GiB refuse. `verdict: ok` EXIT=0. (The wifi harness
+now pins its pre-fix spmi.h to `81b08f93` since HEAD moved; re-run
+`verdict: ok`.)
+
+Rebuild: kernel 18421856 B sha256 `4161294b…` (was `99b9b1c7…`),
+swapped into payload (26908488 B sha256 `acf639a7…`, non-kernel
+entries byte-identical asserted). Full `boot-test.sh build` EXIT=0
+(build13): candidate `tmp/boot-57a01b1e.img` 8863744 B sha256
+`57a01b1eadba8e0c17997a28c38b18cecfd474213440022c5936e4399ebccdbe`,
+six `verdict: ok` lines. Regressions fresh, each `verdict: ok`:
+`smemwalk`, `gmuwalk`, `frpcmap`, `cpufreqmap`, `bootwalk`,
+`apfsguard`, `fw`, `map` (65 vs 69, `--dtb tmp/live.dts`), `dts`
+(13 own nodes, 342 live units), `wifi_audit_test`, `camera_audit_test`.
+
+Candidates examined and disproven (numbers):
+- `ctab_block`/`ctab_load` power walks: block header needs
+  `at+12 <= end` before the count at at+8 is read; entries returned
+  only when the whole block fits (`at+12+n*12 <= end`, 64-bit product
+  via sizeof promotion, n ≤ 2^32-1 advances ≤2^35 with no pointer
+  wrap at ramdisk addresses); consumed entries always validated.
+- `smia_look` snprintf accumulation: 11 registers, worst append
+  11 chars => at ≤121 < 256, never truncates, size argument never
+  underflows. `show_rail` guard leaves ≥8, append ≤6 (u16 level);
+  `show_csiphy` guard leaves ≥6, append 3.
+- `select_sensor` index: callers pass loop indices < sensor_count
+  (:4320) or the board's test/darwin sensor; `tools/boards.py:1166`
+  emits those as `names.index(...)` over the validated sensor list
+  (:547), in-range by construction.
+- `keep_picture`: `c*c->b <= 2*bytes` checked in u64, `want` bounded
+  by the 64 MB keep piece before the uiomove, `(int)` cast safe.
+- `darwin_line_ns` divisor: fps_milli and frame_length > 0 checked
+  (:4155) before the division (:4159). `pll0_output_khz` divisors
+  guarded (odd field?field:1, even field+1).
+- `exposure`/`exposure_limits` u32 wraps (frame_length near 2^32):
+  values are masked to 16 bits at the sensor writes; no memory access
+  depends on them. Hardware-truth values from our own generated tabs.
+- `raw10 stride` wrap at the macro: a wrapped stride only undersizes
+  the SMMU mapping (now refused at the product in frames_alloc for
+  cam=3/4; darwin sizes are under the 13 MP cap); IFE writes fault in
+  the SMMU, never corrupt kernel memory. CPU-side reads past the
+  allocation were the reachable fault fixed in (2).
+- `camdev_read` ring lifetime: `darwin_readers` counted under
+  darwin_lock with the copy done lock-free; ring_free waits for
+  readers on msleep. `place_started` never hands a READING place on.
+
+Still unproven (device): every runtime camera path (cam=1..5, PM8008i
+bus behavior, sensor tables against real chips, CSIPHY/CSID/IFE
+programming, frame contents), and the October session results the
+comments cite.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
