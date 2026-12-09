@@ -3302,6 +3302,47 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `buttons_driver_test` 32 scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Thermal area-6 audit: sensors, rows, step (2026-12-09, zero confirmed bugs)
+
+- Files read in full fresh: `drivers/board/thermal.c` (467 lines),
+  `thermal_core.h`, `cpufreq_hw.h`, `board.c` group counting.
+  A71 as shipped: TSENS present in soc.dtsi, no cpufreq section,
+  so looking-only with 0 groups unless SCMI gives levels.
+- Candidates examined, disproven with numbers:
+  - Sensor arrays: 8 controllers × 16 sensors = 128 entries;
+    index max 127. TSENS_STATUS max 0xdc+4 ≤ 0x200 mapped size.
+    A zero controller base skips the read; all-silent gives
+    TH_NONE and `th_next_step` holds the step.
+  - `tell_look` 48-byte buffers without a length guard in the
+    loop: still safe for any register contents — groups ≤4
+    (both counting paths capped at HAKIOS_CPU_GROUPS=4), limit
+    masked to 0x3ff ⇒ ≤19641 MHz (5 digits; worst line 23 B),
+    asked MHz from an 8-bit field ⇒ ≤4896 (worst 19 B).
+  - `rows_text` guards `at < size` before each snprintf, so
+    `size - at` never underflows even with u32-max rows.
+  - `read_table`: 40-row bounded scan, table-repeat break;
+    `cpufreq_hw_row` clamps any perf_state value to row 39;
+    top_row = MIN(perf_state, last), floor clamped ≤ top.
+    `floor_mhz * 1000` uses trusted generated board data
+    (same trust class as MMIO bases).
+  - Step arithmetic (`thermal_core.h`, host-tested): floor>top
+    clamped in `th_row`; backlight division guarded by
+    most==0 and step>=most; step increments clamped to most.
+  - Policy ordering: boot args fully validated
+    (0 ≤ clear < trip < critical ≤ 1250, else defaults);
+    sysctl writes gated 0..1250; the thread only adopts a
+    policy when fully ordered (`in_force` keeps the last good).
+  - Residual examined: SCMI `found > top` (firmware violating
+    its own max level) would underflow `most`, but `th_row`
+    clamps rows to top and the failure direction is the
+    lowest backlight cap — restrictive only, accepted.
+- Harness `tmp/work/thermal_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `thermal_test` 27 checks 0 failed; `thermal_driver_test`
+  31 scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
