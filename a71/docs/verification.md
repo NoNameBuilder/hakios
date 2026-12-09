@@ -5194,6 +5194,72 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Candidate
   `tmp/boot-ec05ff44.img` remains current.
 
+## Area 3 fresh re-audit: userdata/darwin (2026-12-09) — zero confirmed bugs
+
+- Inventory read in full this cycle: `hakios/darwin/tools/darwin-write.py`
+  (424, canonical), `scripts/mk-ramdisk-userdata.py` (85),
+  `scripts/repack-userdata.py` (63), `drivers/board/ufs.c` (2160, full),
+  `docs/darwin-root.md` (281, full), `init/init.c` flash_root/mount_cryptex
+  115-329 + stage0.c container mount, `firmware/a71/darwin.json`,
+  `tools/boards.py` storage{} validation + generation sites.
+  Not re-read this cycle (reason): other `darwin/tools/*` (iOS-image
+  tooling outside the userdata write path), `apfs.py` internals (used as
+  reader only; its layout is pinned by `run-tests.sh`).
+- Images verified fresh: sha256 `9f430a58…` (os, 5628755968 B),
+  `2279bf44…` (systemos), `6b9d1f09…` (app) — all match manifest.
+  `apfs.py info` fresh on all three: os 1374208 blocks, 142299 files,
+  0 bad checksums; systemos 665600 blocks, 1094 files, sealed; app
+  2560 blocks, 690 files, sealed. End 1374208+665600+2560 = 2042368 =
+  SYSTEM_END = write_first (verify.py darwin `verdict: ok`, 16 checks).
+- Write gate chain verified end to end: darwin-write `blocks_ok`
+  (0 ≤ block, block+count ≤ 2042368, count>0) → kernel `ufs_write`
+  (offset/nbs ≥ UFS_WRITE_FIRST from board storage{}, offset+len ≤
+  partition bytes without wrap) → loader own_partition (GUIDs).
+  `identity()` re-reads GPT header-sized table (sanity 0<n≤4096,
+  32≤esize≤4096, ent_lba≤1024); `check_gpt` requires ent_lba==2,
+  esize==128, 92≤hsize≤4096, both CRCs, field equality, no overlap.
+- Candidates examined and disproven with numbers:
+  - `blocks_ok` bool-is-int: CLI reaches it only via `number()`
+    (ASCII digits → int), never bool. Unreachable.
+  - `number()` 4300-digit ValueError: traceback, fail-closed,
+    host CLI only. Recorded.
+  - `check_gpt` overlap test misses reversed first>last entries:
+    would need table CRC to match phone GPT; no entry named darwin
+    can hide that way (name-matched first). Fail-safe.
+  - `phone_sum` empty-output IndexError: `phone()` refuses on
+    nonzero exit first; dd|sha256sum cannot emit nothing with
+    exit 0. Cosmetic only.
+  - `guarded()` shell injection: NODE validated
+    `/dev/block/[A-Za-z0-9]+` at load_identity:84-88, DEV constant,
+    sizes are ints. Safe.
+  - repack-userdata `dict(payload_entries)` duplicate-name
+    collapse: boot-test build packs single entries; asserts are
+    host-side build gates. Residual recorded.
+  - ufs.c `ufs_native_check` unaligned spans can run ≤2621440 B
+    past partition end (`offset < bytes−2MiB`, len ≤512KiB):
+    read error → STOP printed; check-only path, shipped cmdline
+    (`-v systrace=1 … ufs=2 root_apfs=ufs_darwin bootcpu=7`, read
+    from payload fresh) has no `ufs_native_check`. Not a write risk.
+  - ufs.c spread batch = 32×1MiB = 33554432 = UFS_CMP_BUFFER
+    exactly; unaligned batch max 16MiB; scattered 1MiB. All fit.
+  - ufs.c `strncmp(name,"darwin",7)` matches darwin-prefixed
+    names: write gate additionally requires index == loader-offered
+    (GUID-checked) partition. Cosmetic.
+  - mount_cryptex buffers: what[200] worst 183 B (App+flashdev
+    paths); from[800] worst 572 B. md0,c=1 small image rejected by
+    `looks_like_cryptex` (no System/) then flash c=1/c=2 tried —
+    container numbering matches write layout 0/1374208/2039808.
+  - mk-ramdisk rmtree targets are named subdirs of workdir only.
+- Host runs fresh: `verify.py darwin` verbatim `verdict: ok` EXIT=0;
+  `darwin_audit_test.py` verbatim `FAILURES: none`, `verdict: ok`,
+  EXIT=0; `darwin-write.py check/plan` refuse correctly without
+  phone (`adb: no devices/emulators found`, exit 2); `selftest`
+  refusals 11/11 correct, then REFUSED at phone read, exit 2.
+- No code changed, no rebuild. Candidate `tmp/boot-ec05ff44.img`
+  remains current. GPT backup still lost (hunted Area 1 cycle):
+  values survive in board.dts/darwin.json; write gate refuses
+  safely if wrong; re-pull owed on device return.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
