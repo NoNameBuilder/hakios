@@ -6482,3 +6482,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   SetMode question stays open statically, but every callee on
   that path is fail-soft bounded (rounds 1-2). No SMEM ELF on
   disk to prove item 0x1d9 (artifacts hold only xbl.elf).
+- Hang audit round 12 (host REA + binary parse): DisplayDxe mode
+  globals at 0x44c80..0x44e40 are zero-filled BSS in file (GOP
+  Mode runtime-filled); FUN_ca94 walks DT panel table (stride
+  0xe0, match at +0x40, platform op 0xb) and references no mode
+  globals. ConOut mismatch question remains statically open but
+  immaterial: every SetMode callee fail-soft bounded (rounds
+  1-2, 11). Host inventory complete: DisplayDxe entry/SetMode/
+  Blt/panel/DSI/PHY/clock leaves, ClockDxe enable/config/disable
+  funnels, CPR entry chain, TLMM wrappers. Remaining mechanisms
+  are data-driven only: SMEM item 0x1d9 addr, CPR FUN_2c6c range
+  value, GDSC poll timeout-then-success fabric stall.
