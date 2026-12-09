@@ -272,6 +272,9 @@ apfs_enode_insert(struct apfs_enode *n, uint32_t i, const void *key, uint32_t kl
 	if (i > n->nrec || n->nrec >= APFS_ENODE_MAX || !data_room(n, klen + vlen)) {
 		return ENOSPC;
 	}
+	if (is_fixed(n) && (klen != n->key_size || (val != NULL && vlen != fixed_vlen(n)))) {
+		return EINVAL;              /* (a fixed node's on-disk lengths are implicit: another size corrupts it on store) */
+	}
 	memmove(&n->rec[i + 1], &n->rec[i], (n->nrec - i) * sizeof(n->rec[0]));
 	n->rec[i].koff = n->used;
 	n->rec[i].klen = klen;
@@ -293,6 +296,9 @@ apfs_enode_set_val(struct apfs_enode *n, uint32_t i, const void *val, uint32_t v
 {
 	if (i >= n->nrec) {
 		return EINVAL;
+	}
+	if (is_fixed(n) && vlen != fixed_vlen(n)) {
+		return EINVAL;              /* (as in apfs_enode_insert) */
 	}
 	if (vlen <= n->rec[i].vlen && !n->rec[i].ghost) {
 		memcpy(n->data + n->rec[i].voff, val, vlen);
