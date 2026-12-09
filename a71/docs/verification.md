@@ -7090,3 +7090,10 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   already published. Stock Qcom dispatcher is same EDK2 lineage
   and stock boots prove the same interleave. CPR timing now
   proven stock-safe host-side, not just order-plausible.
+- PCD DEPENDENCY ELIMINATED: DisplayDxe/CPRDxe/ClockDxe/
+  ChipInfoDxe INFs declare ZERO [Pcds*] sections (grep over all
+  four .inf files). Prebuilt Binaries therefore make no platform
+  PCD database reads; a71.dsc PcdsFixedAtBuild (BootTimeOut,
+  ImageLargeAddressLoad, memory base, Smbios, FrameBuffer
+  1080x2400, PcdPlatformType "WP") cannot alter their behaviour.
+  FrameBuffer PCDs only ever fed the removed SimpleFb path.
