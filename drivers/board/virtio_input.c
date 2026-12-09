@@ -55,7 +55,7 @@ struct input_event {
 	uint32_t value;
 };
 
-/* everything the device reads and writes is in one page */
+/* everything the device reads and writes is in two pages (the events start in the second) */
 #define OFFSET_DESC             0x0000
 #define OFFSET_AVAIL            0x0400
 #define OFFSET_USED             0x0800
@@ -260,7 +260,7 @@ input_attach(struct input_device *d, int slot)
 	struct vq_desc *desc;
 	uint64_t phys;
 
-	if (kmem_alloc(kernel_map, &page, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+	if (kmem_alloc(kernel_map, &page, 2 * PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 		return false;
 	}
 	phys = kvtophys(page);
