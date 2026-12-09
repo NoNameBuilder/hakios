@@ -4701,6 +4701,58 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build28 candidate remains
   current.
 
+## Qmi area-6 audit: QMI codec + handle layer (2026-12-09, zero confirmed bugs, fresh re-read)
+
+- File read in full fresh: `drivers/board/qmi.c` (1119
+  lines, both OS shims). Callers are ath11k's qmi.c
+  (compiled as-is, lx) and mpss; modem/Wi-Fi gated.
+- Candidates examined, disproven:
+  - put/get_number are subtraction-form (end−at<count
+    refused) and cursors advance only by checked counts.
+    bytes[8] in put_number and load/store's 8-byte default
+    are reachable only with sizes {1,2,4,8} (is_number
+    gate) or literal 1/2/4 callers.
+  - Encode: header and per-TLV reserves checked before
+    the cursor advances; >0xffff TLV/message refused after
+    (writes stayed put-bounded inside the caller buffer);
+    VAR_LEN counts gated ≤elem_len (and ≤255 for 1-byte
+    counts); unterminated strings refused (deliberate
+    deviation from Linux, header comment).
+  - Decode: said-length and each TLV's end gated before
+    the cursor advances; unknown TLVs skipped; element
+    reads refused past their TLV's end; string decode
+    refuses value≥elem_len (NUL room) and value>remaining
+    before memcpy; counts gated ≤elem_len before the u32
+    count store.
+  - qmi_receive: the length gates short-circuit before
+    header[5..6] are read; replies must match a live
+    transaction's id, message id, and origin node/port.
+  - Lifetime: enter() bumps users under the state lock
+    after the handles-lock lookup; release clears sock,
+    drains+ wakes transactions, then waits users==0 under
+    the same lock — a pre-clear enter() slipping into the
+    wait is seen on recheck and leaves via its dead checks.
+    Port closed only after users==0. Double release sees
+    sock NULL.
+  - Txn id search skips 0xffff, wraps, and returns
+    −ENOMEM after a full fruitless cycle (terminates).
+  - send_request marks the transaction sent under lock
+    before transport->send; wait_ms re-reads monotonic
+    time each pass and reads done/result after release
+    drained the list.
+  - Residuals accepted: hakios_qmi_connect bypasses
+    enter() (setup-path contract); qmi_server could
+    double-add under a hypothetical concurrent transport
+    (callbacks serialized per qrtr contract); ei tables
+    and caller struct sizes are trusted kernel data.
+- Harness `tmp/work/qmi_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host suite (NO QEMU):
+  `workbench/qmi/run.sh` EXIT=0, verbatim tail
+  `66 checks, 0 failed` (ath11k tables subset not run:
+  no ath11k sources on disk — find over a71 empty).
+- No code changed, no rebuild. Build28 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
