@@ -110,6 +110,21 @@ static int hc_log_skips;                /* logs not written this run (said twice
 static void hc_print_state(const char *when);
 static void hc_take_back(const char *when);
 
+/* Echo the returned kernel log on the console: the only copy a reader of the
+ * screen gets when the log could not (or had nowhere to) be written. */
+static void
+echo_kernel_log(const char *klog, uint64_t klog_len)
+{
+	if (klog == NULL) {
+		return;
+	}
+	print("\n== KERNEL LOG ==\n");
+	for (uint64_t i = 0; i < klog_len && i < sizeof(out_buf); i++) {      /* (as much as is staged, no more) */
+		put_char(klog[i]);
+	}
+	print("\n== END OF LOG ==\n");
+}
+
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
@@ -119,13 +134,7 @@ write_logs(const char *klog, uint64_t klog_len)
 	compose_logs(klog, klog_len);
 	if (bio == NULL) {
 		/* No log partition (QEMU): echo the returned kernel log on the console instead. */
-		if (klog != NULL) {
-			print("\n== KERNEL LOG ==\n");
-			for (uint64_t i = 0; i < klog_len && i < sizeof(out_buf); i++) {      /* (as much as is staged, no more) */
-				put_char(klog[i]);
-			}
-			print("\n== END OF LOG ==\n");
-		}
+		echo_kernel_log(klog, klog_len);
 		return;
 	}
 	uint64_t bs = bio->media->block_size, len;
@@ -140,6 +149,7 @@ write_logs(const char *klog, uint64_t klog_len)
 			print("log: NOT WRITTEN to the log partition: UEFI's transfer list is not the one in the controller\n");
 		}
 		compose_logs(klog, klog_len);
+		echo_kernel_log(klog, klog_len);	/* not written is no reason to hide a panic from the screen */
 		return;
 	}
 
@@ -148,17 +158,17 @@ write_logs(const char *klog, uint64_t klog_len)
 	 * run, so a panic's text saved just before a reset would otherwise be overwritten. The panic log is small (well
 	 * under KERNEL_LOG_MAX), so it fits between that offset and the partition's end.
 	 */
-	if (klog != NULL && klog_len != 0 && bs != 0 && KERNEL_LOG_OFFSET % bs != 0) {
+	if (klog != NULL && klog_len != 0 && bs != 0 && (LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET) % bs != 0) {
 		print("log: the panic log is not written: its offset is not a block boundary on this medium\n");
 	} else if (klog != NULL && klog_len != 0 && bs != 0 && bio->media->last_block < ~0ULL / bs) {
 		uint64_t klen = klog_len < KERNEL_LOG_MAX ? klog_len : KERNEL_LOG_MAX;
 		uint64_t kblocks = (klen + bs - 1) / bs;
 		uint64_t kbytes = kblocks * bs;
 
-		if (kbytes <= sizeof(block_buffer) && KERNEL_LOG_OFFSET + kbytes <= (bio->media->last_block + 1) * bs) {
+		if (kbytes <= sizeof(block_buffer) && LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET + kbytes <= (bio->media->last_block + 1) * bs) {
 			memcpy(block_buffer, klog, klen);
 			memset(block_buffer + klen, 0, kbytes - klen);
-			if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, KERNEL_LOG_OFFSET / bs, kbytes, block_buffer))) {
+			if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, (LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET) / bs, kbytes, block_buffer))) {
 				bio->flush_blocks(bio);
 			}
 		}
@@ -168,15 +178,17 @@ write_logs(const char *klog, uint64_t klog_len)
 	 * Nothing past the partition's end: the log is written from its first block, and a logdump smaller than the
 	 * log (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
 	 */
-	if (bs == 0 || bio->media->last_block >= ~0ULL / bs ||
-	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs || len > sizeof(out_buf)) {
+	len = bs != 0 ? (staged_len + 1 + bs - 1) / bs * bs : 0;
+	if (bs == 0 || LOG_PARTITION_OFFSET % bs != 0 || bio->media->last_block >= ~0ULL / bs ||
+	    LOG_PARTITION_OFFSET + len > (bio->media->last_block + 1) * bs || len > sizeof(out_buf)) {
 		print("log: NOT WRITTEN to the log partition: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
 		    bio->media->last_block + 1, bs);
 		compose_logs(klog, klog_len);
+		echo_kernel_log(klog, klog_len);	/* same reason as above: a refused write must not hide the panic */
 		return;
 	}
 	/* only through UEFI's own transfer list (see hc_take_back) */
-	ws = bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf);
+	ws = bio->write_blocks(bio, bio->media->media_id, LOG_PARTITION_OFFSET / bs, len, out_buf);
 
 	if (!EFI_ERROR(ws)) {
 		/*
@@ -192,7 +204,7 @@ write_logs(const char *klog, uint64_t klog_len)
 		 * the copy the host fetches over USB, not into the partition, which already has the rest.
 		 */
 		if (len <= sizeof(block_buffer)) {
-			rs = bio->read_blocks(bio, bio->media->media_id, 0, len, block_buffer);
+			rs = bio->read_blocks(bio, bio->media->media_id, LOG_PARTITION_OFFSET / bs, len, block_buffer);
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
 		}
 	}

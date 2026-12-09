@@ -30,8 +30,15 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
 #ifndef LOG_PARTITION
 #define LOG_PARTITION       u"logdump"
 #endif
-/* The last kernel log, kept at a fixed offset of the log partition: a loader run that resets the phone writes its own
- * log from the start of the partition again, which would overwrite the panic text a reset was hiding. */
+/* Where in that partition the log starts (block-aligned). A board whose only spare room is the slack tail of a
+ * partition that also holds something else (the A71: the 64 MiB boot partition past the ~9 MiB image) names it at
+ * build time (-DLOG_PARTITION_OFFSET=0x3000000ULL) so the log never touches the image at the partition's start. */
+#ifndef LOG_PARTITION_OFFSET
+#define LOG_PARTITION_OFFSET 0ULL
+#endif
+/* The last kernel log, kept at a fixed offset of the log partition (plus LOG_PARTITION_OFFSET): a loader run that
+ * resets the phone writes its own log from the log's start again, which would overwrite the panic text a reset
+ * was hiding. */
 #define KERNEL_LOG_OFFSET   0x200000ULL
 #define KERNEL_LOG_MAX      0x100000u
 #define CHECKPOINT_SELFTEST 999
