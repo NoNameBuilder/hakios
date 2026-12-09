@@ -2432,6 +2432,130 @@ load/start, SMP2P/GLINK/QRTR/APR conversations, battmgr rounds) —
 and on A71 it is not even enabled until the board.dts `adsp { }`
 block is uncommented with the phone's firmware in place.
 
+## FastRPC + SSC area-6 audit (2026-12-09)
+
+Files read in full fresh: `drivers/board/fastrpc.c` (1182 lines),
+`drivers/board/ssc.c` (1088 lines), plus the call chains into them
+(`adsp.c:3005` packet dispatch, `adsp.c:3321-3322` dsp_up calls,
+`backlight.c:639` `hakios_als_report`, `include/board/motion.h`:
+7 sensors, ring 32). Entry is gated on boot-arg `sensors=1` with
+adsp up, same dead-on-A71-today status as adsp.
+
+Bugs fixed in fastrpc.c (4):
+1. `apps_mem` rounded the DSP's u64 length up before the pool check
+   (`(length + 4095) & ~4095ull`): a length near 2^64 wraps the
+   rounding to a small value and passes `pool_used + length`. Length
+   now clamped to `POOL_PAGES * 4096 + 1` before rounding (still
+   refused by the pool check, honest lengths unchanged).
+2. `unpack` checked `at + n > length` in u32: a buffer length near
+   2^32 wraps the sum. Now `at > length || n > length - at`.
+3. `is_dir` compared manifest lines with `strncmp(line, dir, n)`
+   unbounded by the bytes left in the exact-size manifest buffer —
+   a last line without newline over-reads the allocation. Now the
+   line length (to newline or buffer end) must be ≥ n first.
+4. `readdir`'s skip loop compared the next line with
+   `strncmp(next, line, slash-line+1)` unbounded by bytes left; a
+   tail shorter than that prefix over-reads. Now the remaining
+   bytes must cover the prefix first.
+
+Bugs fixed in ssc.c (2):
+5. `milli()` right-shifted by `-shift` up to 149 for tiny floats
+   (exponent field 1): shift ≥ width is UB, and the arm64 masked
+   shift returned garbage thousandths (1e-38 read back as 4.0).
+   `mantissa * 1000 < 2^34`, so shift ≤ −34 now returns 0.
+6. `lookup_event` ignored `pr_id`'s result: a malformed id message
+   (missing low or high) marked the sensor found with id 0,0. The
+   found assignment and id log now gate on `pr_id` success
+   (`id_ok`), matching `report()`'s existing `have_id` handling.
+
+Harnesses (kept in `tmp/work/`): `fastrpc_audit_test.py` — ASan/UBSan
+old-vs-new forms: wrap vectors accepted by old forms, refused by
+fixed, honest vectors identical; `is_dir` old form heap-over-reads
+an exact-size manifest tail. `ssc_audit_test.py` — compiled
+old `milli` trips UBSan `shift exponent ... too large`; fixed form
+matches a long-double reference on all vectors plus a sweep of all
+256 exponent fields × mantissas × signs. Both `HARNESS ok`,
+`verdict: ok` EXIT=0.
+
+Rebuild: build17 (fastrpc only, kernel sha256
+`975c3f555a4be7ffe3f6859aaa5a3b6835b5b51899c13996c56952bf8093ce09`,
+boot sha256 `c2a75d864c20e11e17ad28f9a4df979149d654f13409f02bfb4310cc1195535e`,
+EXIT=0, six `verdict: ok`) was superseded same cycle by build18
+after the ssc fixes were confirmed: kernel 18421856 B sha256
+`b7629863a94b2b157fd10b6b5ee3e4e5848f5e01285e60a591ac485f9d3bc7fb`,
+payload 26908488 B sha256
+`dfe5948d72dc8b749f0c5e9fe7856fb8421bf3d7bd79f895a8ecfe000f153097`
+(non-kernel entries identical asserted; backups
+`tmp/work/a71.payload.bak-area6frpc` and `.bak-area6frpcssc` kept).
+Full `boot-test.sh build` EXIT=0: candidate `tmp/boot-32871d1b.img`
+8863744 B sha256
+`32871d1bc1c6ff0f0b3b86405066471d5ef046fc1f527256dc02ea5b78231c73`
+(supersedes build16 `boot-2f40892b.img`, deleted), six
+`verdict: ok`, keys/glue `all checks passed`, fw `listed: 78,
+disabled: 2`. Regressions fresh each `verdict: ok`: smemwalk,
+gmuwalk, frpcmap, cpufreqmap, bootwalk, apfsguard, map (`65` xbl /
+`69` map descriptors), dts (`checked 13 own nodes, 342 live
+units`), wifi/camera/adreno/init/mpss/adsp/fastrpc/ssc harnesses,
+`SYSCHECK ok`, `darwin_gpt_test` ok (runs with `HAKIOS_BOARD=a71`).
+
+Candidates examined and disproven (numbers):
+- `hakios_fastrpc_input` reads 8+4 B after a `length < 12` refuse;
+  packets come from the adsp pump with intent-capped lengths
+  (fastrpcglink intents {0x40×16, 0x200×2} at `adsp.c:1639` → max
+  512 B), so `unpack`'s align step (`at` ≤ 512) cannot wrap either.
+- `frpc_call`: `n` from SCALARS masks ≤ 62, meta math is size_t;
+  `MAX_ARGS=8` check precedes any pool write; per-arg
+  `at + length > CALL_BYTES` (512 KiB) refuses before memcpy, `at`
+  stays ≤ CALL_BYTES so the u64 page-range math cannot wrap
+  (addresses are `0x3_40000000`-based). Copy-back uses the checked
+  offset (`off ≤ CALL_BYTES && length ≤ CALL_BYTES − off`).
+- `word()` callers are all literals 0/4/8 (`at + 4` cannot wrap);
+  `string_arg` refuses `length > room` and requires a trailing NUL
+  inside the copied bytes, so every `char` buffer is terminated.
+- `apps_std` fread: `at ≥ size` → n=0; otherwise n = min(size,
+  size−at) in u64 with `out_length[1] ≥ size` required first.
+  fseek `at` grows only via int32 offsets (SEEK_END/SET bounded by
+  the fw file size + 2 GiB; SEEK_CUR accumulation needs ~2^32 DSP
+  round trips to approach int64 overflow — refused by `to < 0`
+  long before any write, and fread refuses `at ≥ size`).
+- `pack`: `at + 4 + 8 + out_length[i] > room` with out_length ≤
+  64 KiB (gated in `out_sizes`) and room 68 KiB — no u32 wrap, and
+  the ≤7 B alignment pad fits the 12 B headroom. `out_sizes`
+  returns true for count=0 only, so handlers are never reached
+  with mismatched buffer counts; handlers re-check
+  `out_length` before every write (8/96/264/16).
+- `readdir`: `strncmp(line, path, n)` runs only when the line is
+  longer than n (bytes exist); name copy is `k < 256` into a
+  256 B buffer, written at `out+4` into a checked 264 B output;
+  `at = size + 1` past the last line is caught by the
+  `at ≥ manifest_size` eof check next round (no deref).
+- SMMU setup: `root[1]`, `second[0..1]`, `third[0..511]` indices
+  are constants under the masks; tables alloc `(2+2)·4096` covers
+  exactly root+second+thirds; `used[s2cr & 0xff]` ≤ 255.
+- SSC protobuf reader: `pr_varint` checks `at < end` per byte,
+  max shift 63; `pr_field` checks `(end − at) < bytes` and
+  `value > end − at` without addition; `ssc_receive` checks
+  `at + 3 + size > end` in size_t before any value read, and
+  `report` is reached only with `n + 2 ≤ size`.
+- `ssc_request` frame: `preq.length ≤ 192` (overflow-checked before
+  use), frame needs 7 + 5 + 192 + 4 = 208 ≤ 224.
+- `say_raw`: 48 bytes × `"%02x "` (3) = 144 + NUL = 145 =
+  `sizeof(hex)` exactly; snprintf return cannot overrun `n`.
+- `attribute_string` callers pass room=40 only (`room − 1` safe);
+  `lookup_event` name copy is `min(type_length, 23)` into
+  `name[24]` with explicit NUL.
+- `magnitude()` input is bounded: `milli` output ≤ 2^41 (or the
+  2147483647 clamp), never LLONG_MIN. `keep_sample` indices come
+  from `sensor_of` (−1 refused by caller) or constants; ring
+  index `(count−1) % 32` is unsigned-safe at count wrap.
+- `sysctl_sensors_wanted` refuses `value ≥ 1<<7` and negatives
+  before narrowing to the u32 bitmask.
+
+Still unproven (device): the whole sensors path on hardware
+(fastrpc file serving against the real sensorspd domain, hub
+lookups/attributes/streams, ALS reporting into backlight) — gated
+off on A71 today by the commented-out adsp block and `sensors=1`.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
