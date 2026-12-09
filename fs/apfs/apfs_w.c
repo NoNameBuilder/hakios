@@ -739,7 +739,7 @@ apfs_w_open(struct apfs_w *w, const struct apfs_dev *dev)
 		w->cib_count = d->sm_cib_count;
 		w->chunk_count = d->sm_chunk_count;
 		if (w->cib_count == 0 || w->chunk_count == 0 || SM(w)->sm_chunks_per_cib == 0 ||
-		    SM(w)->sm_blocks_per_chunk == 0) {
+		    SM(w)->sm_blocks_per_chunk == 0 || SM(w)->sm_blocks_per_chunk > w->bs * 8) {
 			err = fail(w, EIO, "the space manager's chunk geometry makes no sense");
 			goto out;
 		}
@@ -890,7 +890,8 @@ apfs_w_alloc_run(struct apfs_w *w, uint64_t count, uint64_t *addr)
 		if ((err = chunk_bitmap(w, c, &bm)) != 0) {
 			return err;
 		}
-		if ((at = bm_find_run(bm->data, ci->ci_block_count, from, to, count)) < 0) {
+		/* (the bitmap is one block: a chunk claiming more blocks than it has bits is capped to the block) */
+		if ((at = bm_find_run(bm->data, MIN((uint64_t)ci->ci_block_count, (uint64_t)w->bs * 8), from, to, count)) < 0) {
 			continue;
 		}
 		*addr = (uint64_t)ci->ci_addr + (uint64_t)at;
