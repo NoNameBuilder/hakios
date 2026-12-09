@@ -6895,3 +6895,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   from abl; (2) any host DXE execution path (QEMU banned by user);
   (3) cand7 device outcome. Kernel+xbl.elf+abl binaries themselves
   are all on disk; the gap is extraction of (1), not possession.
+- CPR FUN_2c6c FUSE TRACE (General subagent ses_da33b01e, notes
+  tmp/work/cpr_fuse_audit.md): NOT proven, NOT eliminated, runtime-only.
+  FUN_2c6c @0x2c6c silent-returns 0 on no-match; caller FUN_1ed0
+  deadloops @0x21a4/@0x21e4. Rows {type,min,max} are heap objects from
+  SMEM473 blob (platform 0x103 section, parsed @0x524c), not static in
+  CPRDxe.efi; no blob on disk (Binaries/devices/xbl.elf scanned).
+  DAT_d4ec=0 always (FUN_3184 stub). DAT_d4f4=FUN_3120 via ChipInfoDxe
+  DAL dev 0x0200006f entry9, fallback 0. Missing inputs to close:
+  SMEM473 per-rail rows + this unit's fuse return. Host-exhausted.
