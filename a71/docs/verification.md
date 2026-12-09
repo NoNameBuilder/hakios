@@ -3156,6 +3156,36 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `HARNESS ok`, `verdict: ok`.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Virtio-input area-6 audit: events, command keys (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/virtio_input.c` (355 lines);
+  contracts `virtio.h`, `input.c` `touch_post` (clamps x/y to
+  65535; `count_fingers` refuses finger ≥32 before shifting).
+  QEMU-only: `virtio_input=1` + board virtio feature, absent on
+  A71. No QEMU run attempted; no workbench test exists.
+- Candidates examined, disproven with numbers:
+  - `command_key`: `plain[]` indexed only under
+    `key < sizeof(plain)-1`; `name[32]` appends only while
+    `length < 31`, so ENTER's `name[length] = 0` writes at
+    ≤31, inside the buffer.
+  - ABS scaling `value * 65535 / 0x7fff`: a non-conforming
+    device value >65537 wraps the u32 product (defined, no UB,
+    no derived index); `touch_post` clamps coordinates to
+    65535 and finger shifts are guarded at 32. QEMU's tablet
+    sends 0..0x7fff regardless.
+  - Events: used-ring id `% 64` before `events[id]`; the
+    64×8 B area at OFFSET_EVENTS ends 0x1200 inside the 2-page
+    allocation; desc len is driver-fixed at 8.
+  - `devices[4]`: attach guarded by `device_count <
+    MAX_DEVICES`; poll/quiesce iterate `i < device_count`.
+  - F11 synthetic fingers are constants 5..9.
+  - Attach-failure paths leak the 2-page alloc at boot init
+    only and return before QUEUE_READY/DRIVER_OK (same accepted
+    pattern as virtio-net).
+- Harness `tmp/work/virtio_input_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
