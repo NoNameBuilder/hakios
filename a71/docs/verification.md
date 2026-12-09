@@ -6688,3 +6688,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   match as stock. Residual is runtime fuse data, not code.
 - FUN_6708 voltage apply re-verified clean: while capped
   uVar4<0x11, NPA vote FUN_57e8 unchecked fail-soft.
+- Verify pass + canonical payload fix (host): `verify.py bootimg`
+  rejected mkboot images (UniXNU-era layout assumed: page 4096,
+  no payload, UNXNFAT1 ramdisk, /chosen initrd window). Updated
+  for hakios mkboot layout (page 2048/4096, XNUP right after FD,
+  shim image_size==FD size, stock DTB appended verbatim via new
+  --dtb, ramdisk placeholder `dummy`); candidate 7 verdict ok
+  (FD db92cd71, dtb 451e5946). Also found canonical
+  `hakios/build/images/a71/a71.payload` (board.toml target)
+  stale: loader 1d40a16b (pre-LOADER_ALIVE) + ramdisk 848620d0
+  (pre-dyldfix). Rebuilt via mkpayload.py from disk loader
+  c7172a41 (LOADER_START) + kernel 058e7139 + cmdline c0fe5f68
+  + identity 10fd20f7 + ramdisk-userdata2.apfs c5f012f6;
+  result byte-identical to a71-4.payload (327b3c9d), installed
+  as canonical. `verify.py payload` default now verdict ok.
+  Candidate 7 payload a71-3 verified separately ok (loader
+  23737852 LOADER_ALIVE, no LOADER_START). Canonical rebuild
+  is repo hygiene only, NOT a flash candidate.

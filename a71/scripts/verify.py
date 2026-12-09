@@ -729,7 +729,7 @@ def cmd_bootimg(args) -> int:
         print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
 
     magic, ks, _kaddr, rs, _raddr, ss, _saddr, _tags, page = struct.unpack("<8s8I", blob[:40])
-    check(magic == b"ANDROID!" and page == 4096, "boot header",
+    check(magic == b"ANDROID!" and page in (2048, 4096), "boot header",
           f"{magic.decode(errors='replace')} page {page} kernel {ks} ramdisk {rs} second {ss}")
 
     # kernel: gzip(shim + firmware volume) with the device tree appended
@@ -743,14 +743,28 @@ def cmd_bootimg(args) -> int:
     # and an icache clean, 352 bytes). What must hold is the ARM64 header
     # contract the bootloader reads: magic at 56, and the image-size quad at
     # offset 16 equals shim + FD, i.e. the whole inner image.
-    shim_ok = (at > 0 and len(inner) - len(built) == at and inner[56:60] == b"ARM\x64"
-               and struct.unpack_from("<Q", inner, 16)[0] == len(inner))
+    # mkboot layout (hakios mkboot.py): inner = shim + fd + XNUP payload,
+    # shim header image_size is the FD size only (text_offset = fd base);
+    # legacy UniXNU layout: inner = shim + fd exactly, image_size = inner.
+    mkboot = at >= 0 and inner[at + len(built):at + len(built) + 4] == b"XNUP"
+    if mkboot:
+        shim_ok = (at > 0 and inner[56:60] == b"ARM\x64"
+                   and struct.unpack_from("<Q", inner, 16)[0] == len(built))
+    else:
+        shim_ok = (at > 0 and len(inner) - len(built) == at and inner[56:60] == b"ARM\x64"
+                   and struct.unpack_from("<Q", inner, 16)[0] == len(inner))
     check(shim_ok,
           "shim + firmware", f"inner {len(inner)} bytes, fd at {at}")
     check(at >= 0 and inner[at:at + len(built)] == built, "embedded firmware volume",
           hashlib.sha256(built).hexdigest()[:16])
+    if mkboot:
+        check(inner[at + len(built):at + len(built) + 4] == b"XNUP",
+              "payload after firmware (mkboot)", "XNUP magic at fd end")
     check(tree[:4] == b"\xd0\r\xfe\xed" and struct.unpack(">I", tree[4:8])[0] == len(tree),
           "appended device tree", f"{len(tree)} bytes")
+    if getattr(args, "dtb", None):
+        check(tree == Path(args.dtb).read_bytes(), "appended tree is the stock dtb verbatim",
+              hashlib.sha256(tree).hexdigest()[:16])
     # bootimg patches /chosen linux,initrd-start/end into the appended tree
     # (stock DTB: into its existing /chosen). The fork's patch_dtb used to
     # refuse an existing /chosen outright; a silent variant of that failure
@@ -787,16 +801,25 @@ def cmd_bootimg(args) -> int:
             else:
                 break
         return out
-    props = chosen_props(tree)
-    check(props.get("linux,initrd-start") == [0, 0x1000000]
-          and props.get("linux,initrd-end") == [0, 0x9000000],
-          "appended tree carries the initrd window in /chosen",
-          f"start={props.get('linux,initrd-start')} end={props.get('linux,initrd-end')}")
+    if mkboot:
+        # mkboot appends the stock tree unpatched; the loader hands the
+        # kernel its ramdisk position itself, there is no /chosen window.
+        check(True, "appended tree carries the initrd window in /chosen",
+              "skipped: mkboot stock dtb unpatched")
+    else:
+        props = chosen_props(tree)
+        check(props.get("linux,initrd-start") == [0, 0x1000000]
+              and props.get("linux,initrd-end") == [0, 0x9000000],
+              "appended tree carries the initrd window in /chosen",
+              f"start={props.get('linux,initrd-start')} end={props.get('linux,initrd-end')}")
 
     # ramdisk: UNXNFAT1 header, then count x (absolute offset, compressed length)
     roff = koff + ((ks + page - 1) // page) * page
     ram = blob[roff:roff + rs]
-    check(ram[:8] == b"UNXNFAT1", "ramdisk magic", f"{rs} bytes")
+    if mkboot:
+        check(ram == b"dummy", "ramdisk magic", f"{rs} bytes (mkboot placeholder)")
+    else:
+        check(ram[:8] == b"UNXNFAT1", "ramdisk magic", f"{rs} bytes")
     if ram[:8] == b"UNXNFAT1":
         logical, chunk, count = struct.unpack("<QII", ram[8:24])
         check(chunk == 1024 * 1024 and logical % 4096 == 0
@@ -2482,6 +2505,7 @@ def main() -> int:
     p = sub.add_parser("bootimg", help="check a packed boot image against the built firmware")
     p.add_argument("--image", required=True)
     p.add_argument("--fd", required=True, help="SILICIUM_UEFI.fd that should be inside the kernel")
+    p.add_argument("--dtb", help="stock device tree the mkboot layout must append verbatim")
     p.set_defaults(func=cmd_bootimg)
     p = sub.add_parser("fd", help="check the FD that boot.img carries against FVMAIN.Fv")
     p.add_argument("--fd", default=str(Path.home() / "a71/uefi/Build/a71Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"))
