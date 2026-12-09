@@ -182,6 +182,9 @@ read_line(const char *file, char *buf, size_t size)
  * The end of a load: the restored database kept if it was made under this very image, deleted otherwise; and this
  * image's identity written beside it, for the next load to compare.
  */
+static char path[MAX_PATH];               /* the whole path, under ROOT (launchservices_settle uses it too) */
+static int parents_are_dirs(void);        /* (defined below, at the unpacking it guards) */
+
 static void
 launchservices_settle(void)
 {
@@ -204,10 +207,21 @@ launchservices_settle(void)
 			    "made under another image");
 		}
 	}
-	if (have_now && (fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
-		(void)write(fd, now, strlen(now));
-		(void)write(fd, "\n", 1);
-		close(fd);
+	/*
+	 * Not written through a link: the load above may have put one in this file's place (or in its
+	 * parent's), from the archive, and this writes as root. The name is removed and made anew, and
+	 * every directory on the way is checked to be one here, as unpack_one checks them.
+	 */
+	if (have_now) {
+		strcpy(path, file);
+		if (parents_are_dirs()) {
+			unlink(file);
+			if ((fd = open(file, O_WRONLY | O_CREAT | O_EXCL | VS_O_NOFOLLOW, 0644)) >= 0) {
+				(void)write(fd, now, strlen(now));
+				(void)write(fd, "\n", 1);
+				close(fd);
+			}
+		}
 	}
 }
 
@@ -738,7 +752,7 @@ newest(struct head *out_head)
  */
 static uint64_t last_saved_at, changed_entries, changed_bytes;
 
-static char path[MAX_PATH];               /* the whole path, under ROOT */
+/* path: defined above launchservices_settle, which also walks it */
 static struct { uint64_t ino; char path[LINK_PATH]; } *links;
 static uint64_t skipped_kinds, skipped_big;
 
@@ -1151,6 +1165,13 @@ gather_names(int dir_fd, char *buf, size_t bufsize, uint64_t mark_a, uint64_t ma
 			strcpy(name_arena + arena_used, name);
 			arena_used += len + 1;
 		}
+	}
+	if (n < 0) {
+		/* a read that failed is not the end of the directory: packing the names got so far would
+		 * save an archive missing the rest, with a good checksum over it. The save fails instead. */
+		arena_used = mark_a;
+		names_used = mark_n;
+		return -1;
 	}
 	sort_names(name_at + mark_n, names_used - mark_n);
 	return (long)(names_used - mark_n);
