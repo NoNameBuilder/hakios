@@ -4560,6 +4560,62 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build27 candidate remains
   current.
 
+## Net area-6 audit: en0/en1 ifnet glue (2026-12-09, one latent UB bug fixed)
+
+- File read in full fresh: `drivers/board/net.c` (439
+  lines) + `include/board/net.h`; callers checked
+  (virtio_net ring slots, lx queue buffer, cell replies/
+  frames), transmitters are the audited virtio_net/wifi/
+  cell links.
+- One latent bug fixed (hakios `f6a8dfbb`): `trace_frame`
+  formed `l4 = ip+4·IHL` unconditionally and compared
+  `l4+4`/`l4+14`/`l4+8+12` against end; the DNS walk also
+  formed `label+1+len` and `label+2`. For the shortest
+  traced frame (cell.c's 42-byte reply[42]) with IHL=20
+  the UDP gate formed frame+54 — 12 bytes past the
+  caller's buffer. No deref ever occurred there (every
+  l4[k]/label read sits behind its gate), so this was
+  strict-C UB pointer formation, same class as the
+  speaker acf fix. Fixed offset-form: l4 clamps to end
+  when the header runs past length, gates become
+  (size_t)(end−l4) ≥4 / >20 / ≥14 and
+  (size_t)(end−label) >1+len / >2. Harness brute-forces
+  old vs new gate outcomes identical for every length
+  42..1599 × all 16 IHL nibbles (0 diffs).
+- Candidates examined, disproven:
+  - trace_frame's length ≥42 gate covers every ungated
+    read (frame[12..13], ip[0], ip[9], ip[12..19] at
+    offsets ≤33); runs before input_unit's own checks
+    but is the stricter gate. Callers pass buffers
+    holding ≥length bytes; trace_packet caps its stack
+    copy at 192 B.
+  - DNS label walk: len<64, fits-frame and fits-name[128]
+    (n+len+2<128 keeps the trailing dot in bounds);
+    empty name writes name[0]=0.
+  - net_output: length ≤1514 and link up, transmit under
+    tx_lock, mbuf freed on every path, length cast fits u32.
+  - input_unit: length <14 or >1514 refused before
+    allocpacket; copyback failure frees + counts a drop.
+  - ioctl: media copyout (one int) only when user buffer
+    non-NULL and ifm_count>0; MTU writes range-checked.
+  - attach: unit<2 bounds net_ifs[2]; uniqueid fits 16 B;
+    address is inline uint8_t[6]; double-attach refused;
+    failures clear link + destroy lock for retry.
+  - net_thread unsigned tick/quiet wraps only perturb log
+    cadence / one delay. Residuals accepted: said/names
+    counters raced lock-free (lost increment skips a log
+    line); up/count fields are best-effort stats.
+- Harness `tmp/work/net_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. No dedicated workbench
+  test for net.c exists (virtio_net_test is QEMU-only);
+  kernel rebuild is the compile check.
+- Rebuild: kernel 18421824 B sha256 `058e7139…`; payload
+  26908456 B sha256 `063f9ef5…`; full `boot-test.sh build`
+  verdict ok. Build28 boot image `deb82937…` at
+  `tmp/boot-deb82937.img` (8863744 B) is the current
+  candidate; build27 image deleted; payload backup
+  `tmp/work/a71.payload.bak-area6net` kept.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
