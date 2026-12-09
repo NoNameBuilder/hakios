@@ -992,6 +992,11 @@ def cmd_payload(args) -> int:
         last = max((va + vsz for va, vsz, _ra, _rsz in sections), default=0)
         check(image_size >= last, "SizeOfImage covers every section",
               f"{image_size:#x} >= {last:#x}")
+        entry_rva = struct.unpack_from("<I", copy, opt + 16)[0]
+        check(0 < entry_rva < image_size, "entry RVA inside the image",
+              f"entry {entry_rva:#x}, image {image_size:#x}")
+        check(image_base == 0xA1000000, "loader linked at 0xA1000000",
+              f"image base {image_base:#x}")
 
         rel_rva, rel_size = struct.unpack_from("<II", copy, opt + 152)
         targets = set()

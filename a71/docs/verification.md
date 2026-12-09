@@ -713,6 +713,44 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   (supersedes `33ed77f4…`). DTB caveat unchanged (2748 B substitute).
   Not flashed; no device.
 
+## UEFI area-2 audit (2026-12-09)
+
+- Confirmed gap (`HakiShim.c:480`): the manually mapped loader's entry
+  point was called with no check that `AddressOfEntryPoint` lies inside
+  `SizeOfImage` — a corrupt RVA jumps outside the allocation. Fix
+  (hakios-devices, local): refuse `AddressOfEntryPoint == 0` or
+  `>= SizeOfImage` with the other header refusals, before mapping.
+  Harness `scripts/verify.py payload` extended: `ok entry RVA inside the
+  image — entry 0x218c, image 0xf9b000`, `ok loader linked at
+  0xA1000000 — image base 0xa1000000`, `verdict: ok`.
+- Re-read clean: `SecLogSerialPortLib.c` (index re-read per call, clamped
+  `< Capacity` before every byte, magic gate drops writes when the ring
+  is uninitialised); `A71KeysDxe.c` + `A71KeysCore.c` (0xFF sentinels,
+  error-keeps-state, bounded queue/debounce); `UniXNURamDiskDxe.c`
+  (chunk offset/length vs source in u64, destination size pinned to the
+  expected chunk remainder before decompress, geometry check mirrors
+  `ramdisk.py` encoder exactly: header `<8sQII`, offsets 8/16/20);
+  HakiShim section/relocation bounds (raw+virtual vs SizeOfImage,
+  DIR64 target +8 inside image).
+- `ConfigurationMapLib` vs stock cfg (xbl.elf): 33 stock numeric keys,
+  30 shared all match (`verify.py config` `verdict: ok`). Stock-only:
+  `MaxMemoryRegions=0x49` plus header meta `Version`/
+  `ConfigParameterCount` — no consumer of `MaxMemoryRegions` in the uefi
+  source tree or any stock DXE `.efi` (ASCII or UTF-16 strings), so its
+  absence is inert; `EnableUfsIOC`/`UfsSmmuConfigForOtherBootDev` are
+  likewise consumer-less vestiges (kept, value 0). No duplicates.
+- Appended DTB in candidate carries bootimg-patched
+  `/chosen/linux,initrd-start=0x1000000`, `end=0x9000000` (128 MiB FAT
+  payload), matching `verify.py bootimg` ramdisk geometry.
+- Full `boot-test.sh build` (preflight synced the shim fix into the uefi
+  tree): keys `all checks passed`, fw `listed: 78, disabled: 2`
+  `verdict: ok`, payload/sec/fd/bootimg `verdict: ok`, 0 FAIL lines;
+  `verify.py map` `xbl descriptors: 65, map descriptors: 69`,
+  `verdict: ok`. New candidate `tmp/boot-277aac89.img` 8478720 B sha256
+  `277aac895aa4bf4032cbd9b25738d95fec8e8bd0474a46509eafab4d2323af3d`
+  (supersedes `cc6aadae…`; loader/kernel/payload unchanged, firmware
+  shim only). DTB caveat unchanged. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

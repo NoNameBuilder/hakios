@@ -363,7 +363,9 @@ StartLoaderMapped (
     if ((SecOff > LoaderSize) ||
         ((UINTN)Coff->NumberOfSections * sizeof (EFI_IMAGE_SECTION_HEADER) > LoaderSize - SecOff) ||
         (Opt->SizeOfHeaders > LoaderSize) ||
-        (Opt->SizeOfImage == 0) || (Opt->SizeOfImage > HAKIOS_PAYLOAD_MAX))
+        (Opt->SizeOfImage == 0) || (Opt->SizeOfImage > HAKIOS_PAYLOAD_MAX) ||
+        (Opt->AddressOfEntryPoint == 0) ||
+        ((UINTN)Opt->AddressOfEntryPoint >= Opt->SizeOfImage))
     {
       Trace ("loader: headers/sections past the %u-byte entry, or image size %x absurd", (UINT32)LoaderSize, Opt->SizeOfImage);
       return EFI_INVALID_PARAMETER;
