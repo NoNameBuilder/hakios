@@ -70,6 +70,19 @@ efi_main(efi_handle image, efi_system_table *st)
 	BS = st->bs;
 	IMAGE = image;
 
+	/* Entry marker, seeded straight into the log buffer (no console
+	 * involved) and flushed before anything touches the screen: if a boot
+	 * hangs in the firmware console/GOP path, this line is already on the
+	 * log partition, so the next pull separates "loader never ran" from
+	 * "loader ran, console path hung". */
+	{
+		static const char entry_marker[] = "LOADER_START\n";
+
+		for (unsigned i = 0; entry_marker[i] && log_len < sizeof(log_buf) - 1; i++)
+			log_buf[log_len++] = entry_marker[i];
+	}
+	flush_log();
+
 	BS->set_watchdog_timer(0, 0, 0, NULL);
 	console_banner();
 	print("XNULOADER v3  |  UEFI recovery\n");
