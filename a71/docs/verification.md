@@ -6541,3 +6541,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (cpr_init@30d46c etc.) only; no SMEM item table. EFISmem.h +
   Silicon/Platforms headers contain no SMEM_CPR / item 473 def.
   SMEM 0x1d9 presence stays host-unprovable from disk artifacts.
+- Hang audit round 20 (host REA + DTB parse): stock DTB
+  (dtc decompile 19217 lines) mdss_mdp children are only
+  smmu/rscc/rotator — no panel nodes; Samsung panel selection
+  is lcd_id/DDI driven. FUN_e908 traced: iterates panels to
+  count-2, DSIDriver_MinimalInit fail -> return error code,
+  lcd_id mask/expect compare capped 6 tries per entry, match
+  -> check_support vtable+0x8a0, no match -> last panel
+  fallback. All bounded; no hang reachable statically.
+  Embedded panel names include sec/S6E3FA9 AMB667UM06 entries.
