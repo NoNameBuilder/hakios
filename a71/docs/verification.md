@@ -6317,3 +6317,28 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (next trace: FUN_6714 MDP init return paths, FUN_6ba4, FUN_7b6c XML parse)
   or CPRDxe omission itself breaks gx_gdsc clock voting (test: restore CPR
   after ClockDxe with the fixed DEPEX).
+- DisplayDxe hang audit pass (host REA, no device): SMEM-deadloop
+  hypothesis eliminated — SmemDxe entry (FUN_1b70) runs the same
+  smem_init (target-info/"not initialized by Boot"/version deadloops)
+  unconditionally, SmemDxe is APRIORI in every FD, and SimpleFb FDs
+  boot, so init succeeds on this chain; DisplayDxe's linked copy
+  (FUN_29060, reached via FUN_291c8 from FUN_b3e4 via FUN_74ac op2 in
+  GOP SetMode tail) takes the same path. All 8 runtime-located
+  protocol GUIDs in DisplayDxe.efi (PlatformInfo 157a5c45, ChipInfo
+  b0760469, Clock 241afae6, TLMM ad9aec18, I2C b27ae8b1, Pmic 5bef7c41,
+  PmicGpio 60759b13, SMEM f4e5c7d0) have publishers in Binaries.
+  Entry/SetMode traces closed: FUN_6714 table walks bounded
+  (>9 exits fail-soft), FUN_7160 all fail-soft returns, FUN_1d64 tail
+  bounded, FUN_829c while(true) breaks on param[10] pipe count,
+  FUN_16c64/FUN_16fbc while(true) loops counted with return exits,
+  FUN_17684 zero-advance only at packet size 252 mod 256 (embedded
+  AMB667UM06 init sequence: 23 packets, max 11 B), FUN_d90c clock-name
+  walks zero-terminated, FUN_1835c/FUN_18858 contain no while loops.
+  MemoryMapLib maps MDSS 0xAE00000/0x134000, DISP_CC, TLMM, GCC, SMMU.
+  Remaining suspects: clock/GDSC power state when CPRDxe absent
+  (candidate 5) vs restored (candidate 7, pending user reboot),
+  display-thread sync (FUN_5314/FUN_53ac), aggregate bounded DSI
+  timeouts (slow, not hang). Harness
+  `tmp/work/displaydxe_audit_test.py`: FAILURES none, verdict ok
+  (all 8 publishers, SmemDxe strings, 23 packets max 11 B, maps,
+  DXE wiring checked verbatim).
