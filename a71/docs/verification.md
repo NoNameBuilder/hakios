@@ -6613,3 +6613,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   stock (round 23) and its inputs (DAL, Clock proto, SMEM 473
   via XBL+AOP) all present/proven. CPR entry hang now only via
   FUN_2c6c range match.
+- Hang audit round 27 (host): stock last_kmsg driver list (83)
+  vs Binaries INFs diffed. Most stock-only names are EDK2 feed
+  drivers already in FD (ConSplitter, GraphicsConsole, Arm*,
+  Variable...). Remaining Samsung abl-resident names (Ccic,
+  Muic, RidAdc, GpioExp, SCHandlerRtDxe, SecRSADxe,
+  VerifiedBootDxe, QcomWDogDxe, CapsuleRuntimeDxe,
+  EmbeddedMonotonicCounter) are the only publisher candidates
+  for A966CC4F/47861DFF; no binary/source on disk, no GUID hit
+  in uefi tree. DEPEX override (devices e35986c8) stays the fix.
