@@ -1924,6 +1924,118 @@ Still unproven (device): all of the above runtime paths, execve EFAULT
 numeric errno (init prints it at init.c:539), PPI27 delivery, var_store
 save/load round-trip on flash (ufs_write gate), var_apfs format path.
 
+## Wifi area-6 audit: wifi.c full + headers (2026-12-09)
+
+Read in full: `drivers/board/wifi.c` (4230 lines, every range),
+`smem.h` (202), `smp2p.h` (51), `glink_queue.h` (122), `qrtr_frame.h`
+(62), `mdt.h` (102), `cmd_db.h` (163), `ipc.h` (66), `spmi.h` (285),
+`mmio.h` (73); callers of `hakios_wifi_radio_map`/`_msi` in
+`drivers/board/lx.c` + `kernel/lx/src/lx_base.c` pool. Shared headers
+`kernel.h`/`board.h`/`time.h`/`scm.h` not re-read (audited in their own
+areas).
+
+Bugs fixed (hakios local; kernel rebuilt + payload kernel swapped,
+non-kernel entries identical asserted):
+
+1. `wifi.c` `hakios_wifi_quiesce` first branch (DSP not started) set
+   `leaving` then `radio_space_off()`, whose `put()`/`get()` call
+   `hold(true)` → `sleep_ms(pause_ms)` when `wifi_fine=1` — a sleep on
+   the panic/loader-return path (interrupts off, one processor;
+   `loader_return.c:621` calls quiesce there), contradicting the
+   function's own "nothing here sleeps" contract. The second branch
+   already set `new_from = ~0u` (no pauses) before its shutdown; the
+   first branch now does the same. Narrow window (needs `wifi_fine`,
+   a pause, and a radio mapping taken before the DSP starts) but the
+   asymmetry was plain.
+2. `spmi.h` `hakios_spmi_read` documented count 1..8 but enforced
+   nothing: count>8 reads past `data[2]` and writes past the caller's
+   buffer; count=0 sends `(count-1)=0xffffffff` in the command. All
+   current callers pass literals 1/2/4/8 (enumerated: wifi 2/8,
+   buttons 1/2/8, torch 1/2/8, rtc 1/2/4, bt_uart/camera 1), so this
+   was latent, fixed anyway like the earlier GPT/cpu-list bounds.
+   Now refuses count==0 or >8 before any bus write.
+
+Harness `tmp/work/wifi_audit_test.py` (kept): compiles the extracted
+real `hakios_spmi_read/problem/wait` with stub rd/wr — new code
+`HARNESS ok` (0 and 9 refused with zero bus writes and buffer
+untouched; 1..8 served with correct bytes); pre-fix HEAD code under
+ASan: count=9 → `AddressSanitizer` abort (exit 1). Quiesce shape
+checks: `hold()` condition verbatim present, quiesce sets
+`new_from = ~0u` twice, first before the first `radio_space_off()`;
+`step >= ~0u` is false for every real step (≤16). `verdict: ok` EXIT=0.
+
+Rebuild: kernel 18421856 B sha256 `99b9b1c7…` (was `aafa1e2e…`),
+swapped into payload (26908488 B sha256 `6eb540e0…`, non-kernel
+entries byte-identical asserted; init/ramdisk from Area 5 kept).
+Full `boot-test.sh build` EXIT=0 (build12): candidate
+`tmp/boot-66759fa3.img` 8863744 B sha256
+`66759fa3dcc1cdaff4b95ee348292305d9c98e7b57777c259ade926f0f5c569c`,
+all six `verdict: ok` lines. Regressions fresh, each `verdict: ok`:
+`smemwalk`, `gmuwalk`, `frpcmap`, `cpufreqmap`, `bootwalk`,
+`apfsguard`, `fw`, `map` (65 XBL vs 69 map descriptors, `--dtb
+tmp/live.dts`), `dts` (checked 13 own nodes, 342 live units).
+
+Candidates examined and disproven (numbers):
+- snprintf accumulations: `show_words` guard `at < 320-40` vs worst
+  append ~32 chars; `show_partition` 12×" %u (%u)" worst 12×25=300
+  <320; `show_rpmh_resource` levels guard `at<152` can leave
+  `at`≤162>160 after one append but the loop rechecks and exits —
+  snprintf itself never writes past 160, `at` unused after;
+  `step_rails` flushes at >240, remaining ≥80 vs ≤9-char appends.
+- `glink_pump` INTENT walk: `glink_message_length` is u64 (2^29
+  intents = 2^32 bytes, no wrap) and `whole > theirs_size-8` breaks
+  the link before any peek; peeks wrap modulo queue size inside the
+  mapping. DATA: `fill ≤ intent.size` invariant (check
+  `words[0] > size-fill` before increment); packet alloc
+  `sizeof+fill ≤ 65544`.
+- `glink_put`/`glink_send` length wraps: only callers are
+  `glink_say` (8+≤16) and `qrtr_out_packet` (≤8192+32, checked
+  before use); `padded` cannot wrap on any reachable input.
+- `step_image`/`step_header` copies: `mdt_within` bounds every
+  segment inside WPSS memory before `at`/`memory_size` are stored;
+  header ≤ PAGE_SIZE enforced by `mdt_segment_count(largest=
+  PAGE_SIZE)`; `mdt_apart` uses u64 sums.
+- `radio_map` address arithmetic: rounding cannot exceed
+  0x10000000 (the cap is a page multiple); `next` invariant
+  `next ≤ 0x10000000` maintained by the subtraction-form check, so
+  `SIZE - next` never underflows. Unlocked `next` bump: only
+  callers are the one-time pool (`lx_base.c:877`, init-guarded) and
+  the once-only MSI page — no concurrent caller exists to race.
+  Table capacity: 44 MB pool + MSI = 25 of 32 tables (root + 1 L2 +
+  23 L3); exhaustion fails closed in `radio_enter`.
+- `hakios_wifi_network`: ssid buffer is 32 B (`sta.h:27`), lengths
+  >buffer zero it and the ==0 / <8 checks refuse; buffer sizes come
+  from the caller's `*name_length`/`*passphrase_length`.
+- `hakios_wifi_radio_address`: third hex digit, empty byte, 7th
+  byte, non-hex all set `good=false`; `bytes[]` read only under
+  `count==6` short-circuit after all six stored.
+- `smem.h` walks: bottom advance ≥16 B/entry and u64-bounded by
+  `free_uncached`; top walk `step_back` underflow lands `at ≥ size`,
+  loop never entered; both progress or break (Area "smemwalk"
+  harness covers the allocator side).
+- `cmd_db_data` slave index: no bounds check in the header, but
+  every caller passes a slave from `hakios_cmd_db_find` (0..7) or a
+  bounded loop (`ddr.c` s<8, wifi s<8) — unreachable, not fixed.
+- `spmi.h` channel tables: v5 core map 0x1100 holds exactly 512
+  entries at 0x900 (2304+2044=4348<4352); v7 0x2000+4·512=0x2800
+  exact, guarded `before+channels ≤ 512`; v8 channels ≤8192 =
+  table size. `hakios_spmi_map` returns false on any unknown
+  version before drivers index anything.
+- `qrtr_frame`: size check is subtraction-form (`size > length-at`
+  after `at > length`), no wrap; v2 `*at = 16+data[3] ≤ 271` then
+  same check. `qmp_box_usable`: subtraction form, box aligned ≥0x3c.
+- `link_stop` frees packets after a 6 s wait for the link thread;
+  a thread still in a callback owns its dequeued packet (not in the
+  list), and `glink_pump` exits at once with `up=false` — the free
+  list cannot contain a packet the thread holds. Noted, not fixed:
+  `qrtr_servers` reads in `step_qrtr` telemetry are unlocked while
+  the link thread writes (plain u32s, display only).
+
+Still unproven (device): all runtime wifi paths (steps 1–16, GLINK/
+QRTR exchange, ath11k handoff, SMMU context programming accepted by
+the hypervisor), the quiesce path under a real panic, and every
+holder of the comments' October device results.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
