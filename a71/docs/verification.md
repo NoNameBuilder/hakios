@@ -3585,6 +3585,70 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `touch_ft5x06_test` 34 scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## WCN6750 area-6 audit: UART bring-up, firmware download (2026-12-09, one tooling bug fixed)
+
+- Files read in full fresh: `drivers/board/bt_wcn6750.c`
+  (1578 lines), `bt_wcn6750_qca.h` (360), `board.h` bt_wcn6750
+  fields, `boards.py` bt_wcn6750 schema/generation/validation.
+  Inactive on A71 as shipped: no bluetooth section in A71
+  board.dts/soc.dtsi, and init gates on
+  HAKIOS_HAS_BLUETOOTH_WCN6750. Redwood wiring by design
+  (fixed SE7/GCC offsets are that board's, not A71's).
+- CONFIRMED BUG (fixed, hakios `c7e99548`, tooling only):
+  `boards.py` had no range validation for the bt_wcn6750
+  section — schema int only, then generation emitted the
+  values into `uint32_t serial_engine, wrapper` (board.h).
+  A negative or >32-bit board value would wrap into a wrong
+  physical mapping at `ml_io_map`. Fix: both addresses must
+  satisfy 0 < v < 2^32, be page-aligned (the sizes mapped are
+  0x4000/0x2000), and differ. Valid boards generate identical
+  output (no device code changed, no rebuild);
+  `boards_test.py`: 86 tests OK.
+- Candidates examined in the driver, disproven with numbers:
+  - `controller_receive`: room <5 refused before any write;
+    the length>room `out_of_step` check runs before the byte
+    write at h4[have] in every iteration (modelled over all
+    header/length/room combinations — the write index is
+    always < room or the flush fires first). IBS prelude is
+    bounded by the wait_ms deadline.
+  - `receive_event`: 258 B buffers, n > 258 skipped before
+    memcpy (an event's total is 3+b[2] ≤ 258); dump line[49]
+    worst end 48.
+  - `receive_byte`: rx_left ≤ 4 (valid >4 discarded), outer
+    tries < 1,000,000 plus deadline. `transmit` reads only
+    i+j < length; FIFO-full and done waits bounded
+    (2000 tries, 2000+length iterations).
+  - Clocks: want = baud·sampling with baud ∈ {115200,
+    3200000}, sampling ∈ {16,32} — never 0, no u32 overflow;
+    rcg_rate parent &7, division guarded. Preset/RCG register
+    offsets (≤ +0xb8 over 0x17860) stay inside GCC_SIZE.
+  - Local `rpmh_address`: entries used only when
+    count ≤ 512 and 144+header_offset+count·24 ≤ 0x20000
+    (CMD_DB_SIZE), magic checked first. `rpmh_write` count
+    is 2 or 3 at its only caller (supplies_on).
+  - QCA header: identify case-1 reads ≤ index 21 < 4+22 ≤
+    size; segment needs room ≥ 6+length with at < size;
+    command refuses length > 255 before the room test;
+    nvm_fit checks i+12+n ≤ length before every tag access
+    and bounds said[] by used < room. `download()` sends a
+    >4 GiB size to identify(…,0) → NOT_ONE → returns before
+    the (uint32_t)size cast is used for segmentation.
+  - `power_down()` touches SE/GCC/TLMM only under changed
+    flags set after successful maps; the map-failure path
+    skips power_down (goto done); quiesce returns at se==0.
+    All waits bounded (≤2000×100 µs class).
+  - Residual accepted: `speed_up` leaves MANUAL_RFR held
+    not-ready when the clock change then fails (the transmit
+    failure path does clear it). Bring-up then fails and
+    powers down; the single thread never retries. No memory
+    effect.
+- Harness `tmp/work/wcn6750_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `bt_wcn6750_test` 1, `bt_qca_test` 4 scenarios ok;
+  `boards_test.py` 86 tests OK after the fix.
+- Device code unchanged. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
