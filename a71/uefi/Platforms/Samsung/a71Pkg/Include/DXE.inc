@@ -45,10 +45,11 @@
   INF Binaries/a71/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
 !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
-  # ponytail: CPRDxe omitted on purpose. Its entry dead-loops forever when the
-  # clock protocol is absent or gx_gdsc acquire fails; with it omitted
-  # DisplayDxe still dispatches (its DEPEX has no CPR GUID) and ClockDxe votes
-  # gx_gdsc itself. Re-add after ClockDxe only once the acquire path is proven.
+  # CPRDxe restored after ClockDxe (stock order). Its entry dead-loops if the
+  # clock protocol is absent or gx_gdsc acquire fails, but ClockDxe's table
+  # carries gx_gdsc, so the acquire path exists; the earlier omission was
+  # tested only with the broken DisplayDxe DEPEX, never with the fix.
+  INF Binaries/a71/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
 !endif
   INF Binaries/a71/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/HWIODxe/HWIODxe.inf

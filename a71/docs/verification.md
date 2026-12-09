@@ -6299,6 +6299,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   `boot_audit_test.py` ok. Decision rule: `LOADER_START` present +
   `LOADER_ALIVE` absent = hang in console/GOP path; both absent = firmware
   never reached loader. Device proof pending flash.
+- REA continuation: no unbounded loop found in FUN_7160/829c/8118/9830/8198/
+  17684/181bc/195ac/1951c/19174, PHY tables (FUN_1cad4/FUN_1cd10/FUN_1e370
+  bounded timeouts), FUN_e908 (6-try cap), FUN_25b4 GOP Blt (bounded fills),
+  FUN_6c64/FUN_ca94/FUN_7b6c/FUN_17934/FUN_23fbc/FUN_81dc/FUN_15664 loops all
+  counted. Packet-send retries are bounded but can be slow (100 ms timeout
+  per attempt).
+- CPRDxe restored (single variable vs candidate 5): ClockDxe's clock table
+  contains `gx_gdsc`, so CPR's acquire path exists; the omission was only
+  ever tested with the broken DEPEX. `DXE.inc`/`APRIORI.inc` re-add CPRDxe
+  after ClockDxe. FD sha256 `db92cd71…`, `verify.py fd` ok. Candidate
+  `boot-displaydxe7.img` sha256
+  `0eccd4ab1a0eaaf4f7789de86baeda56ee061bf7dd84a52e571a16d53b45144a`
+  (8654848 B, payload `a71-3` unchanged), round-trip exact,
+  `boot_audit_test.py` ok. Device proof pending flash.
 - If still black: DisplayDxe dispatches but entry/panel-init fails soft
   (next trace: FUN_6714 MDP init return paths, FUN_6ba4, FUN_7b6c XML parse)
   or CPRDxe omission itself breaks gx_gdsc clock voting (test: restore CPR
