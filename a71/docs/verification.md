@@ -5370,6 +5370,67 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   sha256 `c4011a5ad83759f9642062f85edbf7bc35d727580951746706a2b60d1202aa94`
   at `tmp/boot-c4011a5a.img` CURRENT (ec05ff44 deleted).
 
+## Area 1 fresh re-audit (third pass): bootloader (2026-12-09) — 1 bug fixed
+
+- Inventory read IN FULL this pass: `src/base.c` (176), `src/logstore.c`
+  (208), `src/window.c` (147), `src/payload.c` (234),
+  `src/identity_given.c` (156), `src/console.c` (105),
+  `src/devicetree.c` (174). Not re-read this pass, with reason: the
+  remaining 24 src files + loader.c were read in full in pass 2
+  (record `cd56014a`) and `git log` shows no boot-src commit between
+  pass 2's state (`db0dd004`) and this pass's fix; efi.h:1-159 UEFI
+  typedefs cross-checked field-by-field in pass 2; build.sh/mkboot.py/
+  mkidentity.py/mkpayload.py read in pass 1, generated
+  platforms.h/board_table.h bounds re-asserted fresh by harness §4
+  (storage first/last/write_first == board.dts storage{}, blocks ==
+  last-first+1 == 28743391). UniXNU fork side (payload/bootimg packing)
+  verified end-to-end by the full build verdicts below; uefi tree is
+  Area 2 territory, untouched.
+- BUG (fixed, hakios `80f49f6e`): `format_with()` (base.c:123) treated
+  `%d` as unsigned decimal. Callers passing signed values exist:
+  charger_start.c:23 casts `(uint64_t)(int64_t)current_ma` — a negative
+  current printed 18446744073709551166-style garbage in the boot log.
+  Fix: `%d` branch prints '-' then magnitude of int64 (unsigned negate,
+  INT64_MIN safe); `%x`/`%u` unchanged. All %d sites audited: arguments
+  are sizes/counts/small ints (all < 2^63 by construction) except one
+  cosmetic EFI-status print. tmp[24] still fits (sign via put(), digits
+  ≤20).
+- Candidates disproven with numbers: logstore compose_logs clamp
+  (klog_len ≤ 2MiB−n−33344, n=log_len≤32767 by console.c:48 guard, no
+  u64 underflow, total ≤ out_buf for nlog∈{0,1,32767} × klen∈{0,100,2MiB,
+  20MiB} simulated); write_logs bs edges (bs==0 short-circuits before
+  division, last_block ≥ ~0/bs refused, (last+1)*bs cannot wrap given
+  the refusal, bs=2^63 refused by len>sizeof(out_buf)); payload step
+  walk (entry 24 B, u64 step, break on last); kernel_layout
+  LC_UNIXTHREAD pc read within cmdsize≥280 ≤ end ≤ size; parse_number
+  0x prefix reads c[1] only when c[0]=='0' (payload_text guarantees NUL
+  inside entry); identity platform %s NUL-validated within 32 B
+  (identity_terminated i>0) — every %s site in loader passes literals,
+  stack NUL-copies, or validated fields, none nullable;
+  window.c payload-trim below/above no-wrap (guarded subtractions),
+  low_dma overlap at+128MiB with at≤0xFFFFFFFF; devicetree dt_prop len
+  wrap unreachable (callers: identity props ≤32764 per IDENTITY_MOST
+  gate, literal strings, padded ≤64; dt_room checked in u64 before any
+  write); firmware_epoch year/month/day/hour/min/sec ranges refuse,
+  leap math exact for 2024–2099, timezone int16 min cannot underflow
+  u64 secs (residual: Feb-31 accepted, rolls days — cosmetic, firmware
+  RTC trusted); print_memory_map desc_size from stock firmware
+  (residual trust noted, desc_size=0 would loop — stock XBL returns 48).
+  format_with trailing '%' breaks on NUL without reading past.
+- Harness `tmp/work/boot_audit_test.py` extended (§11–13: %d sims,
+  logstore clamp/bs sims, payload step sim): pre-fix verbatim exactly
+  1 FAIL (`base.c %d signed branch present`), `verdict: FAIL`;
+  post-fix verbatim `FAILURES: none`, `verdict: ok` EXIT=0.
+  Regressions fresh, each `verdict: ok` EXIT=0: uefi, darwin,
+  timer_exec, init_overflow, init_audit harnesses.
+- Rebuild: loader.efi via boot build.sh (94208 B sha256 `9cc11ec2…`),
+  swapped into payload (non-loader entries byte-identical asserted;
+  backup `tmp/work/a71.payload.bak-area1boot` overwritten with pre-swap
+  payload); payload 26908968 B sha256 `6b649dde…`; full
+  `boot-test.sh build` EXIT=0, 6× `verdict: ok`; boot.img 8863744 B
+  sha256 `38381b990762a25c1c93e7bb34419219c87961cdd8827d512854344da950bb3d`
+  at `tmp/boot-38381b99.img` CURRENT (c4011a5a deleted).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
