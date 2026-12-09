@@ -718,6 +718,13 @@ def load(problems=None):
         bt = data.get('bluetooth')
         if bt is not None:
             bluetooth_problems(f'{rel} [bluetooth]', bt, problems)
+        wcn = data.get('bt_wcn6750')
+        if wcn is not None:
+            if not 0 < wcn['serial_engine'] < 0x100000000 or wcn['serial_engine'] & 0xfff or \
+                    not 0 < wcn['wrapper'] < 0x100000000 or wcn['wrapper'] & 0xfff or \
+                    wcn['serial_engine'] == wcn['wrapper']:
+                problems.add(f'{rel} [bt_wcn6750]', 'serial_engine and wrapper are the two blocks\' page addresses: '
+                             'different, page-aligned, not 0, and fitting the 32 bits they are generated into')
         touch = data.get('touch')
         if touch is not None:
             wires = list(touch['bus_pins']) + [touch['interrupt'], touch['reset']] + list(touch.get('vendor_pins', [])) + \
