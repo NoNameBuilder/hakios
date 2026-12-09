@@ -1126,8 +1126,12 @@ gather_names(int dir_fd, char *buf, size_t bufsize, uint64_t mark_a, uint64_t ma
 		for (ssize_t i = 0; i < n;) {
 			struct dirent *d = (struct dirent *)(buf + i);
 			const char *name = d->d_name;
-			size_t len = strlen(name);
+			size_t len;
 
+			if (d->d_reclen == 0) {
+				break;                  /* (a record of no length: the walk would never move on) */
+			}
+			len = strlen(name);
 			i += d->d_reclen;
 			if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
 				continue;
@@ -2158,6 +2162,9 @@ main(int argc, char **argv, char **envp)
 				for (ssize_t at = 0; at < got; at += ((struct dirent *)(buf + at))->d_reclen) {
 					const char *name = ((struct dirent *)(buf + at))->d_name;
 
+					if (((struct dirent *)(buf + at))->d_reclen == 0) {
+						break;          /* (a record of no length: the walk would never move on) */
+					}
 					if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) printf("var_store: ls: %s/%s\n", argv[i], name);
 				}
 			}
