@@ -13,6 +13,7 @@ into pass/fail results so a boot attempt can be judged without guessing.
 
 import argparse
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -1404,6 +1405,84 @@ int main(void){
     return 0 if not fails else 1
 
 
+def cmd_darwin(args) -> int:
+    """darwin-write.py's per-phone identity file must agree with the board file.
+
+    firmware/<board>/darwin.json is gitignored setup data (this phone's GPT
+    entry for its renamed userdata partition). It went missing once, which
+    left darwin-write.py refusing every operation, writes included, with
+    "no darwin.json". The values it holds must match board.dts storage { }
+    and the generated board table, and write_first must sit exactly past
+    the three images the build writes (os + systemos + app blocks).
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    hak = Path(args.hakios)
+    ident_path = Path(args.identity) if args.identity else hak / "firmware/a71/darwin.json"
+    try:
+        d = json.loads(ident_path.read_text())
+    except (OSError, ValueError) as exc:
+        print(f"FAIL  {ident_path}: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    for key in ("lun", "partition", "first", "last", "type", "unique", "node"):
+        check(key in d, f"identity has {key}")
+    try:
+        dts = Path(args.board_dts).read_text()
+    except OSError as exc:
+        print(f"FAIL  board.dts: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+
+    def num(tag):
+        m = re.search(tag + r"\s*=\s*<(\d+)>", dts)
+        return int(m.group(1)) if m else None
+
+    def guid(tag):
+        m = re.search(tag + r'\s*=\s*"([^"]+)"', dts)
+        return m.group(1).upper() if m else None
+
+    first, last, write_first = num("first-lba"), num("last-lba"), num("write-first")
+    check(d.get("first") == first and d.get("last") == last, "identity LBAs match board.dts storage{}",
+          f"identity {d.get('first')}..{d.get('last')}, board {first}..{last}")
+    check(str(d.get("type", "")).upper() == guid("type-guid"), "identity type GUID matches board.dts")
+    check(str(d.get("unique", "")).upper() == guid("unique-guid"), "identity unique GUID matches board.dts")
+    blocks = (last - first + 1) if first is not None and last is not None else None
+    check(d.get("lun") == 0, "identity is on logical unit 0 (the kernel's write gate requires it)",
+          f"lun {d.get('lun')}")
+    node = str(d.get("node", ""))
+    check(re.search(r"(\d+)$", node) and int(re.search(r"(\d+)$", node).group(1)) == d.get("partition"),
+          "node's partition number matches partition", node)
+    try:
+        table = (hak / "build/boards/board_table.h").read_text()
+    except OSError as exc:
+        table = ""
+        check(False, "generated board table readable", str(exc))
+    m = re.search(r"\.storage = \{ \.first_lba = (\d+)ULL, \.blocks = (\d+)ULL, \.write_first = (\d+)ULL \}", table)
+    check(m is not None and (int(m.group(1)), int(m.group(2)), int(m.group(3))) == (first, blocks, write_first),
+          "generated board table storage{} matches board.dts",
+          m.group(0) if m else "no .storage line")
+    try:
+        writer = (hak / "darwin/tools/darwin-write.py").read_text()
+    except OSError as exc:
+        writer = ""
+        check(False, "darwin-write.py readable", str(exc))
+    m = re.search(r"^SYSTEM_END = (\d+)", writer, flags=re.M)
+    images_end = 1374208 + 665600 + 2560
+    check(m is not None and int(m.group(1)) == write_first == images_end,
+          "SYSTEM_END == write_first == os+systemos+app blocks",
+          f"SYSTEM_END {m.group(1) if m else '?'}, write_first {write_first}, images {images_end}")
+    check(write_first is not None and blocks is not None and write_first <= blocks,
+          "write_first inside the partition", f"{write_first} <= {blocks}")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1464,6 +1543,12 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src/ufs_block.c"),
                    help="hakios ufs_block.c")
     p.set_defaults(func=cmd_devpath)
+    p = sub.add_parser("darwin", help="check darwin-write identity against board.dts storage{}")
+    p.add_argument("--hakios", default=str(Path(__file__).resolve().parents[3] / "hakios"),
+                   help="hakios checkout (firmware/<board>/darwin.json, generated board table)")
+    p.add_argument("--identity", help="override the darwin.json path")
+    p.add_argument("--board-dts", default=str(Path(__file__).resolve().parent.parent / "board.dts"))
+    p.set_defaults(func=cmd_darwin)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()

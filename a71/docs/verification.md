@@ -751,6 +751,58 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   (supersedes `cc6aadae…`; loader/kernel/payload unchanged, firmware
   shim only). DTB caveat unchanged. Not flashed; no device.
 
+## Userdata area-3 audit (2026-12-09)
+
+- Missing setup file found and fixed (local, gitignored):
+  `hakios/firmware/a71/darwin.json` was absent (recovery gap), so
+  `darwin-write.py` refused every operation including `check`. Recreated
+  from the measured GPT values in `board.dts storage{}` (lun 0, partition
+  32, 2475264..31218654, GUIDs `1B81E7E6-…3335`, node `/dev/block/sda32`).
+  Loads as `identity: 0 32 2475264 31218654 28743391 /dev/block/sda32
+  /dev/block/sda`; boundary refusals hold (`2042367+2 REFUSED`,
+  `0+2042368 OK`).
+- New harness `scripts/verify.py darwin` pins the identity file to
+  `board.dts storage{}`, the generated board table and `SYSTEM_END`:
+  `ok identity LBAs match board.dts storage{} — identity 2475264..31218654,
+  board 2475264..31218654`, `ok generated board table storage{} matches
+  board.dts — .storage = { .first_lba = 2475264ULL, .blocks = 28743391ULL,
+  .write_first = 2042368ULL }`, `ok SYSTEM_END == write_first ==
+  os+systemos+app blocks — SYSTEM_END 2042368, write_first 2042368,
+  images 2042368`, `verdict: ok`. Negative (first LBA +8):
+  `verdict: 1 mismatches`, exit 1.
+- Images re-hashed this cycle, exact: os.img `9f430a58…`, systemos.img
+  `2279bf44…`, app.img `6b9d1f09…`. `apfs.py info` block counts
+  1374208/665600/2560 sum to 2042368 = `write_first` = `SYSTEM_END`.
+  Both cryptex roots contain `System/` (`apfs.py ls`), the basis of
+  `mount_cryptex` validation; os.img carries Apple's `/sbin/launchd`
+  (no `launchd.darwin`), so `flash_root` takes its second path.
+- Kernel write gate re-read: `ufs_write` (`ufs.c:662-675`) requires
+  part == write_part, whole blocks, offset >= `UFS_WRITE_FIRST`, no sum
+  wrap; `ufs_write_part` is set only after the full identity check
+  including `block_size == 4096` (`ufs.c:1976-2002`) against the loader's
+  offer; loader generated table (`platforms.h`) carries the same values.
+- Candidates disproven: block-size-0 division (loader refuses 0 at
+  `ufs_service.c:118,154`; kernel write requires 4096); unterminated
+  partition name (`ufs_name` always NUL-terminates within 36,
+  `ufs_survey.c:41-44`); APFS container-walk overflow (`bc*bs` checked
+  against `UINT64_MAX/bs` and device size, `apfs_vfsops.c:1060-1061`);
+  `,c=` strtoul truncation (huge container breaks EINVAL at the device
+  bound; volume selection bounded by the `APFS_NX_MAX_FILE_SYSTEMS`
+  loop, `:1151`); `darwin-write.py` GPT parse (header slice bounded by
+  the 4096 B read, table capped by the length check at line 126,
+  interval overlap test at line 143).
+- Cryptex path verified end to end: containers lie back to back by
+  `nx_block_count` (os 1374208, so `,c=1` = systemos at block 1374208,
+  `,c=2` = app at 2039808); on the A71 `md0,c=1` is the small hakios
+  image, rejected by the `System/` check (`init.c:185-189`), then the
+  flash fallback mounts the real cryptex.
+- No kernel/loader/init code change this cycle; boot candidate
+  unchanged (`tmp/boot-277aac89.img`). Regression: `verify.py payload`
+  `verdict: ok` (108 DIR64), `verify.py selftest` `selftest: ok`.
+  Payload cmdline carries no `ufs_write=1`, so the pending device test
+  is a read-only flash root with no var device (staged, intended).
+  Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
