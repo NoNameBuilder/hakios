@@ -1330,6 +1330,84 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   `e1cfb5ef7ee58b227505474140e15d486e2fc364aa6a6b8be647b2a83cc0a57a`.
   Superseded `tmp/boot-1a30f424.img` deleted. Not flashed; no device.
 
+## Loader inventory completion + dsu load clamp (2026-12-09)
+
+- Every file in `hakios/arch/arm64/boot/src/` now read in full:
+  remaining this cycle `dsu.c`, `dsu_extents.c`, `dsu_place.c`,
+  `dsu_write.c`, `ufs_block.c`, `ufs_survey.c`, `commands.c`,
+  `usb.c`, `logstore.c`, `return.c`, `othercore.c`,
+  `othercore_start.c`, `pac.c`, `base.c`, `console.c`, `charger.c`,
+  `charger_start.c`, `exception.c`, `identity_given.c`, `ramfb.c`,
+  `watchdog.c`, `window.c`, `unit.c`, `nvram.c`, `download.c`,
+  `own_partition.c`, `partition_named.c`, `block_page.h`
+  (31 `.c` files total with the earlier cycle).
+- Confirmed fault (`dsu.c` `oem dsu load` loop): the final chunk is
+  rounded up to a whole block, `n = roundup(want - got)`. For an
+  extent whose remaining bytes `left` are not a block multiple with
+  `want - got` inside `(bs, left)`, the rounded `n` exceeded `left`:
+  the read ran past the extent's sectors into whatever follows, and
+  `left -= n` wrapped. The rounded chunk is now clamped to `left`;
+  a partial final block then fails the read and the command reports
+  FAIL instead of reading neighboring sectors.
+- New harness `scripts/verify.py dsuload`: `ok dsu load rounds the
+  final chunk up to a whole block`, `ok the rounded chunk is clamped
+  to the extent's remaining bytes`, `verdict: ok`; clamp-removed
+  copy FAILs, `verdict: 1 mismatches`, exit 1.
+- Candidates examined, disproven with numbers: `partition_named`
+  name walk — `ufs_name` always NUL-terminates within the caller's
+  40-byte buffer (`ufs_survey.c:41-44`, `i + 1 < size`), so the walk
+  stops at the terminator inside the buffer. DSU lp_metadata parse:
+  extents validated count/sector against userdata size in
+  division-safe form (`sector > userdata_sectors - count`), tables
+  bounded by `tables_size`, entry reads within the 52/24-byte
+  minimums. `dsu_write` pre-pass alignment-checks every piece before
+  any write, bounds offset+n against `dsu_bytes` in subtraction
+  form, refuses unless UEFI's list is in the controller.
+  `commands.c` download: total ≤ `download_room` limit before any
+  byte is received, chunk ≤ 1 MB USB buffer, `oem read` bounds in
+  subtraction form into the 4 MB block buffer (≤2 MB request).
+  `logstore.c` compose/write: kernel part clamped to leave
+  `KERNEL_PART_ROOM`, partition-fit checked before writing, flush
+  answer taken before readback compare. `pac.c` chain walk:
+  per-step segment bound (`off > vmsize || vmsize - off < 8`),
+  fixups data bounds before every read, multi-chain list bounded by
+  both the segment's `cs->size` and the fixups data end, keys
+  section must lie inside the kernel image. `othercore.c`
+  `kernel_log_believable`: head+ring capped at 64 MB before any sum,
+  every field PA overflow-checked against the window.
+  `identity_given.c`: property lengths bounded against the blob
+  remainder before any pointer is kept, `at != size` refused.
+  `window.c`/`return.c` ctx offsets: enum indices ×8 match every
+  asm offset (216/232/248/264, 280..360). `base.c` `format_with %u`
+  already fixed/recorded earlier; `tmp[24]` holds u64 decimal (20
+  digits). `charger.c` SOC/voltage ranges bounded before use;
+  dead on A71 (`uefi_charger=0`). `ramfb.c` QEMU-only, file count
+  capped 256, sizes fixed constants.
+
+## Board diag drivers read (bench/ddr/image, 2026-12-09)
+
+- Full `boot-test.sh build` EXIT=0 with the dsu clamp: keys
+  `all checks passed`, fw `listed: 78, disabled: 2`, payload/fd/bootimg
+  `verdict: ok`. New candidate `tmp/boot-4b9c79510e34.img` 8863744 B
+  sha256 `4b9c79510e344f63a4a94a12ef8bda3ad30d3fa21b14251f1869e9d23b007f80`.
+  Superseded `tmp/boot-e1cfb5ef.img` deleted. Not flashed; no device.
+- Candidates examined, disproven with numbers: `bench.c`
+  `memory_bench` divides by `ns[]` sums unguarded, but each round moves
+  32 MB ×4 (≫10^5 ns at any running CNTVCT; counter advances on this
+  board) and the path needs `membench=1`; `bench_all` guards anyway.
+  `load_thread`: `now-then` ≥ the validated ≥1 ms delay, idle reset
+  wraps the diff but takes the busy=0 branch; `at` past the buffer
+  only stops appends (`snprintf` still terminates the line).
+  `ddr.c`: vote refused unless 1..0x3fff (`:196`), rest clamped
+  `MIN(rest, 0x3fff)` (`:227`), send only when `ddr_voted`.
+  `cmd_db.h`: entry/data bounds in u64 against the mapped size,
+  count capped 512, `size < sizeof(*db)` refused before subtraction.
+  `image.c`: `mem_read` subtraction-form bound; in-place check
+  `addr <= length / block_size` cannot divide by zero — `apfs_nx_open`
+  rejects non-power-of-two/out-of-range block sizes (`apfs_lib.c:1064`)
+  before returning; file size capped 256 MB before the cast;
+  `got == 0` becomes EIO so the copy loop terminates.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

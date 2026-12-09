@@ -1803,6 +1803,40 @@ def cmd_ufsbench(args) -> int:
     return 0 if not fails else 1
 
 
+def cmd_dsuload(args) -> int:
+    """dsu load must not round a read past the extent it reads from.
+
+    The load loop rounds the final chunk up to a whole block:
+    n = roundup(want - got). An extent whose remaining bytes (left)
+    are not a block multiple, with want - got inside (bs, left), made
+    n exceed left: the read ran past the extent's sectors and
+    left -= n underflowed. The rounded n is clamped to left; a
+    leftover partial block then fails the read and the command
+    reports FAIL instead of reading neighboring sectors.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  dsu.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    check("n = (want - got + bs - 1) / bs * bs;" in code,
+          "dsu load rounds the final chunk up to a whole block")
+    check("if (n > left)" in code and "n = left;" in code,
+          "the rounded chunk is clamped to the extent's remaining bytes")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_chunkbm(args) -> int:
     """Chunk bitmaps are one block; disk block counts must not index past it.
 
@@ -2253,6 +2287,10 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_vfsops.c"),
                    help="hakios apfs_vfsops.c")
     p.set_defaults(func=cmd_rwc)
+    p = sub.add_parser("dsuload", help="check dsu load chunk clamp to extent remaining")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/arch/arm64/boot/src/dsu.c"),
+                   help="hakios dsu.c")
+    p.set_defaults(func=cmd_dsuload)
     p = sub.add_parser("selftest")
     p.set_defaults(func=cmd_selftest)
     args = ap.parse_args()
