@@ -3441,6 +3441,50 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Cpufreq area-6 audit: tables, governor, parking (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/cpufreq.c` (823 lines);
+  contracts `cpufreq_hw.h` (row clamp, khz bounds), `board.c`
+  group counting (cap 4). Inactive on A71 as shipped: no
+  `cpufreq-epss` feature in A71 board/soc files — init prints
+  disabled; only the parking thread can run.
+- Candidates examined, disproven with numbers:
+  - `table_top`: row < 40, `counts[41]` written at row and
+    row+1 ≤ 40, terminator set each accepted row, so the
+    turbo scan terminates inside the array. Frequencies come
+    from the 8-bit khz field (≤4,896,000) or the 300,000
+    alternate.
+  - Group indexing: `domain_of` returns −1 or 0..3 (board.c
+    caps groups at HAKIOS_CPU_GROUPS=4); every `cores[]`/`gov[]`
+    use is guarded. Core-bit loops bounded i<32 (1u<<31 OK).
+  - Governor: rows ≥1 always (row 0 cannot break the scan),
+    top ≤39; hint_row ≤ top; all khz[]/looks_at[] indices
+    ≤39 < 40. `need` is computed in u64 (khz ≤4.896M × busy
+    ≤100 × 125) and fits u32 after /10000.
+  - Busy accounting: `busy_of[32]` zero-initialised and capped
+    at 100; the idle-delta subtraction is ternary-guarded
+    against underflow; the divisor is the elapsed since the
+    8 ms delay. Row-history snprintf calls sit under
+    `at < sizeof−16/−12` guards, so `size−at` stays positive.
+  - L3/LLCC probes: table line worst 40 rows × ≤10 chars <
+    600 B by format bound; the words dump guards
+    `used < sizeof−24`. Permutation arrays are sized exactly
+    bytes/64 entries and the chase pointers stay inside the
+    kmem buffers. LLCC banks gated 1..4 before
+    kb·1024/banks/64; slice register offsets (≤0x21f2c,
+    id·0x1000 ≤ 0xd000) are inside the 0x58000 mapping.
+    Partial allocation failure frees the buffer and skips
+    the chase (perm untouched).
+  - `domain_map` returns 0 for a group whose enable bit is
+    clear (the mapping is leaked at boot init only, same
+    accepted pattern); raise/governor never write perf_state
+    on an unmapped or disabled group.
+- Harness `tmp/work/cpufreq_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `cpufreq_driver_test` 21 scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
