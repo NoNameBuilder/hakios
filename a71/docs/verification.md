@@ -7138,3 +7138,4 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   0x00-0x04, ignored by dispatcher on read-only FV). FV/FFS
   packaging inventory now complete: PE32 EQ, DEPEX known-only,
   section types 68/68, headers equivalent modulo GenFv blocksize.
+- PEI FV IDENTITY PROVEN: cand9 FD outermost FirmwareVolume\n  (type3 9AFFB503, 360376 B @0x48, TE image = SEC+PEI core)\n  byte-identical to the device-proven SimpleFb FD c7a3a013\n  (same sha b4de09d2..., same size). Only type11 9E21FD93\n  (compressed FVMAIN) differs: 1064119 B (cand9) vs 965498 B\n  (SimpleFb). PEI phase therefore identical in both boots;\n  any hang is DXE-side, PEI cannot be the variable. Ancillary:\n  stock outer FV has extra type2  DDE58710 (9535 B, config/\n  data file absent in ours) - Device boot via PEI proven\n  SimpleFb-era, so DDE58710 is not on the critical path.\n
