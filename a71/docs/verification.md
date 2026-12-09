@@ -7097,3 +7097,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   ImageLargeAddressLoad, memory base, Smbios, FrameBuffer
   1080x2400, PcdPlatformType "WP") cannot alter their behaviour.
   FrameBuffer PCDs only ever fed the removed SimpleFb path.
+- MEMORYMAP DIFF vs XBL table (65 AddDev/AddMem/NoHob lines parsed
+  from xbl.elf strings vs our 71 MemoryMapLib.c descriptors):
+  every common region base+size IDENTICAL, zero exceptions
+  (incl MDSS 0xAE00000+0x134000, DISP_CC 0xAF00000+0x20000,
+  PDC_DISPLAY, PDC_DISP_SEQ, GCC, TLMMx3, RPMH_CPRF, GPU_CPR,
+  Display Reserved FB 0x9C000000+0x1800000). XBL-only: single
+  "Kernel" 0x80000000+0x22B00000 SYS_MEM Reserv - ours subdivides
+  that window (documented sanctioned deviations: Payload Reserv
+  0xF0000000, Kernel High/Top, 6GiB DRAM Above, Removed Region
+  0x86200000+0x2D00000 per live-tree PIL overlap note in file).
+  Ours-only 7 entries are exactly those HakiOS adaptations.
+  Attr column: XBL lines print 4 fields (no ARM attr printed);
+  ours adds NS_DEVICE / WRITE_* from Silicium reference - class
+  fields (AddDev/MMIO/UNCACHEABLE/MmIO) identical wherever both
+  print them. Direct descriptor-struct parse in xbl.elf bounded:
+  no alloc-segment name copies/pointer tables found (names live
+  in formatted dump strings), strings-level equality stands.
+  Display MMIO/FB mapping in ours is stock-faithful.
