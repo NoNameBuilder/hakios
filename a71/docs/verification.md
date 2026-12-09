@@ -3220,6 +3220,49 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `HARNESS ok`, `verdict: ok`.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Virtio-blk area-6 audit: request bounds, capacity (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/virtio_blk.c` (558 lines);
+  contracts `virtio.h`, both `blk_read` callers in the same file
+  (strategy + char read). QEMU-only: `virtio_blk=1` + board
+  virtio feature, absent on A71; read-only by design (writes
+  refused EROFS at open/strategy). No QEMU run attempted; no
+  workbench test exists.
+- Candidates examined, disproven with numbers:
+  - Capacity gate: `len ≤ 64 KiB`, offset 512-aligned, and
+    start-sector checked before end-sector. Both callers
+    guarantee `len % 512 == 0` (BSD buf counts; char read
+    enforces resid%512 and trims chunk to the 512-aligned
+    end−offset), so `(offset+len)/512` is the exact end
+    sector. offset+len wrap would need a ~2^64-byte disk;
+    capacity is the real host image size.
+  - Descriptor chain: worst-case page-span for 64 KiB is
+    exactly BLK_MAX_DATA_DESC (17 @4 KiB pages, 5 @16 KiB);
+    the `idx` guard refuses before any out-of-bound desc
+    write, and the status desc lands ≤18 ≪ 64.
+  - strategy: blkno pre-checked ≤ UINT64_MAX/512 before the
+    multiply; EOF-at-end and past-end returns happen before
+    offset+len is formed for trimming; `blk_read` re-checks
+    capacity independently. resid cast is bounded by
+    buf_count ≤ done accounting (error ⇒ resid = count).
+  - char read: offset ≥0 and %512 gated; chunk never 0 when
+    offset < end (both 512-aligned); EOF breaks with a short
+    read. uiomove int cast ≤64 KiB.
+  - Header/status offsets fit the page (used ring ends
+    0x800+516 < hdr 0xc00); status pre-set 0xff so a bogus
+    completion without a status write reads as EIO.
+  - Timeout (>10 s): `blk_ready` cleared under the device
+    lock; open/strategy/ioctl/read all refuse re-entry, so the
+    still-outstanding request's descriptors are never reused.
+    Residual examined: a caller that passed its entry check
+    before a >10 s stall could proceed after the timeout —
+    requires a host-page-cached read (normally microseconds)
+    to stall past 10 s and later complete: the given-up device
+    case, accepted.
+- Harness `tmp/work/virtio_blk_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
