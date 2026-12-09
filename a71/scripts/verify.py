@@ -1736,6 +1736,40 @@ def cmd_apfsguard(args) -> int:
     print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
     return 0 if not fails or w is None or n is None else 1
 
+def cmd_fsmap(args) -> int:
+    """apfs_fs_map must never succeed with a zero run.
+
+    Both hit branches computed the run as (logical+length)/bs - lblk.
+    An extent ending inside the block it starts in (length not a whole
+    number of blocks past lblk -- corrupt or foreign records) makes
+    that 0 with success: apfs_fs_write and apfs_rw_pageout advance by
+    run and would spin, and apfs_rw_blockmap would hand the VM a run
+    of run*bs-in underflowing to the full request. The extent does
+    cover that block (extent_at hit), so the run clamps to at least 1.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    try:
+        body = Path(args.src).read_text()
+    except OSError as exc:
+        print(f"FAIL  apfs_fsw.c: {exc}")
+        print("verdict: 1 mismatches")
+        return 1
+    code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    code = re.sub(r"//.*$", "", code, flags=re.M)
+    check("*got = MIN(want, MAX(1, (h.logical + h.length) / bs - lblk))" in code,
+          "stream_fill clamps a partial-block extent to a run of at least 1")
+    check("*run = MIN(want, MAX(1, (e.logical + e.length) / bs - lblk))" in code,
+          "apfs_fs_map clamps a partial-block extent to a run of at least 1")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails else 1
+
+
 def cmd_decompress(args) -> int:
     """DecompressDxe must refuse buffers smaller than the Tiano header needs.
 
@@ -2057,6 +2091,10 @@ def main() -> int:
     p.add_argument("--nsrc", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_node.c"),
                    help="hakios apfs_node.c")
     p.set_defaults(func=cmd_apfsguard)
+    p = sub.add_parser("fsmap", help="check apfs_fs_map/stream_fill never return a zero run")
+    p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_fsw.c"),
+                   help="hakios apfs_fsw.c")
+    p.set_defaults(func=cmd_fsmap)
     p = sub.add_parser("rwc", help="check rw APFS mounts refuse a nonzero container")
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_vfsops.c"),
                    help="hakios apfs_vfsops.c")
