@@ -56,7 +56,7 @@ domain_map(uint32_t domain)
 	const struct hakios_board *board = hakios_board();
 	vm_offset_t base = ml_io_map(cpufreq_hw_domain(board, domain), cpufreq_hw_map_size(board));
 
-	return (rd(base + layout->enable) & 1) ? base : 0;
+	return base != 0 && (rd(base + layout->enable) & 1) ? base : 0;
 }
 
 /*
@@ -185,6 +185,10 @@ l3_raise(void)
 		return;
 	}
 	base = ml_io_map(L3_EPSS, 0x1000);
+	if (base == 0) {
+		tell("l3: the block could not be mapped: left alone\n");
+		return;
+	}
 	for (uint32_t row = 0; row < CPUFREQ_HW_ROWS; row++) {
 		uint32_t khz = cpufreq_hw_khz(*(volatile uint32_t *)(base + cpufreq_hw_row(l3, row)));
 
@@ -350,6 +354,10 @@ llcc_setup(void)
 	}
 	llcc_bcast = ml_io_map(LLCC_BCAST, LLCC_SIZE);
 	bank0 = ml_io_map(LLCC_BANK0, LLCC_SIZE);
+	if (llcc_bcast == 0 || bank0 == 0) {
+		tell("llcc: the blocks could not be mapped: left alone\n");
+		return;
+	}
 	version = *(volatile uint32_t *)(llcc_bcast + LLCC_HW_INFO);
 	banks = *(volatile uint32_t *)(bank0 + LLCC_STATUS0) >> 28;
 	tell("llcc: version %#x, %u banks; kept through power collapse %#x, writes' slices %#x/%#x, no capacity %#x\n",
