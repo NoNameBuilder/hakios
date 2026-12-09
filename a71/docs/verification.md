@@ -2923,6 +2923,44 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `haptic_driver_test` 35 scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Torch area-6 audit: level math, register walks (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/torch.c` (836 lines);
+  contracts `spmi.h` (`hakios_spmi_read` refuses count 0 or >8;
+  arbiter channels masked to 11 bits, ≤2047, fits the uint16_t
+  channel field), `boards.py` torch validation (ids 1..0xfff,
+  low byte nonzero).
+- Candidates examined, disproven with numbers:
+  - `light()` level math: sole callers pass permille ≤1000
+    (`torch_write` clamps `wanted`, torch=2 passes literal 1000).
+    `ua` floored to IRES_UA before `code-1`, code clamped to
+    ANDROID_ITARGET=9 before any uint8 cast. Harness sweep
+    permille 0..1000: code always in [0,9], endpoints 0→0,
+    1000→9.
+  - `show_registers`: worst line = 12-char prefix + 32×" %02x"
+    = 108 < 200-byte line, so `snprintf` never truncates and
+    the accumulating `n` never reaches `sizeof(line)` — the
+    `sizeof(line) - (size_t)n` subtraction cannot underflow.
+  - `note()`: timestamp prefix worst 19 chars (full u64 ns)
+    < 200-char slot; vsnprintf size stays positive.
+  - `trouble()`/`too_warm()` snprintf into fixed buffers with
+    `sizeof` bound: truncation-safe by construction.
+  - `spmi_read` literal counts at every call site ∈ {1,2,8}
+    into buffers of that size (`r[8]`, `more[8]`, `latched[2]`,
+    `id[2]`, 1-byte locals); `hakios_spmi_read` refuses 0/>8
+    itself.
+  - `torch_read`: offset≠0 returns EOF before any copy; copy
+    length is `MIN(4, resid)`.
+  - `put_bits` callers pass only registers in `writable_regs`;
+    `put_off` accepts only the two off registers.
+  - `max_secs` clamped ≤3600 at parse; `torch_secs` clamped
+    ≥1 (≤120 unless `torch_max_s` allows more, ≤3600).
+- Harness `tmp/work/torch_audit_test.py` (kept): `HARNESS ok`,
+  `verdict: ok`. Host workbench (kernel-view setup in
+  `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `torch_driver_test` 34 scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
