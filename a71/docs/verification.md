@@ -6462,3 +6462,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   walker bounded unless zero-size section in blob. Remainder is
   exactly one data-driven CPR deadloop (SMEM 0x1d9) plus candidate
   7 device result.
+- Hang audit round 10 (host REA): CPR FUN_1a3c LocateProtocol
+  deadloop unreachable: GUID at CPR 0xd080 is ae37b942 (DAL),
+  CPR DEPEX requires it, publisher DALSYSDxe verified in Binaries
+  scan; dispatch guarantee means locate succeeds. CPR linked
+  smem_init FUN_8fc0 head identical to SmemDxe/DisplayDxe copies
+  (base nonzero, target-info word +0xc0==1, version +0x5c) —
+  eliminated round 1 via SmemDxe entry on device. Host audit
+  exhausted: every reachable deadloop on Clock enable + CPR entry
+  paths eliminated except data-driven SMEM item 0x1d9 addr
+  (FUN_35d4) and CPR measurement range match (FUN_2c6c with
+  DAT_d4ec=0, DAT_d4f4 from protocol op+0xd8 else 0). Candidate 7
+  device result is the decider.
