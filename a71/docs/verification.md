@@ -2123,6 +2123,102 @@ bus behavior, sensor tables against real chips, CSIPHY/CSID/IFE
 programming, frame contents), and the October session results the
 comments cite.
 
+## Adreno area-6 audit: adreno.c full (build14)
+
+Read in full fresh: `drivers/board/adreno.c` (4613 lines pre-fix, all
+ranges), `adreno_profile.h` (71), vendor tree
+`/home/signalss/work/src17/kernel/vendor/qcom/opensource/graphics-kernel/`
+(adreno_hfi.h, adreno_a6xx_hfi.c, adreno_a6xx_gmu.c) for HFI layout,
+`tools/boards.py` gpu validation, BoardGPU.cpp submit/alloc callers.
+
+Bugs fixed (hakios local; kernel rebuilt + payload kernel swapped,
+non-kernel entries identical asserted):
+
+1. GMU HFI block was one page (`block_new(..., PAGE_SIZE)` at old :1753)
+   but the layout needs the descriptor table (840 B, data at +848) plus
+   3 queues of 4096 B = 13136 bytes (vendor HFIMEM_SIZE = table + 16 +
+   3*HFI_QUEUE_SIZE = 12928). Queue 0 data already overran the page;
+   queues 1/2 sat entirely outside both the SMMU mapping (GMU could not
+   write answers) and the CPU wcomb mapping (`block_uncached`).
+   Vendor: adreno_hfi.h:12,419-421, adreno_a6xx_hfi.c:20-21
+   (HFIMEM_SIZE). Our own workbench test allocates
+   `HFI_QUEUE_AT(HFI_QUEUES)` = 13136 — the kernel allocation was the
+   odd one out. Now `GMU_HFI_SIZE 0x4000` at 0x60006000, abutting the
+   log block end (0x60002000+0x4000) exactly. `block_uncached` already
+   refuses non-contiguous pages, so a scattered 16K allocation fails
+   safe (step 15 stops) instead of mapping wrong pages.
+2. `gmu_data` bounds `diff < size - 3` underflowed at size 0 (a firmware
+   NEEDS block with value 0 rounds to size 0): every address past it
+   "matched" and `memory + diff` was read wild. Now u64 form
+   `(uint64_t)diff + 3 < size`; identical answers for size >= 4096.
+
+Harness `tmp/work/adreno_audit_test.py` (kept): layout arithmetic
+(840 -> 848 -> 13136 <= 0x4000; abuts log end), compiled extracted
+gmu_data conditions old vs new (size-0: old matches, new refuses;
+4K: identical accept/refuse at last word, one-past, below-block),
+display_probe vectors. `verdict: ok` EXIT=0. Existing host test
+`workbench/adreno_driver_test.c` compiled host-only with run.sh's own
+setup (full run.sh NOT run: qemu-aarch64 is installed, QEMU forbidden):
+all 12 scenarios ok under ASan/UBSan (quiesce_second_stream,
+map_fails_between_levels, unmap_makes_no_tables,
+stale_stop_measures_ahb, stale_stop_without_ahb, stop_after_cx,
+stop_as_asked_keeps_cx, stop_with_cx_not_ours, short_answer,
+error_text, zap_header_short, display_probe_bounded).
+
+Rebuild: kernel 18421856 B sha256 `7525f421…` (was `4161294b…`),
+payload 26908488 B sha256 `0a33a9e2…` (non-kernel identical asserted).
+Full `boot-test.sh build` EXIT=0 (build14): candidate
+`tmp/boot-73d719b0.img` 8863744 B sha256
+`73d719b0b5ccf5552deacca1288ac95fd228a5b42531cdf06b6f8e3416395011`,
+six `verdict: ok`. Regressions fresh each `verdict: ok`: smemwalk,
+gmuwalk, frpcmap, cpufreqmap, bootwalk, apfsguard, fw, map, dts,
+wifi/camera/adreno/init harnesses, syscall_check.
+
+Candidates examined and disproven (numbers):
+- `zap_header`: `52+32*segments+(uint64_t)hashes != size` is u64
+  (cast on hashes promotes the sum), segments <= 65535; memcpy bounded
+  by `size <= PAGE_SIZE` checked first. The diagnostic
+  `size - (52+32*segments)` can print a huge number for segments > 126
+  but the equality check still refuses; no memory effect.
+- `block_new` u32 round `(size+4095) & ~4095u`: callers bounded —
+  GMU needs value <= 0x100000 refused above (:1746), sqe size <=
+  0x40000 checked (:2591), target 4352*2400 = 10444800, constants.
+  Partial-failure leak only (step aborts), no corruption.
+- `space_new_table`: one table per allocated page (spare_left init 1);
+  `space_map` L2 cache keyed by entry pointer stays valid because L2
+  entries are never cleared and tables never freed in a space.
+- `step_core_power` speeds: profile speed_count 2..6 into speeds[6]
+  (adreno_profile.h:43-44,63-68); default_speed 1..len(speeds)
+  enforced by tools/boards.py:815; gpu[2..3] prints read static zero
+  when fewer levels. `adreno_speed` arg guarded `< gpu_levels`.
+- `hfi_send` word counts are caller constants (perf 68, bw 160,
+  vote 4, start 1, slumber 3) all < 1024-word queues; `hfi_receive`
+  caps at 256 messages, guards message[8], breaks on words==0.
+  `gmu_post_mortem` log loop: `i+4 <= 1024` events bounds words
+  4i..4i+15 < 4096.
+- `hakios_gpu_address` refuses 0 and > UINT64_MAX-2*granule before
+  span (:3534); `hakios_gpu_address_free` callers (BoardGPU.cpp
+  :916/:949/:1126/:1155) pass stored sizes of successful allocations;
+  overlap double-free refused before counters move (:3566-3570).
+  `hakios_gpu_unmap` sizes come from the same stored buffers.
+  `hakios_gpu_submit` refuses count > RING_WORDS/4 (:3803) before
+  `26+4*count`; BoardGPU caps each IB at GPU_IB_WORDS_MOST (:1828).
+- `display_probe` gone/rate: first term u64 promotes the whole
+  expression; frame-boundary wrap vector (frames 10->11, lines
+  2400->10, per_frame 2432) = 42 elapsed lines both signed and
+  unsigned forms. No fix (an earlier draft changed it; reverted).
+- `smmu_layout` product bounded (pages<=256, page<=0x10000, product
+  checked against smmu.size before contexts are computed from it);
+  `space_on` root from tables[0] only called after blocks made a root.
+- `show_rpmh_resource` snprintf: u16 levels, guard leaves >= 8.
+
+Still unproven (device): all runtime GPU paths, contiguity of the new
+16K HFI allocation (`block_uncached` refuses if scattered — then step
+15 stops and software renders; device boot will show), and whether
+October's in-code success claims for steps 17-22 reproduce — with the
+old 1-page HFI block they could not have passed through queue 1 as
+laid out; the phone has the answer.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
