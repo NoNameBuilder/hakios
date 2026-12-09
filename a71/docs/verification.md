@@ -2616,6 +2616,74 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   adsp/fastrpc/ssc/ufshc harnesses `HARNESS ok`; `SYSCHECK ok`;
   darwin_gpt_test ok. Not flashed; no device.
 
+## Mic/sound area-6 audit: AFE packet pad, vote index, slew range (2026-12-09)
+
+- Files read in full fresh: `drivers/board/mic.c` (1941 lines),
+  `drivers/board/sound.c` (1599); contracts `adsp.c` `hakios_adsp_apr`
+  (answer copied only when answered; untouched on timeout),
+  `audio.h` answer struct, `audio.c` volume clamp, `boards.py`
+  lpass/speaker validation.
+- Bugs fixed (hakios, mic.c +14/−1, sound.c +6, tools/boards.py 1 line):
+  1. `afe_service_param`/`afe_port_param` in both files copied the
+     caller's `size` into a 64-byte pad after the 16-byte header and
+     12-byte param with no check. All current callers pass 4..44
+     bytes (clock 20, group 44, enable 4, TDM config 36, slot
+     mapping 28, codec DMA config 16) — latent class. All four now
+     refuse `size > 64` before the copy.
+  2. `mic.c vote()`/`devote()` indexed `vote_handle[5]`/`voted[5]`
+     by an unchecked block argument. Only callers pass constants
+     3 and 4. Both now refuse `block >= 5` (sizeof form).
+  3. `mic.c dsp_path_on` passed `answer.words[1]` to `not_done()`
+     on the unanswered path; `hakios_adsp_apr` leaves the answer
+     untouched on timeout, so that read uninitialized stack. The
+     answer is now zero-initialized, as `listen()` in the same file
+     already was. (The guarding conditions themselves short-circuit
+     correctly; only the argument evaluation read it.)
+  4. `tools/boards.py` slew validation `bit > 30 or bit & 1` admits
+     negative even bits: −2 passes, generates `.swr_tx_slew = { -2 }`
+     which lands in a `uint8_t` as 254, and mic.c then shifts
+     `3u << 254` (UB). Now `not 0 <= bit <= 30 or bit & 1`, matching
+     the adjacent pin range check. No shipped board file carries a
+     negative slew; generated tables unchanged for valid boards.
+- Harness `tmp/work/mic_audit_test.py` (kept): old slew predicate
+  admits −2/−30/−100, new refuses; ASan-compiled guarded copy
+  refuses 100 bytes and accepts 64. Pre-fix source:
+  `verdict: 9 mismatches` exit 1; fixed: `HARNESS ok`,
+  `verdict: ok` exit 0. `workbench/boards_test.py`: 86 tests OK.
+- Host workbench (kernel-view setup in `tmp/work/wbufs`, host cc +
+  ASan/UBSan, NO QEMU): `mic_driver_test` 42 scenarios ok,
+  `sound_driver_test` 32 ok, `audio_device_test` 15 ok.
+- Candidates examined, disproven: MMIO offsets vs block sizes —
+  tx_macro max 0x498 < 0x1000, va_macro 0xd8 < 0x1000, tx_swr max
+  0x1164 < 0x2000, LPASS pins validated 0..15 with count 2..4
+  (offset ≤ 0xf004 < lpi 0x10000, `found_pin_cfg[4]` fits), codec
+  reset pin validated 0..255 (offset ≤ 0xff004 < tlmm 0x100000);
+  `mic_events` indexes `read_sizes[8]` only after the
+  `(token & 0x3fffffff) >= 8` refusal, and its bit is that same
+  period; sound `events()` sets bits without array indexing and
+  every consumer masks to periods < 8; ring indices run mod 32768
+  resp. 16384, both divisors of 2^32, so u32 wrap is consistent;
+  sound volume sum `below + extra` ≤ 960 + 960 (both clamped to
+  `HAKIOS_AUDIO_BELOW_MOST` = 960, audio.c and sound init) — no
+  wrap; speaker pins validated distinct 0..255 and tdm 0..4 by
+  boards.py; `command()` in both files reads the answer only
+  after a true return.
+- Rebuild build20: kernel 18421856 B sha256
+  `a770c85a30bde1292614fe335b53ffeb3a2d6f8c50f87c3e3685ae9ed2b6c9e4`,
+  payload 26908488 B sha256
+  `d13628d795e7706d140af75d92095ccfba1b0de4cbb50d3d9705b775e06a7671`
+  (non-kernel identical asserted, backup
+  `tmp/work/a71.payload.bak-area6micsound` kept), full
+  `boot-test.sh build` EXIT=0 (keys/glue `all checks passed`, fw
+  `listed: 78, disabled: 2`, six `verdict: ok`), candidate
+  `tmp/boot-05a431db.img` 8863744 B sha256
+  `05a431db37c4d6454314928726b2aef412119ebf854554e9cccec8cf605c9238`
+  (build19 candidate deleted). Regressions fresh: smemwalk,
+  gmuwalk, frpcmap, cpufreqmap, bootwalk, apfsguard, ufsbench,
+  map, dts, fw all `verdict: ok`; wifi/camera/adreno/init/mpss/
+  adsp/fastrpc/ssc/ufshc/mic harnesses `HARNESS ok`;
+  `SYSCHECK ok`; darwin_gpt_test ok. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
