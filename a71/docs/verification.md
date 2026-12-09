@@ -5589,6 +5589,68 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   pass to UniXNU menu; expect `UNIXNU: connect: ramdisk storage already
   connected, skipping full connect` then `config:` line in sec_log.
 
+## Area 3 pass 3 — userdata/darwin chain, zero confirmed bugs (2026-12-09)
+
+- Inventory read in full this pass: `hakios/darwin/tools/darwin-write.py`
+  (424 lines), `a71/scripts/mk-ramdisk-userdata.py` (85),
+  `a71/scripts/repack-userdata.py` (63), `a71/docs/darwin-root.md` (281),
+  loader `own_partition.c` (42), `block_page.h` (125), `ufs_service.c`
+  publish/write sections, `partition_named.c`, `ufs_survey.c` ufs_name,
+  kernel `drivers/board/ufs.c` gates (:79-169 layout, :656-718 write,
+  :940-985 open, :1970-2135 publish/write-offer/var), init `flash_root`
+  + `mount_cryptex` + `boot_arg`/`join` (init.c:40-349, :2480-2531),
+  `var_store.c` open/save/bootok (:1943-2060), `stage0.c` (41),
+  `firmware/a71/darwin.json`, board.dts storage{}, verify.py cmd_darwin.
+  Unread with reason: APFS fs internals (Area 6 apfs closure),
+  `ufs_write` native-transfer internals (ufshc Area 6), var_store pack
+  internals (Area 5 pass 2).
+- Write-gate chain re-verified end to end, numbers: partition 32 first
+  2475264 last 31218654 = 28743391 blocks; write_first/SYSTEM_END 2042368 =
+  1374208+665600+2560 (fresh `verify.py darwin` `verdict: ok`, 16 checks;
+  images fresh sha256 `9f430a58…`/`2279bf44…`/`6b9d1f09…`, sizes
+  5628755968/2726297600/10485760, NXSB@32 + 4096 fresh). Loader refuses
+  `lba < BLOCK_WRITE_FIRST` or wrong part (ufs_service.c:394-402, read-back
+  CRC after write+flush :415-431); kernel refuses misaligned,
+  `offset/nbs < UFS_WRITE_FIRST`, and bounds via subtraction form
+  (`len > part_bytes - offset` after `offset > part_bytes` check,
+  ufs.c:667-675 — no overflow), FWRITE open stripped only for write_part
+  (ufs.c:957), other rufs writes EROFS (:1219). Board storage{} absent →
+  loader LAST==0 refusal (own_partition.c:18) + kernel UFS_OWN gate
+  (write_first=UINT64_MAX) — both fail no-write. Payload cmdline has no
+  `ufs_write=1` (bespoke gate, darwin-root.md:265) so var_store saves fail
+  soft by design (open/write errors printed, return 0).
+- Candidates examined, disproven with numbers: (1) repack-userdata partial
+  `--append` assert — subprocess sims 4/4 shapes (none / ufs-only-at-end /
+  ufs-only-mid / both) exit 0, token counts exactly 1+1, kernel identical;
+  line 42 clears `a.append` unconditionally in the cmdline branch so the
+  endswith assert is dead there — harmless, printed cmdline is evidence.
+  (2) darwin-write `check_gpt` truncated-raw crash — both callers pass
+  ≥2 blocks (identity: hdr BS + need≥1 blocks; selftest guards `if raw`
+  and mutations preserve length); unreachable. (3) `phone_sum` empty-output
+  IndexError — `phone()` raises Refused on nonzero exit, sha256sum always
+  prints on success; dd failure exits via pipeline sha of partial/empty,
+  caught by digest compare. (4) GPT overlap check malformed first>last
+  entry — range empty by definition, darwin entry itself exact-matched,
+  table CRC required. (5) loader name compare overread — `ufs_name`
+  always NUL-terminates within size (ufs_survey.c:41-44), loop is
+  `sizeof("darwin")`=7 incl NUL. (6) init flash_root devpath overflow —
+  length guard at init.c:211 before copy, boot_arg value capped 127,
+  join() bounds-checked. (7) payload ramdisk containers — fresh split:
+  8388608 B, NXSB at 0 and 4194304, both 4096. (8) stale mirror
+  `hakios-devices/darwin/tools/darwin-write.py` differs from canonical
+  `hakios/darwin/tools/` — known stale mirror (recorded Area 3 pass 1),
+  docs + verify.py point at canonical; not a shipped-code bug.
+- Fresh verdicts: extended `darwin_audit_test.py` (pass-3 section: 4 repack
+  subprocess sims, 8 gate asserts, identity/board/image asserts)
+  `FAILURES: none`, `verdict: ok` EXIT=0; `verify.py darwin` `verdict: ok`;
+  `darwin-write.py check/plan` refuse host-side before any adb use
+  (board ambiguous in this checkout → `which phone?`, exit nonzero, no
+  device touched — attached phone is the forbidden SM-S931B, untouched).
+- No code fix, no rebuild (host-chain audit only; shipped loader/kernel/
+  init unchanged). Device proof still owed: rename partition 32 → darwin,
+  then darwin-write at blocks 0/1374208/2039808 with DARWIN_WRITE=yes,
+  readbacks must match the three sha256 above.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
