@@ -4031,6 +4031,49 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
 - No code changed, no rebuild. Build26 candidate remains
   current.
 
+## Loc area-6 audit: QMI LOC GNSS client (2026-12-09, zero confirmed bugs)
+
+- Files read in full fresh: `drivers/board/loc.c` (357
+  lines) and `include/board/loc.h` (119 lines); sole caller
+  is mpss.c's modem path (modem-gated; A71 ships no modem
+  feature and no `modem=1` in its payload cmdline). No
+  dedicated workbench test exists for loc.c.
+- Candidates examined, disproven with numbers:
+  - Frame walk: length ≥7 and payload_size == length−7
+    exactly; each TLV needs ≥3 bytes of header and
+    size ≤ remaining before any read; fixed-size branches
+    re-check size==4/8 before le32/le64. Modelled over
+    5000 random buffers: always terminates (at advances
+    ≥3 per step), never reads past the end; a malformed
+    frame discards the staged copy, state untouched.
+  - SV Info: the read branch requires
+    size == 1 + count·28 exactly, so every record read
+    (max byte base+27) stays inside the TLV for
+    count ≤255; `by_system[8]` matches the system<8 gate
+    in loc.h. A size-mismatched SV list zeroes the sky
+    instead of reading it.
+  - Position validity: hacc float-bits refuse sign,
+    zero, Inf/NaN exponent; valid also needs lat+lon,
+    the satellite technology bit, session_status 0/1.
+  - Send side: `loc_send` refuses size >89 into
+    frame[96]; put_tlv literal totals (28/18/51/4 bytes)
+    fit tlvs[48]/[64]/[8] at every call site, so the
+    u8 size casts in the header are safe under the cap.
+  - Lifecycle: open validates all transport ops and
+    closes on lookup failure; receive checks connected +
+    peer node/port before applying. The engine-state
+    `changed =` overwrite was examined: within an
+    ENGINE_STATE frame no earlier branch can have set
+    changed, so no update is lost.
+  - Residuals accepted (semantics only): u32 counters
+    wrap cosmetically; last_error is not cleared by a
+    later success; answers counts malformed frames;
+    loc_server ignores service version/instance.
+- Harness `tmp/work/loc_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`.
+- No code changed, no rebuild. Build26 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
