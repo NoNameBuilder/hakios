@@ -35,9 +35,6 @@
   INF Binaries/a71/QcomPkg/Drivers/NpaDxe/NpaDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
-!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
-  INF Binaries/a71/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
-!endif
   INF Binaries/a71/QcomPkg/Drivers/PdcDxe/PdcDxe.inf
 
   INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
@@ -47,6 +44,11 @@
 
   INF Binaries/a71/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
+!if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+  # CPRDxe's entry LocateProtocol()s the clock protocol and dead-loops forever
+  # if it is dispatched first, so it must sit after ClockDxe in both orders.
+  INF Binaries/a71/QcomPkg/Drivers/CPRDxe/CPRDxe.inf
+!endif
   INF Binaries/a71/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
   INF Binaries/a71/QcomPkg/Drivers/GpiDxe/GpiDxe.inf
