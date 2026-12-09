@@ -613,6 +613,18 @@ def load_soc(path, problems):
         if any(not 0 <= v < 0x100000 or v & 3 for v in offsets):
             problems.add(f'{shown(path)} [camera]', 'the clocks\' places are registers\' offsets in their clock controller: '
                          'multiples of 4, below 0x100000')
+    clocks = data.get('clocks')
+    if isinstance(clocks, dict):
+        # (the drivers map 0x80000 of GCC and 0x4000 of DISPCC and read and write these registers through
+        # those maps: adreno.c's blocks, backlight.c's dcs_start/dsi_reachable)
+        if isinstance(clocks.get('gcc_disp_ahb_cbcr'), int) and \
+                (clocks['gcc_disp_ahb_cbcr'] & 3 or not 0 <= clocks['gcc_disp_ahb_cbcr'] < 0x80000):
+            problems.add(f'{shown(path)} [clocks]', 'gcc_disp_ahb_cbcr is a register\'s offset in GCC: a multiple of 4 '
+                         'below 0x80000 (the size the display drivers map of GCC)')
+        for key in ('dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr', 'dispcc_mdss_pclk0_cbcr', 'dispcc_mdss_mdp_cbcr'):
+            if isinstance(clocks.get(key), int) and (clocks[key] & 3 or not 0 <= clocks[key] < 0x4000):
+                problems.add(f'{shown(path)} [clocks]', f'{key} is a register\'s offset in DISPCC: a multiple of 4 '
+                             'below 0x4000 (the size the display drivers map of DISPCC)')
     smmu = data.get('smmu')
     if isinstance(smmu, dict):
         for key in ('audio_stream', 'wifi_stream', 'camera_stream'):
@@ -669,6 +681,9 @@ def load(problems=None):
                 problems.add(f'{rel} [backlight]', 'two bytes need "byte_order"')
             if 'max' in light and light.get('bytes') in (1, 2) and light['max'] >= 1 << (8 * light['bytes']):
                 problems.add(f'{rel} [backlight]', f'max does not fit in {light["bytes"]} byte(s)')
+            if 'restore' in light and 'max' in light and light['restore'] > light['max']:
+                problems.add(f'{rel} [backlight]', 'restore is above max: the panel is left at a number it does not take '
+                             '(quiesce sends it as it stands, clamped only to the command\'s width)')
             for section in ('clocks', 'display'):
                 if section not in soc:
                     problems.add(rel, f'backlight type "dcs" needs [{section}] in soc.dtsi')
