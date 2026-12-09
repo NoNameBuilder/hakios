@@ -7247,3 +7247,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (388050 B, d00dfeed), kernel_size == consumed+dtb.
   Image sha 844ecf16 re-confirmed. All consistent; first
   probe mismatches were parser offsets, resolved here.
+- BOOTSHIM.S FULL RE-READ (152 lines, fresh): x0 never
+  written (hand-off preserved); header qwords at +8/+16 =
+  FD_BASE/FD_SIZE consistent with measured cand9 layout.
+  FD copy: exact FD_SIZE/16 ldp/stp iterations. Payload:
+  size word loaded into x12 (w-load clobbers FD_SIZE reg),
+  total=size+8, rejected if >0x04000000 or ==8 (payload-
+  less; mkboot zero tail keeps read in-bounds), copy =
+  16B chunks + byte tail, exact. Cache: ctr_el0 line size
+  4<<log2, FD range cvac, payload range cvac re-read from
+  PAYLOAD_BASE (absent payload = 1 harmless line), ic
+  iallu + dsb/isb before br x5. sec_log marker: LOGM magic
+  check, idx clamped <0x1F0000, bounded clean loop.
+  No defect found; assembled bin prefix-matches cand9
+  inner (cycle 27).
