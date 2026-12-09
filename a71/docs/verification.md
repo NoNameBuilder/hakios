@@ -6556,3 +6556,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   predicate re-confirmed: entry type 5 or DAT_d4ec(=0) and
   min<=DAT_d4f4<=max. CPR measurement-match deadloop remains
   data-driven only (SMEM 0x1d9 image + range value).
+- Hang audit round 22 (host REA): FUN_829c deep callees
+  FUN_2251c (0 loops), FUN_21f50 (1 counted for), FUN_22400
+  (0 loops) all bounded. FUN_15664 case8 PMIC GPIO chain traced
+  into PmicDxe: GUID 60759b13-a8bf-46fe-b7e6-797bfb335df3 proto
+  @0x20308 op+0x10=FUN_1e28 -> FUN_8424 -> setters -> FUN_7458
+  -> FUN_155e8 -> SPMI proto (fa5f306b) op+0x18. Zero loops at
+  every PmicDxe level. SPMIDxe op trace pending (REA provider
+  java-timeout; host objdump route next).
