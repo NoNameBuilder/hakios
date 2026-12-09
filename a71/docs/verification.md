@@ -2961,6 +2961,37 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `torch_driver_test` 34 scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## Soc/cputop area-6 audit: shared locks, top table (2026-12-09, zero confirmed bugs)
+
+- Files read in full fresh: `drivers/board/soc.c` (15 lines),
+  `drivers/board/cputop.c` (136 lines); contracts: lock users'
+  extern decls (`wifi.c:191`, `adsp.c:111`, `mpss.c:101`),
+  `proc_best_name` (`kern_proc.c:1807` returns `&p_name[0]` or
+  `&p_comm[0]`, never NULL).
+- `soc.c` holds no logic: four `LCK_MTX_DECLARE` definitions
+  (aop mailbox, smem alloc, rsc, smmu). Every lock holder was
+  audited in its own driver cycle (wifi/adsp/mpss/camera/sound).
+- `cputop.c` candidates examined, disproven with numbers:
+  - snprintf accumulation into `line[640]`: worst entry
+    (23-char name, 11-char INT_MIN pid, 14-digit ms) = 52 chars;
+    12 shown worst 624 < 640. Even under pathological
+    truncation, the `at >= sizeof-1` break fires before any
+    further snprintf, so `sizeof(line) - (size_t)at` is never
+    evaluated with at ≥ size (harness simulates C would-be
+    length semantics).
+  - `bcopy(now→was, sizeof(entry)·now_count)`: `now_count`
+    incremented only after the ≥640 refusal, so ≤640 into a
+    [640] array.
+  - `cputop_seconds` clamped to 3600 before `seconds*1000`,
+    so the u32 ms wait maxes at 3,600,000 (no wrap).
+  - `took` subtraction guarded by `total >= was.total`.
+  - `strlcpy` name copy bounded by 24 from a never-NULL,
+    NUL-terminated source.
+- Harness `tmp/work/soc_cputop_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. No workbench test exists for
+  either file.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
