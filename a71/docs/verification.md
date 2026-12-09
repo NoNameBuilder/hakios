@@ -7160,3 +7160,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   on nonzero variable-store status. DTB origin question is
   moot: nothing in the boot path consumes a DTB pointer in
   DisplayDxe outside the dead SetProperty. DTB area closed.
+- DSI PLL WAIT (llvm-objdump, stock DisplayDxe): both
+  "DSIDriver: DSI%d PLL cannot be locked" print sites
+  (refs at 0x19d58 and 0x1a04c, string 0x351ad) call the wait
+  exactly ONCE via HAL thunk FUN_1c400 (loads ops slot
+  [0x4c668+0x28], br if set else return 0 = success). Failure
+  is fail-soft at both sites: site1 prints, sets error 10,
+  proceeds to function exit; site2 prints, jumps to exit
+  0x1a130. No retry loop around the call in either caller.
+  Ops table (88 B) is built as static function-pointer
+  vectors in platform-configure FUN_1c1d0 (chipset-variant
+  branches 1c2b0/1c314/default, copied to 0x4c668 at
+  0x1c288); exact slot+0x28 target depends on runtime chip
+  struct from FUN_1aa3c - same binary/code both chains.
+  Impl-internal poll bound not located host-side; caller
+  semantics fail-soft measured, double-init panel already
+  streaming does not change caller path. Residual runtime.
