@@ -6729,3 +6729,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   stock (same binaries, stock completion per last_kmsg).
   Harness section 11 verdict ok.
 - Verify sweep after canonical payload rebuild: all 25 no-arg verify.py subcommands verdict ok; harness suite 63/63 verdict ok (62 *_audit_test.py + display_candidate_diff_test.py).
+- Area-6 fresh pass (host, no change): the 5 board files without
+  a dedicated harness (bt_wcn6750.c, cputop.c, soc.c, sound.c,
+  ufs.c) are covered by wcn6750/soc_cputop/audio+virtio_sound/
+  ufshc harnesses. Pattern sweep fresh: all for(;;) loops are
+  sleep/deadline workers (ufs queue msleep, sound play 2s grace
+  break, bt receive_event deadline, cputop periodic delay).
+  Candidates disproven with numbers: ufs bench /n (n>=1, loop
+  increments unconditionally, total>0); mailbox take>0 (count>=1
+  when len>0, per>=1 from page validation bs pow2 512..buffer,
+  buffer>=4096 whole blocks); var_io span-skip>0 (skip<4096,
+  span>=4096 capped at buffer>=4096); native-check span moduli
+  (darwin = 28743391 blocks * 4096 B on A71, diagnostic-gated);
+  sound afe memcpy (size>64 refused, packet sized +64); bt nvm
+  memcpy (size>sizeof(nvm) refused). Harness ufshc section
+  extended, verdict ok.
