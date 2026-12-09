@@ -6362,3 +6362,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   DSI timeouts vs firmware watchdog. Candidate 7 (CPR restored,
   0eccd4ab) reboot result still pending user report; staged-log
   LOADER_ALIVE check decides proceed-vs-hang on next TWRP visit.
+- Hang audit round 3 (host REA, ClockDxe/CPRDxe binaries): Clock
+  protocol interface struct @0x2b140, op+0x50 = FUN_1630 (name lookup
+  via inner vtable +0xa8, error 0x8000...18 if absent). CPRDxe entry
+  FUN_37a0 deadloops iff Clock locate (GUID 241afae6 at CPR 0xd040,
+  verified == DisplayDxe slot 0x3e140) or acquire("gx_gdsc") fails.
+  gx_gdsc + mdss_core_gdsc present in ClockDxe GDSC name table
+  (file 0x179a7 region), rail_xo/rail_cx/rail_mx sources present.
+  ClockDxe entry deadloop paths exist (InitBases FUN_2d3c fail,
+  InitTarget FUN_a46c bounded retries, InitVoltage wrapper FUN_6994
+  always returns 0) but are CPR-independent and proven untaken by
+  SimpleFb boots. Clock enable FUN_3b34: GDSC wait bounded 250 tries
+  then warning; rail_xo resolve (FUN_3d48) fail = deadloop, sources
+  are ClockDxe-internal target-config list. DisplayDxe FUN_24a14
+  callees (2478c/254a8/237d8/254fc/26c94/24848) all zero loops.
+  Harness extended (CPR GUID/gx_gdsc/rails): verdict ok.
