@@ -90,16 +90,6 @@
   INF Binaries/a71/QcomPkg/Drivers/CipherDxe/CipherDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/RNGDxe/RngDxe.inf
 
-  # UniXNU loader stack: decompressor for the uefi-chunks ramdisk, the
-  # ramdisk Block I/O, the boot option registrar, the application itself and
-  # the kernel loader. BdsDxe only boots EFI_APPLICATION images, so the
-  # registrar has to have run before it.
-  INF a71Pkg/Drivers/DecompressDxe/DecompressDxe.inf
-  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
-  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
-  INF UniXNUPkg/Application/UniXNU/UniXNU.inf
-  INF DarwinBootPkg/Driver/DarwinBoot.inf
-
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
 
   INF Binaries/a71/QcomPkg/Drivers/PILDxe/PILDxe.inf

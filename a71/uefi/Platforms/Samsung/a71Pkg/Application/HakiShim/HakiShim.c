@@ -16,9 +16,12 @@
   protocol and never returns, so StartLoaderMapped maps the PE by hand and
   calls its entry point directly (see there).
 
-  It may be started from the firmware volume (the UniXNU menu entry names this
-  application's GUID), so the volume holding those files is found by scanning
-  the SimpleFileSystem handles, not from the loaded image.
+  Two ways the payload gets to PAYLOAD_BASE: the boot shim copies it there
+  before the firmware starts (the mkboot.py boot image: payload appended
+  after the firmware image, arch/arm64/boot/mkboot.py), and this
+  application claims the pages and uses that copy (PayloadFromShim); or
+  it reads EFI/HakiOS/haki.payload from a volume (ReadPayload). The shim
+  copy needs no volume at all, which is the boot image's whole point.
 
   The payload is read straight into pages claimed at the loader's
   PAYLOAD_BASE.  Pool is not used: a pool request this size does not return on
@@ -526,6 +529,44 @@ StartLoader (
   return Status;
 }
 
+//
+// The boot image's payload, already at PAYLOAD_BASE: the boot shim copied
+// the XNUP container there before the firmware started (mkboot.py packs it
+// after the firmware image; BootShim does the copy). Nothing is claimed:
+// that range is Reserved in this platform's memory map
+// (a71Pkg/Library/MemoryMapLib), so DXE never allocated over the copy and
+// AllocatePages(AllocateAddress) over Reserved would only fail. The
+// caller must not free it either. A boot image built without a payload
+// (shim copy skipped) leaves no XNUP magic there and falls back to the
+// volume file.
+//
+STATIC
+EFI_STATUS
+PayloadFromShim (
+  OUT VOID   **Payload,
+  OUT UINTN  *PayloadSize
+  )
+{
+  UINTN  Size;
+
+  *Payload     = NULL;
+  *PayloadSize = 0;
+
+  if (ReadUnaligned32 ((VOID *)(UINTN)HAKIOS_PAYLOAD_BASE) != HAKIOS_XNUP_MAGIC) {
+    return EFI_NOT_FOUND;
+  }
+  Size = (UINTN)ReadUnaligned32 ((VOID *)(UINTN)(HAKIOS_PAYLOAD_BASE + 4)) + 8;
+  if ((Size <= 8) || (Size > HAKIOS_PAYLOAD_MAX)) {
+    Trace ("payload: shim copy has bad size %u", (UINT32)Size);
+    return EFI_NOT_FOUND;
+  }
+
+  Trace ("payload: shim copy %u bytes at %x", (UINT32)Size, (UINT64)HAKIOS_PAYLOAD_BASE);
+  *Payload     = (VOID *)(UINTN)HAKIOS_PAYLOAD_BASE;
+  *PayloadSize = Size;
+  return EFI_SUCCESS;
+}
+
 EFI_STATUS
 EFIAPI
 HakiShimEntry (
@@ -537,23 +578,38 @@ HakiShimEntry (
   EFI_FILE_PROTOCOL          *Root;
   VOID                       *Payload;
   UINTN                      PayloadSize;
+  BOOLEAN                    FromShim;
 
   Trace ("entry");
-  Status = FindHakiosVolume (&Root);
-  if (EFI_ERROR (Status)) {
-    Trace ("no volume with payload: %r", Status);
-    Print (L"HakiShim: no volume with %s: %r\r\n", HAKIOS_PAYLOAD_PATH, Status);
-    return Status;
-  }
-  Trace ("volume found");
+  Root     = NULL;
+  FromShim = FALSE;
 
-  Status = ReadPayload (Root, &Payload, &PayloadSize);
+  Status = PayloadFromShim (&Payload, &PayloadSize);
+  if (!EFI_ERROR (Status)) {
+    FromShim = TRUE;
+  }
+  if (EFI_ERROR (Status)) {
+    Status = FindHakiosVolume (&Root);
+    if (EFI_ERROR (Status)) {
+      Trace ("no volume with payload: %r", Status);
+      Print (L"HakiShim: no volume with %s: %r\r\n", HAKIOS_PAYLOAD_PATH, Status);
+      return Status;
+    }
+    Trace ("volume found");
+
+    Status = ReadPayload (Root, &Payload, &PayloadSize);
+  }
+
   if (!EFI_ERROR (Status)) {
     Status = StartLoader (ImageHandle, Payload, PayloadSize);
-    gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Payload, EFI_SIZE_TO_PAGES (PayloadSize));
+    if (!FromShim) {
+      gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Payload, EFI_SIZE_TO_PAGES (PayloadSize));
+    }
   }
 
-  Root->Close (Root);
+  if (Root != NULL) {
+    Root->Close (Root);
+  }
   Trace ("exit %r", Status);
   return Status;
 }

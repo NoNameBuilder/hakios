@@ -52,6 +52,17 @@
 		write-first = <2042368>;    // past the Darwin volume and both cryptexes
 	};
 
+	// Its UEFI, as arch/arm64/boot/mkboot.py packs it into this phone's boot
+	// image: fd-base/fd-size are [uefi_fd] base/size of uefi's
+	// Resources/Configs/a71.toml (0x9FC00000, 0x300000; the FD file is
+	// exactly 0x300000 bytes and BootShim's header says the same), and the
+	// Android header version 1 is that file's [boot_image] header_version.
+	uefi {
+		fd-base = <0x9FC00000>;
+		fd-size = <0x300000>;
+		header-version = <1>;
+	};
+
 	// The PMIC's real-time clock, read once at boot (rtc=0 leaves it alone): SPMI slave << 8 | the high byte
 	// of its RTC_RW block's registers.
 	rtc {

@@ -46,6 +46,13 @@ bank is `0x140000000`+`0xBCB00000`, so the exported range ends at
 `0x1FCB00000` (`0xA2B00000`+`0x15A000000`). `MemoryMapLib` carries that as its
 own `DRAM Above Kernel` entry (`0x15A000000` bytes); XBL has no descriptor of
 that name, so the entry is derived from the live FDT, not copied from the map.
+The mkboot path splits that entry: `Payload` (`0xF0000000`+`0x04000000`,
+Reserved) between `DRAM Above Kernel` (`0xA2B00000`+`0x04D500000`) and
+`DRAM Above Payload` (`0xF4000000`+`0x0108B00000`). Ends are unchanged
+(`0xA2B00000`..`0x1FCB00000`); the values are HakiOS `PAYLOAD_BASE` /
+`PAYLOAD_MAX_SIZE` (`hakios/arch/arm64/boot/src/conventions.h`), where
+BootShim copies the payload before the FD runs and the loader reads it.
+Reserved keeps DXE from allocating over the shim copy.
 The 6 GiB address-space end (`0x200000000`) is not usable to the top because
 the bootloader carves the last 53 MiB out of it.
 
@@ -72,9 +79,10 @@ that enables either DSP has to carve its region out first.
 
 `scripts/verify.py map --xbl <xbl.elf> --dtb <live.dtb>` re-checks every
 descriptor in `MemoryMapLib` against the `xbl.elf` table and the live FDT: it
-must match the 64 non-Kernel XBL entries exactly. The five regions added
+must match the 64 non-Kernel XBL entries exactly. The regions added
 afterwards (`SEC DEBUG/LOG`, `Removed Region`, `Kernel High`, `Kernel Top`,
-`DRAM Above Kernel`) are checked against their own sources; `Removed Region`
+`DRAM Above Kernel`, `Payload`, `DRAM Above Payload`) are checked against
+their own sources; `Removed Region`
 is expected to differ from the live tree and is only a warning.
 
 The `Kernel` reservation is dropped by the table above and re-added in the two

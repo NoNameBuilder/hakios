@@ -13,8 +13,16 @@ small image rides as container 1 of the payload ramdisk itself and stage0
 mounts /dev/md0,c=1 (with /dev/md1 tried first for other loaders).
 
 Inputs are the dyld-less static binaries (link them, convert each with
-unixthread.py; see docs/darwin-root.md). Output: two mkapfs containers
-back to back in one file, each a whole number of 4096-byte blocks.
+unixthread.py; see docs/darwin-root.md) and the /private/var template
+(--var-skel: darwin/tools/mkvarskel.py over the iOS rootfs listing, or
+walked from the APFS system image; init mounts a ramfs on /private/var
+and recreates these directories). The Boot volume carries the
+/private/var mount point and Darwin's /tmp and /var links, and the
+small image carries share/pattern.bin (init verifies it byte for byte
+through read, seek and mmap) -- all three were missing here once, and
+the phone's init paid for it with seven failed checks (2026-12-09).
+Output: two mkapfs containers back to back in one file, each a whole
+number of 4096-byte blocks.
 """
 import argparse, os, shutil, subprocess, sys
 
@@ -23,6 +31,9 @@ p.add_argument('--stage0', required=True, help='static stage0 binary (becomes Bo
 p.add_argument('--init', required=True, help='static init binary (small image /sbin/init)')
 p.add_argument('--child', required=True, help='static child binary (small image /bin/child)')
 p.add_argument('--var-store', required=True, help='static var_store binary (small image /bin/var_store)')
+p.add_argument('--var-skel', required=True,
+               help='/private/var template for init (small image /etc/var.skel); '
+                    'hakios darwin/tools/mkvarskel.py output over the iOS 16.5 rootfs listing')
 p.add_argument('--hakios-root', default=None,
                help='HakiOS checkout (default: ../../../hakios next to this script\'s tree)')
 p.add_argument('--out', default='ramdisk-userdata.apfs', help='combined ramdisk output path')
@@ -34,9 +45,9 @@ hakios = a.hakios_root or os.path.normpath(os.path.join(here, '..', '..', '..', 
 mkapfs = os.path.join(hakios, 'tools/apfs/mkapfs.py')
 demo = os.path.join(hakios, 'userland/userland/launchd/demo.plist')
 rc = os.path.join(hakios, 'userland/userland/rc.launchd')
-for f in (mkapfs, demo, rc):
+for f in (mkapfs, demo, rc, a.var_skel):
     if not os.path.isfile(f):
-        sys.exit(f'not found: {f} (pass --hakios-root)')
+        sys.exit(f'not found: {f} (pass --hakios-root / --var-skel)')
 
 work = a.workdir or os.path.join(os.path.dirname(os.path.abspath(a.out)), 'userdata-trees')
 boot_tree = os.path.join(work, 'boottree')
@@ -45,13 +56,17 @@ for d in (boot_tree, small_tree):
     shutil.rmtree(d, ignore_errors=True)
 
 # Boot volume: kernel root (md0 container 0). stage0 as /sbin/launchd.
-for d in ['sbin', 'hakios', 'flash', 'dev', 'Cryptexes/OS', 'Cryptexes/App']:
+# private/var is init's ramfs mount point (mount() needs the directory);
+# tmp/var are Darwin's own root links ( os.img: tmp -> private/var/tmp).
+for d in ['sbin', 'hakios', 'flash', 'dev', 'Cryptexes/OS', 'Cryptexes/App', 'private/var']:
     os.makedirs(os.path.join(boot_tree, d))
+os.symlink('private/var/tmp', os.path.join(boot_tree, 'tmp'))
+os.symlink('private/var', os.path.join(boot_tree, 'var'))
 shutil.copy(a.stage0, os.path.join(boot_tree, 'sbin/launchd'))
 os.chmod(os.path.join(boot_tree, 'sbin/launchd'), 0o755)
 
 # Small image (md0 container 1, mounted on /hakios by stage0): init + jobs.
-for d in ['sbin', 'bin', 'etc', 'LaunchDaemons', 'xpc', 'hal', 'empty']:
+for d in ['sbin', 'bin', 'etc', 'LaunchDaemons', 'xpc', 'hal', 'empty', 'share']:
     os.makedirs(os.path.join(small_tree, d))
 shutil.copy(a.init, os.path.join(small_tree, 'sbin/init'))
 shutil.copy(a.child, os.path.join(small_tree, 'bin/child'))
@@ -62,6 +77,11 @@ open(os.path.join(small_tree, 'etc/rc.jobs'), 'w').write(
     "# flash root, seen from user space: what is mounted where\n"
     "/sbin/mount\n/bin/df\n/bin/ps -A\n")
 open(os.path.join(small_tree, 'etc/motd'), 'w').write("Darwin with iOS 16.5 (20F66) user space, HakiOS\n")
+shutil.copy(a.var_skel, os.path.join(small_tree, 'etc/var.skel'))
+# 300000 bytes, byte i = (i*31 + (i>>8)) & 0xff -- same formula as
+# hakios userland/build.sh and init's pattern(); init verifies every byte.
+open(os.path.join(small_tree, 'share/pattern.bin'), 'wb').write(
+    bytes((i * 31 + (i >> 8)) & 0xff for i in range(300000)))
 for f in ['sbin/init', 'bin/child', 'bin/var_store']:
     os.chmod(os.path.join(small_tree, f), 0o755)
 

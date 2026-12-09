@@ -90,20 +90,9 @@ APRIORI DXE {
   INF Binaries/a71/QcomPkg/Drivers/RNGDxe/RngDxe.inf
   INF Binaries/a71/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
 
-  # The ramdisk decoder has no hardware dependency and must precede the
-  # drivers that use it.
-  INF a71Pkg/Drivers/DecompressDxe/DecompressDxe.inf
-
   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
   INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
   INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
   INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
 
-  #
-  # After the console stack: these two report progress with Print(), which
-  # needs ConOut, and the console writes land in sec_log while DEBUG() from a
-  # driver in this firmware does not.
-  #
-  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
-  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
 }

@@ -101,12 +101,15 @@
   #
   SerialPortLib|a71Pkg/Library/SecLogSerialPortLib/SecLogSerialPortLib.inf
 
-  #
-  # UniXNU ramdisk decoder (uefi-chunks) and the loader stack.
-  #
   UefiDecompressLib|MdePkg/Library/BaseUefiDecompressLib/BaseUefiDecompressLib.inf
   FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
-  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
+
+  #
+  # Boot order: register HakiShim (the HakiOS loader start) as the first
+  # boot option. Replaces the UniXNU menu stack; the payload arrives with
+  # the boot image (BootShim copies it), not from a ramdisk volume.
+  #
+  DeviceBootManagerLib|a71Pkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.inf
 
 [Components]
   #
@@ -115,15 +118,5 @@
   # a71 ACPI tables are not extracted yet.
   #a71/AcpiTables.inf
 
-  #
-  # UniXNU loader stack. Without these the payload never runs: the firmware
-  # volume has no way to publish the ramdisk, register a boot option or start
-  # DarwinBoot.
-  #
-  a71Pkg/Drivers/DecompressDxe/DecompressDxe.inf
   a71Pkg/Drivers/A71KeysDxe/A71KeysDxe.inf
-  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
-  UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
-  UniXNUPkg/Application/UniXNU/UniXNU.inf
   a71Pkg/Application/HakiShim/HakiShim.inf
-  DarwinBootPkg/Driver/DarwinBoot.inf

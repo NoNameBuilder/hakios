@@ -1,5 +1,5 @@
 diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
-index 4d208553..94d81fa1 100644
+index 4d208553..80ccbd93 100644
 --- a/BootShim/BootShim.S
 +++ b/BootShim/BootShim.S
 @@ -1,3 +1,6 @@
@@ -9,16 +9,64 @@ index 4d208553..94d81fa1 100644
  _Head:
    adr   x1, _Payload    /* Set _Entry address */
    b     _Start          /* Jump to the real code */
-@@ -7,7 +10,7 @@ _StackBase:
+@@ -7,7 +10,8 @@ _StackBase:
    .quad FD_BASE         /* Text Offset */
  
  _StackSize:
 -  .quad FD_SIZE         /* Image Size */
-+  .quad FD_SIZE + (_Payload - _Head) /* Complete shim and payload */
++  .quad FD_SIZE /* image_size: mkboot.py compares (text_offset, image_size)
++                   with the board's uefi { fd-base, fd-size } */
    .quad 0               /* Flags */
    .quad 0               /* Reserved */
    .quad 0               /* Reserved */
-@@ -31,11 +34,67 @@ _CopyLoop:
+@@ -19,8 +23,6 @@ _StackSize:
+ _Start:
+   mov   x4, x1
+   ldr   x5, =FD_BASE
+-  cmp   x4, x5
+-  beq   _Entry
+   ldr   x6,  =FD_SIZE
+ 
+ _CopyLoop:
+@@ -28,14 +30,122 @@ _CopyLoop:
+   stp   x2, x3, [x5], #16
+   subs  x6, x6, #16
+   b.ne  _CopyLoop
++
++  /* Payload: the XNUP container appended after the firmware image
++     (hakios arch/arm64/boot/mkboot.py). Copy it to the loader's fixed
++     PAYLOAD_BASE (0xF0000000, Reserved in a71Pkg's memory map so DXE
++     never allocates over it). The total size is the header's size
++     field + 8; anything implausible means a payload-less image, which
++     still boots the firmware alone. */
++  adr   x11, _Payload
++  ldr   x12, =FD_SIZE
++  add   x11, x11, x12
++  ldr   w12, [x11, #4]
++  add   x12, x12, #8
++  ldr   x13, =0x04000000
++  cmp   x12, x13
++  b.hi  _NoPayload
++  cmp   x12, #8
++  b.eq  _NoPayload
++  ldr   x5, =0xF0000000
++
++_PayloadLoop:
++  cmp   x12, #16
++  b.lo  _PayloadTail
++  ldp   x2, x3, [x11], #16
++  stp   x2, x3, [x5], #16
++  sub   x12, x12, #16
++  b     _PayloadLoop
++
++_PayloadTail:
++  cbz   x12, _NoPayload
++  ldrb  w2, [x11], #1
++  strb  w2, [x5], #1
++  sub   x12, x12, #1
++  b     _PayloadTail
++
++_NoPayload:
    ldr   x5, =FD_BASE
  
  _Entry:
@@ -71,6 +119,23 @@ index 4d208553..94d81fa1 100644
 +  add   x8, x8, x9
 +  cmp   x8, x7
 +  b.lo  _CleanLoop
++
++  /* Clean the payload copy too: DXE reads it later through the cache. */
++  ldr   x8, =0xF0000000
++  ldr   w13, [x8, #4]
++  add   x13, x13, #8
++  ldr   x14, =0x04000000
++  cmp   x13, x14
++  b.hi  _PayloadCleanDone
++  add   x13, x8, x13
++
++_PayloadCleanLoop:
++  dc    cvac, x8
++  add   x8, x8, x9
++  cmp   x8, x13
++  b.lo  _PayloadCleanLoop
++
++_PayloadCleanDone:
 +  dsb   sy
 +  ic    iallu
 +  dsb   sy

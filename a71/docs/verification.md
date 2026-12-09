@@ -5864,6 +5864,92 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   success on device), flash_root soft-fail path, and whether loader
   echo/hold is visible after kernel GOP mode switches.
 
+## Mkboot bootloader path, UniXNU dropped (2026-12-09, device-proven)
+
+- Decision (user): boot.img built by hakios `mkboot.py`/`mkpayload.py`;
+  UniXNU packager, `UniXNUDxe` menu app, `UniXNURamDiskDxe` FAT payload
+  delivery and `UniXNULib` dropped from the FD. Boot path now: ABL ->
+  BootShim (copies FD + payload) -> Mu-Silicium FD (stock DXE) ->
+  `DeviceBootManagerLib` registers HakiShim first in BootOrder ->
+  HakiShim maps loader.efi from the shim payload copy at `0xF0000000`
+  -> loader -> kernel -> init.
+- BootShim (`uefi/BootShim/BootShim.S`, record in
+  `uefi/patches/handoff-and-seclog.patch`, regenerated from the live uefi
+  tree): header `image_size = FD_SIZE` (mkboot assert); self-copy
+  shortcut removed; payload copy after the FD copy, size from the XNUP
+  header at `_Payload+FD_SIZE`, skipped when 0 or > `0x04000000`,
+  destination `0xF0000000`; payload cache-clean loop added. Staged
+  BootShim.bin sha256 `3346506092b16984854fcb17d74b91ce76384a5507597e07ae0cef2803ce4bfd` (464 B).
+- `MemoryMapLib`: `DRAM Above Kernel` (`0xA2B00000`+`0x15A000000`) split
+  into `DRAM Above Kernel` +0x4D500000 Conv, `Payload`
+  `0xF0000000`+`0x04000000` Reserved, `DRAM Above Payload`
+  `0xF4000000`+`0x0108B00000` Conv. Ends unchanged; source and rationale
+  in `docs/hardware-baseline.md`. Reserved so DXE never allocates over
+  the shim copy; HakiShim `PayloadFromShim` therefore does not
+  `AllocatePages` and the caller does not `FreePages` the shim payload
+  (FAT-volume fallback still allocates/frees).
+- `a71.dsc` / `Include/DXE.inc` / `Include/APRIORI.inc`: UniXNUPkg,
+  DarwinBoot, DecompressDxe, UniXNURamDiskDxe, UniXNUDxe components
+  removed (APRIORI DecompressDxe INF removed in this cycle: the FD build
+  failed on its stale path reference). New
+  `Library/DeviceBootManagerLib` (GUID matches `HakiShim.inf`
+  `64478724-56DA-44F8-A2D8-0ADCE48D4F4D`): `BeforeConsole` registers the
+  HakiShim boot option first, reusing an identical Boot#### or the
+  lowest free number.
+- FD build without the UniXNU builder: `build_uefi.py -d a71` needs a
+  `DeviceBuild.py` a71Pkg never had; replicated
+  `UniXNU/scripts/unixnu/firmware.py` build steps directly (BootShim
+  make with `FD_BASE=0x9FC00000 FD_SIZE=0x300000`, EDK2 tree from the
+  UniXNU feed copy `out/feeds/mu_basecore-8f10084c` because the uefi
+  tree `Mu_Basecore` submodule lacks the `mipisyst`/`brotli` contents,
+  `CLANG_BIN` from the UniXNU toolchain dir, `-D FD_BASE/FD_SIZE/
+  FD_BLOCKS=768 DEVICE_MODEL=0 ENABLE_SECUREBOOT=0`). FD sha256
+  `e0f0013d91206ff59bb61e8dfb0e0fb95e39ef8b7075e81f7038ef6241f6c69f`
+  (3145728 B). FVMAIN has no UniXNU/DarwinBoot module GUIDs (utf16 count
+  0); remaining ASCII `UniXNU` hits are feed debug paths.
+- Image: `mkpayload.py` XNUP (loader.efi `1d40a16b…` first, kernel
+  `058e7139…`, fixed ramdisk `848620d0…`, identity, cmdline with
+  `bootcpu=7`), payload sha256
+  `b5bd583069137b42229406d95f4b45fd199598f67019d2f0407a4e58863cc927`
+  (26909992 B); `mkboot.py --board a71` (board `uefi{}` node
+  fd-base/fd-size/header-version 1, synced hakios-devices `board.dts` =
+  hakios copy), stock dtb appended. Candidate sha256
+  `39872e7346270e9fcd28535c415b430e14a6e7c18bb0097ba7269941a05a21e3`
+  (8556544 B), round-trip verified via `tools/image.py`
+  (`boot_image_parts`/`boot_image_payload` byte-identical: front =
+  shim+FD, payload = mkpayload output, dtb = stock `451e5946…`).
+- Ramdisk-content fix (same cycle, `scripts/mk-ramdisk-userdata.py`):
+  Boot tree gains `private/var` + `tmp -> private/var/tmp` and
+  `var -> private/var` links; small tree gains `share/pattern.bin`
+  (300000 B, init.c `pattern()` formula); required `--var-skel`
+  (112 dirs, 1 link, from the verified os.img walk). Ramdisk sha256
+  `848620d0…`.
+- Host verdicts fresh: `mkboot_audit_test.py` `FAILURES: none`,
+  `verdict: ok`; `verify.py fd` ok (SEC HOB GUID checked in FD blob,
+  HakiShim present, UniXNU/DarwinBoot GUIDs absent — verify.py updated
+  this cycle); `verify.py fw` ok (`listed: 73, disabled: 2`);
+  `verify.py map --xbl …/xbl.elf` ok (`xbl descriptors: 65, map
+  descriptors: 71`, `verdict: ok`); `verify.py sec` ok;
+  `verify.py darwin` ok. Regressions boot/uefi/darwin/init/
+  ramdisk/timer_exec/hang/init_overflow audits all `verdict: ok`;
+  `keys-test.sh` EXIT=0.
+- Device: flashed by TWRP `dd` (user: "flash it"; heimdall detect found
+  no download-mode device, phone was in recovery), on-device head sha256
+  after write `39872e73…` = candidate, pullback head byte-identical.
+  User rebooted manually. Boot reached kernel + pid 1 with NO UniXNU
+  menu: staged log (sha256 `28930ed5…`) shows loader entries, kernel
+  load, `log: … bytes written … read back the same (0)` twice, kernel
+  returned cleanly. Panic-area log (sha256 `d7d08f09…`, 0 `PANIC:`
+  kernel lines; `EXT_PANICLOG` init only): `=== 36 checks, 1 failed ===`
+  — the one fail is `mount the Darwin volume read only`, expected
+  pre-rename (partition still `userdata`). The 6 ramdisk-content fails
+  from the `08ab617b…` boot are gone. `=== init: done ===`, clean
+  power-off halt.
+- Still unproven: shim payload-copy writability was the risk; the boot
+  above proves it. MenuApp reachability (firmware menu second-connect
+  hang) unchanged and out of scope. Userdata rename + writes still owed
+  (explicit confirmation + Android root shell).
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but

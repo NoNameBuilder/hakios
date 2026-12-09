@@ -884,21 +884,21 @@ def cmd_fd(args) -> int:
     check(at >= 0, "FD embeds the built FVMAIN",
           f"offset {at}, sha256 {hashlib.sha256(built).hexdigest()[:16]}")
 
-    # The SEC stores the incoming x0 under this GUID and UniXNURamDiskDxe looks
-    # it up; the same bytes on both sides is the whole handoff contract.
-    check(guid_bytes("DAEE82E6-8090-4E72-BFB9-78C13CD4E359") in fv,
+    # The SEC stores the incoming x0 under this GUID. The SEC lives in the FD
+    # outside FVMAIN, so the GUID must be in the FD blob, not the FV.
+    check(guid_bytes("DAEE82E6-8090-4E72-BFB9-78C13CD4E359") in blob,
           "SEC entry-argument HOB")
 
-    want = [
-        # Fork (gta4lunix/UniXNU) dropped the ": enter" log line; this string
-        # is in its UniXNURamDiskDxe.c entry path and in the built .efi, and
-        # the FILE_GUID / entry-arg HOB GUID contract is unchanged.
-        ("UniXNURamDiskDxe", "75CA63AD-FBAE-4A06-92A0-F937C671251D", b"UNIXNURAMDISK: no entry argument HOB"),
-        ("UniXNUDxe", "29B950CF-586D-49EA-9D71-F88645CCDAF6", b"UniXNUDxe"),
-        ("DarwinBoot", "1B64AF87-8415-4B57-9B16-680D70913B9F", b"DARWINBOOT"),
-    ]
-    for name, guid_str, probe in want:
-        check(guid_bytes(guid_str) in fv and probe in fv, name, probe.decode())
+    # Mkboot path (hakios mkboot.py, no UniXNU): HakiShim is the boot app and
+    # must be in the FV; the UniXNU/DarwinBoot apps must be absent by GUID.
+    check(guid_bytes("64478724-56DA-44F8-A2D8-0ADCE48D4F4D") in fv and b"HakiShim" in fv,
+          "HakiShim", "64478724-56DA-44F8-A2D8-0ADCE48D4F4D")
+    for name, guid_str in [
+        ("UniXNURamDiskDxe absent", "75CA63AD-FBAE-4A06-92A0-F937C671251D"),
+        ("UniXNUDxe absent", "29B950CF-586D-49EA-9D71-F88645CCDAF6"),
+        ("DarwinBoot absent", "1B64AF87-8415-4B57-9B16-680D70913B9F"),
+    ]:
+        check(guid_bytes(guid_str) not in fv, name, guid_str)
 
     print(f"fd {fd_path.name} {len(blob)} bytes")
     print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))

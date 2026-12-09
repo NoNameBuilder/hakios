@@ -1,0 +1,40 @@
+##
+#  DeviceBootManagerLib for the Galaxy A71: HakiShim first in BootOrder.
+#
+#  Copyright (c) 2026, HakiOS contributors. All rights reserved.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = DeviceBootManagerLib
+  FILE_GUID                      = A71D00D1-0000-4000-8000-0000A71D00D1
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = DeviceBootManagerLib|DXE_DRIVER
+
+[Sources]
+  DeviceBootManagerLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  MsCorePkg/MsCorePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DevicePathLib
+  MemoryAllocationLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gEfiFirmwareVolume2ProtocolGuid ## CONSUMES
+  gEfiLoadedImageProtocolGuid ## CONSUMES
+
+[Depex]
+  TRUE
