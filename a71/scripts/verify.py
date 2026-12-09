@@ -1675,6 +1675,59 @@ def cmd_rwc(args) -> int:
     print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
     return 0 if not fails else 1
 
+def cmd_apfsguard(args) -> int:
+    """The APFS writer layer must not divide by a disk-supplied zero, and a
+    fixed-size B-tree node must not accept a record of another size.
+
+    chunk_info() divided by sm_chunks_per_cib and indexed chunk_bm[] by a
+    chunk the space manager named, both straight off the disk: a zero
+    chunks-per-cib is a kernel divide-by-zero, and a chunk_count smaller
+    than the chunk-info blocks claim is an out-of-bounds chunk_bm access.
+    w_open now refuses a space manager whose chunk geometry is zero, and
+    chunk_info refuses chunks past chunk_count. Separately,
+    apfs_enode_insert/set_val accepted any klen/vlen into a fixed-size
+    node, whose on-disk lengths are implicit -- a wrong size stores a
+    node that parses back as different records.
+    """
+    fails = 0
+
+    def check(ok: bool, what: str, detail: str = "") -> None:
+        nonlocal fails
+        fails += 0 if ok else 1
+        print(f"{'ok  ' if ok else 'FAIL'}  {what}{(' — ' + detail) if detail else ''}")
+
+    def load(p: str):
+        try:
+            body = Path(p).read_text()
+        except OSError as exc:
+            print(f"FAIL  {p}: {exc}")
+            return None
+        code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+        return re.sub(r"//.*$", "", code, flags=re.M)
+
+    w = load(args.wsrc)
+    if w is not None:
+        m = re.search(r"\nchunk_info\s*\(.*?^\}", w, re.S | re.M)
+        check(m is not None, "chunk_info() found")
+        if m:
+            fn = m.group(0)
+            check("per == 0" in fn and "chunk >= w->chunk_count" in fn and fn.find("per == 0") < fn.find("chunk / per"),
+                  "chunk_info refuses zero chunks-per-cib and chunks past chunk_count before dividing")
+        check("sm_chunks_per_cib == 0" in w and "sm_blocks_per_chunk == 0" in w and "w->chunk_count == 0" in w,
+              "w_open refuses a space manager with zero chunk geometry")
+    n = load(args.nsrc)
+    if n is not None:
+        m = re.search(r"\napfs_enode_insert\s*\(.*?^\}", n, re.S | re.M)
+        check(m is not None, "apfs_enode_insert() found")
+        if m:
+            check("is_fixed(n) && (klen != n->key_size" in m.group(0),
+                  "insert into a fixed node refuses a key/value of another size")
+        m = re.search(r"\napfs_enode_set_val\s*\(.*?^\}", n, re.S | re.M)
+        check(m is not None and "is_fixed(n) && vlen != fixed_vlen(n)" in m.group(0),
+              "set_val on a fixed node refuses a value of another size")
+    print("verdict: " + ("ok" if not fails else f"{fails} mismatches"))
+    return 0 if not fails or w is None or n is None else 1
+
 def cmd_decompress(args) -> int:
     """DecompressDxe must refuse buffers smaller than the Tiano header needs.
 
@@ -1990,6 +2043,12 @@ def main() -> int:
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[1] / "uefi/Platforms/Samsung/a71Pkg/Drivers/DecompressDxe/DecompressDxe.c"),
                    help="DecompressDxe.c")
     p.set_defaults(func=cmd_decompress)
+    p = sub.add_parser("apfsguard", help="check APFS writer chunk-geometry and fixed-node size guards")
+    p.add_argument("--wsrc", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_w.c"),
+                   help="hakios apfs_w.c")
+    p.add_argument("--nsrc", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_node.c"),
+                   help="hakios apfs_node.c")
+    p.set_defaults(func=cmd_apfsguard)
     p = sub.add_parser("rwc", help="check rw APFS mounts refuse a nonzero container")
     p.add_argument("--src", default=str(Path(__file__).resolve().parents[3] / "hakios/fs/apfs/apfs_vfsops.c"),
                    help="hakios apfs_vfsops.c")

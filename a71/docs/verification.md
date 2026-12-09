@@ -1077,6 +1077,43 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   (stock DTB appended). Superseded `tmp/boot-62e8d082.img` deleted.
   Not flashed; no device.
 
+## APFS writer guards (2026-12-09, area-3 continuation)
+
+- Confirmed faults fixed (`fs/apfs/apfs_w.c`, `fs/apfs/apfs_node.c`),
+  all on disk-supplied values in the read-write layer (not enabled in
+  the payload cmdline today; var is memory-backed until `var_apfs=1`):
+  `chunk_info()` divided by `sm_chunks_per_cib` unchecked — a space
+  manager saying 0 is a kernel divide-by-zero — and indexed
+  `chunk_bm[chunk]` where the chunk came from the chunk-info blocks,
+  which can claim more chunks than `sm_chunk_count` sizes `chunk_bm`
+  by. `w_open` now refuses zero cib/chunk counts, zero
+  chunks-per-cib and zero blocks-per-chunk; `chunk_info` refuses
+  `per == 0` and `chunk >= chunk_count` before dividing. Separately
+  `apfs_enode_insert`/`apfs_enode_set_val` accepted any key/value size
+  into a fixed-size node, whose on-disk lengths are implicit
+  (`key_size`/`val_size`/`8`), so a wrong size would store a node that
+  parses back as different records; both now refuse a mismatched size
+  (all in-tree callers pass exact sizes: omap 16/16, index values 8).
+- New harness `scripts/verify.py apfsguard`: `ok chunk_info refuses
+  zero chunks-per-cib and chunks past chunk_count before dividing`,
+  `ok w_open refuses a space manager with zero chunk geometry`, `ok
+  insert into a fixed node refuses a key/value of another size`, `ok
+  set_val on a fixed node refuses a value of another size`, `verdict:
+  ok`; mutated copies FAIL both, `verdict: 2 mismatches`, exit 1.
+- Fresh reads clean otherwise: `apfs_node.c` load bounds (ghost vo,
+  `keys+ko+kl`, value window `vo`/`vl` vs `end`), `apfs_store.c`
+  (slot bounds, generation 0/UINT64_MAX refused), `apfs_bt.c` tail
+  (walk bounds, omap floor checks lengths before use), `apfs_w.c`
+  open/commit sections, `apfs_fsw.c` inode xfield parse
+  (`data+x.size` bounded per field, `num` capped by XF_MAX),
+  `drec_key`/`drec_decode` lengths.
+- Kernel rebuilt (guard string in binary), payload kernel swapped,
+  full `boot-test.sh build` EXIT=0, 0 FAIL: keys `all checks passed`,
+  fw `listed: 78, disabled: 2`, payload/fd/bootimg `verdict: ok`.
+  New candidate `tmp/boot-a9e8bceb.img` 8863744 B sha256
+  `a9e8bceba1164d9b0e4e2af3d5341711a6d09bd78b475296467efe5ad28d5489`.
+  Superseded `tmp/boot-2ca70f1e.img` deleted. Not flashed; no device.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
