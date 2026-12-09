@@ -763,11 +763,12 @@ static bool
 focaltech_read(uint8_t address, uint8_t *data, uint32_t length)
 {
 	const uint32_t data_offset = 7;
-	uint32_t transfer_length = data_offset + length + 2;
+	uint32_t transfer_length;
 
-	if (length == 0 || transfer_length > sizeof(focaltech_tx)) {
+	if (length == 0 || length > sizeof(focaltech_tx) - data_offset - 2) {
 		return false;
 	}
+	transfer_length = data_offset + length + 2;
 	for (int attempt = 0; attempt < 3; attempt++) {
 		memset(focaltech_tx, 0, transfer_length);
 		memset(focaltech_rx, 0, transfer_length);
@@ -810,10 +811,10 @@ focaltech_write(uint8_t address, const uint8_t *data, uint32_t length)
 	if (length == 0) {
 		transfer_length = 4;
 	} else {
+		if (length > sizeof(focaltech_tx) - 7) {
+			return false;
+		}
 		transfer_length = 7 + length;
-	}
-	if (transfer_length > sizeof(focaltech_tx)) {
-		return false;
 	}
 	memset(focaltech_tx, 0, transfer_length);
 	focaltech_tx[0] = address;
