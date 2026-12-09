@@ -3485,6 +3485,62 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   `cpufreq_driver_test` 21 scenarios ok.
 - No code changed, no rebuild. Build22 candidate remains current.
 
+## BT host area-6 audit: kernel control, Skywalk pipe, carry thread (2026-12-09, zero confirmed bugs)
+
+- Files read in full fresh: `drivers/board/bt_host.c` (879 lines),
+  `bt_hci.h`, `bt_queue.h`, `include/board/bt.h` (controller
+  contract), `log.h` say(). Inactive on A71 as shipped: no
+  bluetooth feature/section in A71 board.dts/soc.dtsi.
+- Candidates examined, disproven with numbers:
+  - `trace_packet`: line[73], at most 24 × 3-byte writes at
+    offsets 0..69, worst end 72 < 73; the advertising-report
+    filter reads p[3] only under n ≥ 4.
+  - Packet buffers: to/from-controller are BT_H4_MOST =
+    5+0x3fff = 16388 B, exactly the room passed to the
+    controller's receive (bt.h contract). answer/translated
+    are 300 B; `bt_command_complete` refuses room < 7+data
+    and data > 251; the largest vendor-answer table entry is
+    212 B (7+212 = 219 ≤ 300).
+  - TX path: `pipe_sync_tx` room test runs under the lock
+    before `tx_put_locked` (which also refuses length > the
+    16384 B line); `control_send` sums the mbuf chain and
+    gates total against size−count under the same lock
+    before any `bt_line_put`. Oversized packets are dropped
+    whole by design, slots still detached.
+  - RX path: `pipe_sync_rx` refuses a packet longer than the
+    buflet limit before the (uint16_t) length cast (slot
+    buffer attribute 2048 B); alloc failure preserves the
+    ring packet, attach failure drops one packet (data loss
+    only). `bt_ring_take` resets on the impossible
+    length > count (only whole packets are ever put).
+  - Carry thread: `bt_translate` returns ≥10 B when >0
+    (0xfe29: 10; 0xfe37: 7+5·count, count ≥1), so
+    translated[1..2] exist; pending-slot search bounded by
+    PENDING=4 with modulo reuse. BT_ADV_RELEASE requires
+    n ≥ 7 in `bt_adv_answer` before `from_controller[6]` is
+    read; adv_command[4] is written by the 11-byte HOLD
+    command before `giving` can be set. Controller pointer
+    is set before the thread starts and never cleared on the
+    success path; both in-tree callers pass static structs.
+  - Nodes/termios: `node_write` copies ≤8 B into bytes[8],
+    name index guarded minor < 3; termios copies happen only
+    at length == sizeof(program_termios) = 72 (asserted);
+    UUID getopt checks pipe_ready under the same lock that
+    clears it in pipe_unmake, so no copy from a freed
+    provider instance.
+  - Residuals accepted: trace counters (trace/said) are
+    raced by the sysctl with no lock — aligned u32s, worst
+    case a lost count, no memory effect. `tx_waiting` is not
+    reset on a new channel; worst case one spurious notify.
+    Receivers (bt_uart/bt_wcn6750) honoring `room` is their
+    own audit's contract, re-checked there.
+- Harness `tmp/work/bt_host_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, host cc + ASan/UBSan, NO QEMU):
+  `bt_host_test` 2, `bt_queue_test` 5, `bt_hci_test` 8
+  scenarios ok.
+- No code changed, no rebuild. Build22 candidate remains current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
