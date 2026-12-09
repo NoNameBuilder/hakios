@@ -1761,6 +1761,61 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
 - No code changed this cycle; no rebuild. Candidate
   `tmp/boot-339e1bbdd259.img` unchanged.
 
+## Area 3 audit — userdata / darwin (2026-12-09)
+
+Read in full this cycle: `hakios/darwin/tools/darwin-write.py` (397 lines),
+`hakios/drivers/board/ufs.c` (2148), `hakios/drivers/board/ufshc.c` (1770),
+`hakios/tools/apfs/apfs.py` (1233), `docs/darwin-root.md` (281),
+`scripts/mk-ramdisk-userdata.py` (85; hakios copy byte-identical),
+`hakios/init/init.c` flash_root/mount_cryptex (lines 1–340, call sites 2275,
+2491), `hakios/firmware/a71/darwin.json` vs board.dts storage node, and the
+generated chain `build/boards/board_table.h` / `platforms.h`
+(`.storage = { .first_lba = 2475264, .blocks = 28743391, .write_first = 2042368 }`).
+No unread Area-3 file remains on this list.
+
+Fresh image evidence: sha256 of `tmp/ios-check/{os,systemos,app}.img` reproduces
+`9f430a58…` / `2279bf44…` / `6b9d1f09…`; sizes 1374208 / 665600 / 2560 blocks sum
+2042368. `apfs.py info/ls` on all three (0 bad checksums; os tree 890359 records),
+`stat /sbin/launchd` (decmpfs type 4, 525088 bytes, kernel decodes it), `census`
+on app (superblock 690 files / 163 dirs, 0 bad). `verify.py apfsguard`: verdict ok.
+
+Write-gate chain, end to end: board.dts `write-first = <2042368>` → boards.py
+validation → generated headers; loader refuses `lba < BLOCK_WRITE_FIRST`
+(`ufs_service.c:396`); kernel ufs.c gate; native ufshc window check
+(`hc_write_refusal`, blocks-outside-window refusal, wrap-safe `blocks > end - lba`)
+with a 30-case made-up-commands self-test that is never sent.
+
+Bugs fixed in `darwin-write.py` (host tool only; no kernel/loader change, no
+rebuild, boot candidate unchanged):
+- GPT read was a fixed 3 blocks (header + 64 entries), so any phone whose GPT
+  has more than 64 entries (128 is standard) made `check` always refuse. Now:
+  read the header block, take `ent_lba/n/esize` from it under sanity caps
+  (0 < n ≤ 4096, 32 ≤ esize ≤ 4096, ent_lba ≤ 1024), read exactly the table
+  blocks, length-check both reads, and let `check_gpt` re-validate fields and
+  both CRCs. Real entry count still unverified until the device is back (GPT
+  backup lost 2026-12-09); the tool now handles any count in those caps.
+- `number()` used `str.isdigit()`/`int()`: Unicode digits and `1_0` separators
+  were accepted. Now ASCII digits only.
+Test (`/home/signalss/a71/tmp/work/darwin_gpt_test.py`, kept): synthetic
+128-entry GPT with darwin at entry 32 passes `check_gpt`; the old 3-block slice
+refuses ("GPT table not where it was"); header-size 0 does not crash;
+`number('1_0')`, Arabic digits, '-1', '' refused, `'007'` = 7; `blocks_ok`
+accepts block 2042367 count 1, refuses count 2 past SYSTEM_END.
+
+Candidates examined and disproven/noted, no change: flash_root devpath length
+guard (96) before the join; `join` truncation returns "" (checks fail, no
+overrun); getdirentries `.app` scan guards `len < 5` before the suffix compare
+and reclen-0 break; mount_cryptex rejects md0 container 1 (this image's small
+volume, no `System/`) and unmounts it before falling back to the flash — its
+`/hakios` mount is a separate mountpoint; the "our system image" branch leaving
+`flash_root_mode = 0` is correct (`/sbin/launchd.darwin` exists in the new root;
+rewriting to `/sbin/launchd` would re-exec stage0); mk-ramdisk asserts 4096
+multiples and exact concatenation; ufshc `hc_make_read/write` byte-length
+overflow needs >1M blocks in one command but every caller caps blocks at the
+slot buffer (≤1024); `hc_place` PRD count is bounded by the probe's `ucd_size`
+check; `hc_uefi_slot0`'s `ucd + 32` wrap needs a descriptor pointer within 32 B
+of 2^64 in the loader-noted UEFI list — firmware state, not kernel input, left.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
