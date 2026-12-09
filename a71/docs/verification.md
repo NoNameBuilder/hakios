@@ -4616,6 +4616,54 @@ off on A71 today by the commented-out adsp block and `sensors=1`.
   candidate; build27 image deleted; payload backup
   `tmp/work/a71.payload.bak-area6net` kept.
 
+## Sta area-6 audit: station-boundary thread (2026-12-09, zero confirmed bugs)
+
+- File read in full fresh: `drivers/board/sta.c` (577
+  lines) + `include/board/sta.h`; producers (apple80211
+  join/scan forms, wifi.c file network) and the station
+  side (lx_80211 boundary_channels/heard) checked.
+- Candidates examined, disproven:
+  - `heard_one`: heard[] (128 slots) is written only by
+    sta_runs via ops->heard in the scan arm
+    (sta_calls=true throughout); the <128 check and the
+    locked increment cannot be split by a second writer.
+    heard[] is allocated before the thread starts;
+    attach(NULL) waits sta_calls==false && sta_reads==0
+    before zeroing counts.
+  - `hakios_sta_heard`: index<heard_count under lock
+    before the copy; count is 0 while heard==NULL.
+  - SSID lengths ≤32 at both producers (apple80211 refuses
+    0 or >sizeof(ssid); wifi.c hakios_wifi_network zeroes
+    an overlong line against the 32-byte destination).
+    sta.c's tried-standing memcmp runs only when
+    standing.ssid_length == tried_length, inside ssid[32].
+  - Channels: attach clamps the returned count to 96
+    before memcpy; boundary_channels also stops at
+    count<most; reads copy min(count, most).
+  - `hakios_sta_state`: sta_reads++/-- bracket ops->state
+    under the same wait attach(NULL) uses.
+  - Lock-free sta_ops reads (present/powered/address)
+    see NULL or the never-freed static lx boundary; a
+    stale NULL only defers work. address copies 6 bytes
+    from the inline address[6].
+  - ask_join's fallback/standing swap is atomic under
+    sta_lock (standing set in the same hold); the join
+    arm re-checks pending asks before restoring fallback.
+    rejoin_tries wraps only after 2^32 rejoins (cosmetic).
+  - Sleep deadlines recompute the nearer of
+    rejoin_at/quality_at each pass; a passed rejoin with
+    no standing network clears rejoin_at (no busy spin).
+  - hakios_sta_country: NULL alloc → false; only A-Z pairs
+    copied with NUL.
+  - Residuals accepted: the unlocked single-writer/static
+    reads above, as noted in-source.
+- Harness `tmp/work/sta_audit_test.py` (kept):
+  `HARNESS ok`, `verdict: ok`. Host workbench (kernel-view
+  setup in `tmp/work/wbufs`, NO QEMU): `station_test`
+  17 scenarios ok.
+- No code changed, no rebuild. Build28 candidate remains
+  current.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
