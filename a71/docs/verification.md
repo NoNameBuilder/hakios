@@ -6394,3 +6394,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   suspect; candidate fix is a same-length string patch in
   ClockDxe.efi (/arc/client/rail_xo -> /arc/client/rail_mx) —
   NOT built until device result decides.
+- Hang audit round 5 (host REA): rail_xo hypothesis weakened —
+  ClockDxe voltage-rail descriptors are 0x38-stride entries; the
+  rail_xo name slot at 0x360c0 sits in that table (preceding entry
+  fields at 0x36088..), same style as rail_cx/rail_mx slots, so
+  FUN_3d48 resolve likely succeeds; trigger flag on mdss clocks
+  still unproven. Clock enable FUN_3b34 returns success (0) even
+  when the GDSC-on poll times out after 250 tries (warning only) —
+  downstream MDSS register access with GDSC off would stall on the
+  fabric with no code loop visible, matching all device evidence
+  (black, no marker, no unbounded loop anywhere traced). TLMM inner
+  ops are single DAL calls behind wrappers FUN_134c/FUN_1460.
+  Remaining decision is device-side: candidate 7 (CPR restored)
+  reboot result. If black, next single-variable host build is the
+  rail_xo->rail_mx same-length string patch in ClockDxe.efi
+  (19-byte string, one-byte diff x2), re-verified by harness.
