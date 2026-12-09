@@ -582,6 +582,25 @@ Both pieces the previous entry recorded as missing are now built and host-verifi
   (supersedes `c494e96e…`). DTB caveat unchanged (2748 B substitute).
   Nothing flashed; no device attached.
 
+## init/libmini bounds audit (2026-12-09)
+
+- `libmini` `vdprintf` (`mini.c:516`): `digits[24]` fits u64 decimal (20)
+  plus sign; `%` at end of format handled without reading past NUL;
+  unknown conversions echo literally. Width accumulation can overflow int
+  only with a hostile format string — all formats here are compile-time.
+  No change.
+- `init.c` `in_image()`: length-gated, returns empty path on overflow;
+  no nested same-expression use (19 call sites checked). `join()` is
+  bounds-checked against its 1200-byte static buffer.
+- `flash_root`/`mount_cryptex` stack buffers (`spec[200]`, `what[200]`,
+  `from[800]`, `to[400]`, `marker[256]`) audited against `join()`'s
+  1200-byte result: safe only because `flash_root` first rejects a
+  `root_apfs=` device name that does not fit `devpath[96]`, which caps
+  every downstream concatenation (worst `what` ≈184 of 200 bytes,
+  `from` ≈569 of 800). Fragile but not reachable out of bounds with that
+  gate; candidate disproven, no change. The `System/` cryptex validation
+  and unmount-on-wrong-volume path re-read and intact.
+
 ## Not verified
 
 - The DCS backlight path: the register offsets are from the stock kernel, but
