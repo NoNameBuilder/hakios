@@ -6602,3 +6602,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Needs repeat-boot statistics on device (user-gated).
 - Suite re-run: 62/62 *_audit_test.py verdict ok;
   display_candidate_diff_test.py verdict ok.
+- Hang audit round 26 (host REA + last_kmsg): FUN_50ec section
+  walker semantics resolved: header {u16 size, int type@+2};
+  type==selector(6) -> advance 0x1e, fill out entry; else advance
+  by size, return NULL. Zero-size section = offset never moves
+  (FUN_4fec infinite) iff blob unpopulated. Stock last_kmsg.txt
+  loaded-driver list (83 names incl. CPRDxe.efi at three boots,
+  DisplayDxe.efi, SmemDxe.efi) proves CPRDxe entry completes on
+  this hardware in stock boot; our CPRDxe PE32 byte-identical
+  stock (round 23) and its inputs (DAL, Clock proto, SMEM 473
+  via XBL+AOP) all present/proven. CPR entry hang now only via
+  FUN_2c6c range match.
