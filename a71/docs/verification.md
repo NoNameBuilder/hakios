@@ -10813,3 +10813,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   CAND42 design: bound GICD spin (mirror GICR
   bound) + cpus=8 on cand41 loader/kernel base.
   Readout: photo EARLY at registration lines.
+- CAND42 built (2026-12-10, prep): cand41 + kernel
+  ab157a94... (GICD_CTLR RWP spin bounded,
+  distributor-enable timeout kprintf) + cmdline
+  cpus=8 single byte. Loader unchanged 40d31457...
+  Image sha256
+  5d8aeb2f43f5258d7c2ca710190639da6e796ed5e83f57204442070f68b0a4da
+  Payload a71-34 1ef9266f... Verify ok x2. Audit
+  delegated; flash on exact-sha go after YES.
