@@ -9420,3 +9420,28 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   user. SimpleFbDxe display path (Phoenix
   config), payload a71-6 with dyld fix. Outcome
   pending user report; failure reinstates ban.
+- CAND13 DEVICE LOG read (2026-12-10, user "go
+  check logs", TWRP read-only dd): staged log at
+  boot+0x3000000, 56142 B text (sha head
+  2a9fbae3...), panic log 53154 B (b7fdc197...);
+  pulled to tmp/work/staged13.log, panic13.log.
+  DISPLAY OK: LOADER_START+LOADER_ALIVE present,
+  "display 1080 x 2400 at 9c000000", platform
+  a71, log flush readback ok. KERNEL OK: verbose
+  boot, board a71 touch/rtc lines, APFS mount
+  ok, init "=== 44 checks, 0 failed ===".
+  FAILURE POINT (not display): init execs
+  /sbin/launchd.darwin, launchd dies: PANIC
+  initproc failed - Library not loaded:
+  /usr/lib/libSystem.B.dylib; dyld tried default
+  '/System/Library/Caches/com.apple.dyld/'
+  (open =2 ENOENT, systrace), dyld_shared_cache
+  arm64.development fstatat fails. DYLD_SHARED_
+  CACHE_DIR env (hakios b236ad48) did NOT take
+  effect for pid1 launchd (dyld restricted mode
+  ignores DYLD_* env at pid1). Stackshot ok,
+  core0 panicked thread pid1 launchd. Next fix
+  host-side: make default dyld cache path exist
+  (e.g. /System symlink to cryptex System in
+  init before exec) - investigate ramdisk layout
+  + init flash_root. NO flash without new go.
