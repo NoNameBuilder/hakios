@@ -10569,3 +10569,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Payload a71-28 391bf512... Verify ok x2. NOT
   flashed: pending cand34 readout (SMC hang
   blocks cpus=8 until fixed). Audit delegated.
+- CAND36 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand35 + cpus=8
+  single byte. Front/DTB/entries equal except
+  cmdline. Harness ok rerun. Host queue complete:
+  cand34 (SMP diagnostic cpus=2), cand35 (flipping
+  cpus=1), cand36 (cpus=8). All await user manual
+  TWRP rescue from hung cand32; flash each only
+  on exact-sha go, assistant never reboots.
