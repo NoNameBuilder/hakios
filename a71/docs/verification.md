@@ -10875,3 +10875,8 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (user go). Awaiting manual reboot: software
   render core count (fb_threads=8), fps/us line,
   any UI starvation, last screen line.
+- CAND43 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only, after flash): YES = cand42
+  + cmdline 1 byte only (offset 203, fb_threads
+  1->8). All other entries/front/DTB identical.
+  Harness ok x2.
