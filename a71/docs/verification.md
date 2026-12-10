@@ -7423,3 +7423,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   counter-bounded) - table is embedded in the
   identical binary both chains and stock boot proves
   termination on this config. No new suspect.
+- REMAINING ENTRY CALLEES DONE (llvm-objdump):
+  FUN_510c/512c/514c/517c = vtable thunks on global
+  [0x44ef0]: cbz -> return 0/-3, else br slot, no
+  loop. FUN_338c = lazy-init thunk: cbz -> call init
+  FUN_32e4 once, still null -> return 0x80000006,
+  no loop. FUN_b6ec linear (GetVariable wrapper via
+  FUN_338c, forward branches only). FUN_f6b0 loops:
+  inner cmp #0xa at 0xf80c (10), outer cmp x23,#1
+  b.le at 0xf8d4 (2 displays). Entry callee list from
+  cycle 33 now fully loop-audited: every callee loops
+  bounded or linear. No remaining host-provable
+  entry-path suspect in DisplayDxe.
