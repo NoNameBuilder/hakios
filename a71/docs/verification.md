@@ -9936,3 +9936,34 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   the branch and split copy vs clean ticks;
   presenter fps line shows whether ClearKept
   skip changed frame rate. Supersedes cand22.
+- CAND23 SUPERSEDED BEFORE FLASH (2026-12-10):
+  host re-check caught the timing print
+  deadlocking: vcputc_options holds vcputc_lock
+  (non-recursive) across gc_putchar, which calls
+  vc_scroll_up; the in-scroll kprintf would take
+  the same lock on the same CPU and hang at the
+  60th scroll. Fixed in cand24 by stashing the
+  averaged batch and printing after unlock.
+  Do not flash boot-phoenix23.img (236fa296...).
+- CAND24 built (2026-12-10): cand23 loader
+  (d6a0e736...) + kernel a4b82d83... EXIT=0
+  (nice/-j2): deferred timing print (hakios
+  eb6b2d73) + surfaceMemory write-back guards
+  at kept-reuse and fresh-alloc sites (hakios
+  5da87b57; both ordinary RAM, scanout slot
+  reuse at MiniIOSurface.cpp:890 deliberately
+  unguarded, surfaceSyncWithGPU already
+  fence-gated). Repack: tmp/work/repack24.py
+  from a71-16 payload (loader+kernel swapped,
+  other entries byte-identical asserted) +
+  boot_image_with on boot-phoenix23 (front
+  shim+SimpleFb FD c7a3a013... and stock DTB
+  byte-identical asserted). boot-phoenix24.img
+  sha256
+  bbda31642ec9eff0ac3ce5fd2764f276b63173e5864a
+  60dcbd69920df4b6d89a (8558592 B). Verify:
+  bootimg ok (simplefb_proven.fd), payload ok
+  (--loader explicit), independent parse ALL
+  EXACT. NOT flashed by assistant: awaiting
+  explicit user go for bbda3164 exact sha.
+  Supersedes cand23 (deadlock) and cand22.
