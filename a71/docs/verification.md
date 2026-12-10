@@ -8098,3 +8098,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   SetMode(0) from GraphicsConsole/ConSplitter/
   loader therefore executes bounded work then
   returns success or error - cannot deadwait.
+- FULL HOST SUITE RE-RUN #5 (after cycles 70-86):
+  65 ok / 0 fail verbatim (64 *_audit_test.py incl.
+  stock_fv_audit_test.py plus
+  display_candidate_diff_test.py and
+  cand78_fd_diff_test.py). Cand9 sha256 unchanged
+  844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84d
+  dc2954161b95b399. No tree changes this cycle
+  except verification.md.
