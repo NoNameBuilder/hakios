@@ -1950,14 +1950,30 @@ hakios_ufs_init(void)
 	}
 	for (uint32_t i = 0; i < ufs_parts; i++) {
 		char name[48];
+		static char made_names[BLOCK_MAX_PARTS][48];
+		static unsigned made_names_count;
+		bool dup = false;
 
 		ufs_bsize[i] = ufs_page->part[i].block_size;
 		if (ufs_page->part[i].flags & BLOCK_PART_UNIT) {
 			continue;               /* the units are for this kernel's own driver to be checked against */
 		}
 		snprintf(name, sizeof(name), "ufs_%s", ufs_page->part[i].name);
+		/* a/b slot pairs share one reference name in the loader's table (ufs_survey.c:
+		 * "bluetooth_a" and "bluetooth_b" are both "bluetooth"): the first slot's node
+		 * stands for both, instead of a second node failing with EEXIST. */
+		for (unsigned s = 0; s < made_names_count; s++) {
+			if (strcmp(made_names[s], name) == 0) {
+				dup = true;
+				break;
+			}
+		}
+		if (dup) {
+			continue;
+		}
+		strlcpy(made_names[made_names_count++], name, sizeof(made_names[0]));
 		if (devfs_make_node(makedev(ufs_bmajor, i), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "%s", name) == NULL) {
-			printf("ufs: no node for %s (the same name twice?)\n", name);
+			printf("ufs: no node for %s\n", name);
 			continue;
 		}
 		snprintf(name, sizeof(name), "rufs_%s", ufs_page->part[i].name);
