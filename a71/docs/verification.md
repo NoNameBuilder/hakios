@@ -10663,3 +10663,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Awaiting: cpu1 registered / has-not-joined
   timeout / boot continues. Cand39 prep (cpus=8
   on cand38 kernel) delegated host-side.
+- CAND38 OUTCOME 2 (2026-12-10, user report):
+  screen FREEZES after CPU_ON returned 0. SMC
+  direct-entry success, then secondary/boot wedge
+  before any poll-timeout or cpu1-registered line
+  (console lock wedge by starting secondary prime
+  suspect; PAC-key setup was trampoline job).
+  Next: cand40 = trampoline with CORRECT PA
+  (loader VA->PA for secondary-entry DT prop) +
+  restored loader-entry use in kernel. Loader PA
+  mechanism inspection delegated parent-inline.
