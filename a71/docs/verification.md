@@ -10446,3 +10446,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   flash cand30 (cpus=1, 2d8b3141...) on exact-
   sha go. SMP bring-up audit queued after
   running subagents finish.
+- GOP DISPUTE RESOLVED (2026-12-10, general subagent,
+  host-only disasm): Claim 2 survives, Claim 1 falls.
+  DisplayDxe QueryMode copies 36B from entry+0x58:
+  external = Version4096(garbage,unread) H1080 V2400
+  PF1 masks{0xff0000,0xff00,0xff,0} PPL1080. Loader
+  SCREEN={base,1080,2400,4320}, NO stride-0/zeroed
+  video. cand28 zeroed-video conclusion FALLS.
+  Real cand28/cand12 blocker: PCD pin {4096,1080}
+  (a71.dsc:116-117) != QueryMode {1080,2400} ->
+  GraphicsConsole CheckModeSupported loops ~4B vs
+  MaxMode=-1 -> DXE hang before loader. Fix = pin
+  {1080,2400} only, rebuild FD, no binary patch.
+  cand28 as-built STILL do-not-flash (pin hang).
+  Device: cand32 hung at cpus=8 bring-up, no adb
+  in hung boot. Recovery: manual TWRP + cand30
+  reflash on exact-sha go. SMP audit delegated.
