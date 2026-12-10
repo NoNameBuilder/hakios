@@ -7790,3 +7790,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84d
   dc2954161b95b399. No tree changes this cycle
   except verification.md.
+- SCRATCH CLEANUP this cycle: deleted 26 stale
+  suite-created tmp* tempdirs in tmp/work (all
+  pre-2026-12-10, 28-32K each); 20 fresh ones from
+  cycle-69 suite re-run remain and age out later.
+  Kept per rules: all a71*.payload + .bak-*
+  backups, boot-displaydxe*.img candidates,
+  xbl-fvmain.bin, device-pull evidence, harnesses.
+  tmp/work total 974M (payload backups dominate).
