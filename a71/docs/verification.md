@@ -7455,3 +7455,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   dead 88ABF42E, SimpleTextInOutSerial stock GUID);
   cand9-only = generic EDK2 equivalents + ours-only
   five (already assessed, elapsed-proven).
+- DISPLAYDXE GUID SLOT SWEEP 0x3e100-0x3e260 (fresh
+  probe, both FVs): every 16B slot has FV hits in
+  cand9, no stock-only sole publisher. Two slots
+  newly identified: 0x3e110 6EDC8A6D = ChargerEx
+  protocol, cand9 hit = ChargerExDxe only (stock +
+  QcomBds consumer); 0x3e120 86212936 = ReportStatus
+  Code protocol located by FUN_2c14, cand9 publisher
+  ReportStatusCodeRouterRuntimeDxe (+Env/Clock
+  consumers), stock RscRtDxe - generic EDK2 router
+  proven in SimpleFb boots, failure print+return
+  audited cycle 38. Others: 0x3e1a0 PCD protocol
+  (PcdDxe cand9 / DxeCore stock), 0x3e240 IOMMU
+  protocol (HALIOMMUDxe both), 0x3e140 Clock slot
+  cand9 hits include SmBiosTableDxe extra consumer.
+  Zero slots lack a cand9 publisher candidate.
