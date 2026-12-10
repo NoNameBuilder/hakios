@@ -812,6 +812,8 @@ def load(problems=None):
                 problems.add(f'{rel} [gpu]', 'firmware: the name of a directory of the small image, without slashes')
             if gpu['chip_id'] == 0:
                 problems.add(f'{rel} [gpu]', 'chip_id must not be 0')
+            if gpu['chip_id'] == 0x06010800:
+                problems.add(f'{rel} [gpu]', 'chip_id 0x06010800 (Adreno 618) is not supported: this driver knows only the Adreno 642 family')
             if ('alt_model' in gpu) != ('alt_bins' in gpu) or not 1 <= len(gpu.get('alt_bins', [0])) <= 2:
                 problems.add(f'{rel} [gpu]', 'alt_model goes with alt_bins, one or two speed bins')
         if 'mic' in data and not 0 <= data['mic']['codec_reset'] <= 255:

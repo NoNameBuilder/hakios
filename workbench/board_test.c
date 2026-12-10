@@ -189,6 +189,21 @@ gpu_a642l(void)
 	    p->speeds[3].khz == 550000 && p->speeds[3].level == 192, "the speeds and their supply levels");
 }
 
+/* an Adreno 618 (chip 0x06010800) gets no profile: the 642 family's GMU transform and a660 firmware are not its */
+static void
+gpu_a618_rejected(void)
+{
+	struct hakios_board fake;
+
+	board = "phone-cmd";
+	CHECK(adreno_profile_for_board() != NULL, "the 642's profile is taken");
+	CHECK(ADRENO_618_CHIP_ID == 0x06010800, "the 618's chip id: %#x", ADRENO_618_CHIP_ID);
+	fake = *hakios_board();
+	fake.gpu.chip_id = ADRENO_618_CHIP_ID;
+	found = &fake;		/* the lookup is done: the profile is read from this row */
+	CHECK(adreno_profile_for_board() == NULL, "chip %#x gets no profile", fake.gpu.chip_id);
+}
+
 static void
 emulator(void)
 {
@@ -340,7 +355,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "known_phone", known_phone }, { "every_feature_said", every_feature_said }, { "features_cut_short", features_cut_short }, { "gpu_a642", gpu_a642 }, { "gpu_a642l", gpu_a642l },
+		{ "known_phone", known_phone }, { "every_feature_said", every_feature_said }, { "features_cut_short", features_cut_short }, { "gpu_a642", gpu_a642 }, { "gpu_a642l", gpu_a642l }, { "gpu_a618_rejected", gpu_a618_rejected },
 		{ "emulator", emulator }, { "unknown", unknown }, { "unnamed", unnamed }, { "almost_named", almost_named }, { "table", table },
 	};
 
