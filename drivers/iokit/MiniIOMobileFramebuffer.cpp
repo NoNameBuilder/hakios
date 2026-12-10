@@ -1047,8 +1047,8 @@ IOMobileFramebuffer::flipStart(void)
 	fPipePhys = board->display.scanout_pipe;
 	fCtlPhys = board->display.ctl0;
 	fIntfPhys = board->display.intf;
-	/* (the interface's number in CTL_INTF_FLUSH: DPU 7's interfaces 0x1000 apart from 0x34000 in the display block) */
-	fIntfIndex = (board->display.intf & 0xfffff) >= 0x34000 ? ((board->display.intf & 0xfffff) - 0x34000) >> 12 : 1;
+	/* the interface's bit in CTL_INTF_FLUSH, board-named and measured (A71: hardware-baseline.md, "Display intf flush bit") */
+	fIntfIndex = board->display.intf_flush_bit;
 	if (fIntfIndex > 31) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the interface's flush bit (%u) is unmeasured: off\n", fIntfIndex);
 		return;

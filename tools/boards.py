@@ -92,7 +92,7 @@ SOC_SCHEMA = {
                'dispcc_mdss_gdscr': (int, False), 'dispcc_mdss_ahb_cbcr': (int, False),
                'dispcc_mdss_pclk0_cbcr': (int, False), 'dispcc_mdss_mdp_cbcr': (int, False)},
     'display': {'dsi0': (int, True), 'intf1': (int, False), 'scanout_pipe': (int, False), 'scanout_flush_bit': (int, False),
-                'ctl0': (int, False)},
+                'ctl0': (int, False), 'intf_flush_bit': (int, False)},
     'thermal': {'tsens': ([int], True)},
     'spmi': {'core': (int, True), 'cnfg': (int, True), 'observer': (int, True), 'channels': (int, False),
              'ee': (int, False), 'channel_map': (int, False), 'bus': (int, False)},
@@ -1009,8 +1009,12 @@ def table_text(socs, boards):
         if 'intf1' in soc.get('display', {}):
             d = soc['display']
             flip = board.get('screen', {}).get('flip_region', 0) if 'scanout_pipe' in d and 'ctl0' in d else 0
+            if 'scanout_pipe' in d and 'ctl0' in d and 'intf_flush_bit' not in d:
+                raise SystemExit(f'{name}: soc.dtsi [display] intf-flush-bit: needed with scanout-pipe and ctl0 '
+                                 f'(flipping): name the interface\'s bit in CTL_INTF_FLUSH, measured for this board')
             out.append(f'\t\t.display = {{ .intf = {d["intf1"]:#010x}, .scanout_pipe = {d.get("scanout_pipe", 0):#010x}, '
-                       f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, .flip_region = {flip:#x} }},')
+                       f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, '
+                       f'.intf_flush_bit = {d.get("intf_flush_bit", 0)}, .flip_region = {flip:#x} }},')
         kind = {'dcs': 'HAKIOS_BACKLIGHT_DCS', 'soft': 'HAKIOS_BACKLIGHT_SOFT'}.get(light.get('type'), 'HAKIOS_BACKLIGHT_NONE')
         if dcs:
             out += [

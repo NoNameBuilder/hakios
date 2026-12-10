@@ -118,6 +118,7 @@ struct hakios_board {
 		 * flip-region): room for frames shown by address. 0: not known, frames are written into the one buffer */
 		uint32_t scanout_pipe, ctl0;
 		uint32_t scanout_flush_bit;
+		uint32_t intf_flush_bit;        /* the interface's bit in CTL_INTF_FLUSH; only used when flipping is armed */
 		uint32_t flip_region;
 	} display;
 
