@@ -10606,3 +10606,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Note: xnu tree auto-committed affinity edit in
   overlay commit e6859d2 at build; repo copy
   committed hakios (see log).
+- CAND37 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand34 + kernel-only
+  swap (300c0acd...). Front/DTB/entries identical
+  except kernel. Strings: AFFINITY_INFO prints 2x,
+  CPU_ON entry/context format 1x, old plain format
+  absent. Harness ok rerun. Device confirmed in
+  TWRP via adb (RZ8N71R3BSA recovery) at audit end;
+  flash on user exact-sha go only.
