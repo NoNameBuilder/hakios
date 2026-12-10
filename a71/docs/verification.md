@@ -9080,3 +9080,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   PixelHeight x PixelWidth (:344-352) of fixed
   FV-resident asset, same in proven FD. No hang
   mechanism. No code change.
+- HII FONT loop census (host, this cycle):
+  HiiDatabaseDxe/Font.c loops are list walks over
+  install-time lists (Database/Package/FontInfo,
+  :119,201-237,1224), glyph-cell renders bounded
+  by Cell Height/Width and RowHeight/RowWidth
+  caps (:415-449), StringToImage bounded by
+  NUL-terminated input + StrLength/MaxRowNum/
+  Image->Width caps (:1830-1954,2044-2216).
+  GIBT block parse (:709): BlockPtr advances by
+  per-block sizes; DUPLICATE reset re-walks once
+  per searched char then reaches END. Input is
+  fixed FV font package; HiiDatabaseDxe PE32
+  identical proven==cand12. No hang mechanism
+  on GraphicsConsole glyph path. No code change.
