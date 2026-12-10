@@ -8330,3 +8330,23 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   length. PrintDxe instantiates same lib for
   ConOut Print; binary class identical in proven
   FDs. Zero new cause.
+- GOP GUID REFERENCE CENSUS (new harness
+  gop_ref_audit_test.py verdict ok): per-file GOP
+  GUID 9042A9DE byte counts in cand9 FV - only 9
+  modules reference it: ConPlatformDxe(1),
+  ConSplitterDxe(1), GraphicsConsoleDxe(1),
+  DisplayDxe(4, producer), BdsDxe(2),
+  BootManagerMenuApp(1,type9 app),
+  MsBootPolicy(1,type9), ufpdevicefw(1,type9),
+  MassStorage(1,type9). Type9 apps run only via
+  BootManager menu/boot order, not DXE dispatch,
+  not in direct-boot path. BdsDxe source has no
+  GOP LocateProtocol (BdsEntry.c only
+  VariablePolicy locate :814); its GUID bytes
+  ride linked BootManager/BootGraphics libs -
+  path bounded per 836e98c7. DisplayUtils GUID
+  C0DD69AC refs: DisplayDxe only (1), zero
+  consumers anywhere (matches 81a5be58 dead
+  SetProperty path). No unknown GOP consumer
+  can newly bind/hang on DisplayDxe install.
+  Suite now 66 harnesses.
