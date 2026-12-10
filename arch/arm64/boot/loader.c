@@ -70,6 +70,19 @@ efi_main(efi_handle image, efi_system_table *st)
 	BS = st->bs;
 	IMAGE = image;
 
+	/* Entry marker, seeded straight into the log buffer (no console
+	 * involved) and flushed before anything touches the screen: if a boot
+	 * hangs in the firmware console/GOP path, this line is already on the
+	 * log partition, so the next pull separates "loader never ran" from
+	 * "loader ran, console path hung". */
+	{
+		static const char entry_marker[] = "LOADER_START\n";
+
+		for (unsigned i = 0; entry_marker[i] && log_len < sizeof(log_buf) - 1; i++)
+			log_buf[log_len++] = entry_marker[i];
+	}
+	flush_log();
+
 	BS->set_watchdog_timer(0, 0, 0, NULL);
 	console_banner();
 	print("XNULOADER v3  |  UEFI recovery\n");
@@ -98,6 +111,13 @@ efi_main(efi_handle image, efi_system_table *st)
 		print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	}
 	print("platform %s\n", PLAT->name);
+	/* Early alive marker: flush what the loader has said so far to the log
+	 * partition now, before the kernel runs. If a later boot never returns
+	 * from the kernel (or the screen stays black), the staged log on the
+	 * partition still proves the loader ran, instead of showing the
+	 * previous run's log unchanged. */
+	print("LOADER_ALIVE\n");
+	flush_log();
 
 	install_exception_hook();
 	wdt_arm();
@@ -126,6 +146,15 @@ efi_main(efi_handle image, efi_system_table *st)
 	/* One-shot mode: run the kernel that came with the image, then reset. */
 	if (have_payload) {
 		run_kernel(0, 0);
+	}
+	if (log_hold_requested()) {
+		/* A panic must be readable, not a reboot loop: its log is on the
+		 * screen (echoed by write_logs) and in the boot partition's tail. */
+		print("kernel panicked: holding here; power button to restart\n");
+		for (;;) {
+			wdt_pet();
+			BS->stall(1000000);
+		}
 	}
 	reboot();
 	return 0;
