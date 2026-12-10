@@ -7470,3 +7470,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   protocol (HALIOMMUDxe both), 0x3e140 Clock slot
   cand9 hits include SmBiosTableDxe extra consumer.
   Zero slots lack a cand9 publisher candidate.
+- FV POSITION CPR/VIB MEASURED (fresh probe):
+  CPRDxe stock FVpos37 (neighbours RpmhDxe/PdcDxe,
+  BEFORE ClockDxe stock pos45) vs cand9 FVpos40
+  (right after ClockDxe pos39). DEPEX dispatch is
+  readiness-driven rescan, not FV order: CPR DEPEX =
+  DAL only, DALSYSDxe apriori (stock10/cand9 11)
+  publishes during apriori drain, ClockDxe also
+  apriori drains before any DEPEX evaluation
+  (Dispatcher.c drain proof) -> CPR entry-time
+  inputs identical both chains despite FV move.
+  Vib stock FVpos78 DEPEX-late vs cand9 FVpos49 but
+  apriori idx45 ours -> dispatched in apriori drain
+  by list, FV pos irrelevant; entry device-proven
+  in SimpleFb FDs. No dispatch-timing suspect left.
