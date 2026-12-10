@@ -8936,3 +8936,33 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   SimpleFb FV = 2 identical; UsbfnDwc3 name
   hits 1==1. Subscriber binary PE32-identical
   proven era. No delta hang mechanism.
+- BDSENTRY callees SetupSecureBoot + UpdateAcpiTables
+  traced host-side (this cycle):
+  SetupSecureBoot (SecureBootHandler.c:301-334 full
+  read): ENABLE_SECUREBOOT=0 (fdbuild.sh:29) ->
+  SetSecureBootConfig compiled out; body = CreateEvent
+  + RegisterProtocolNotify + SignalEvent only.
+  FileSystemCallback (:248-293): while(TRUE) drains
+  ByRegisterNotify queue, breaks on Locate error;
+  inner Index<SfsCount. ProcessFileSystem (:189-234)
+  with =0: bootmgfw.efi missing -> return;
+  SiPolicy.p7b missing -> return; else single Delete
+  (ManageSiPolicy :178-185). No handle installs ->
+  notify queue cannot refill.
+  UpdateAcpiTables LINKED instance = MooreaPkg, not
+  Null (MooreaPkg.dsc.inc:83 overrides
+  SiliciumPkg.dsc.inc:316; BdsDxe
+  static_library_files.lst proves MooreaPkg
+  AcpiTableUpdateLib.lib + Silicium AslUpdateLib.lib).
+  AcpiTableUpdate.c 133 lines, zero loops: DSDT locate
+  fail or any of 3 protocol locates fail -> return;
+  then exactly 24 fixed AslUpdateName calls + 1
+  ReinstallTable. AslUpdateName scan bounded
+  Current<TableEnd-5 (AslUpdateLib.c:182), first
+  match returns; LocateTableBySignature i++ loop
+  breaks on NOT_FOUND (:41-48).
+  BdsDxe PE32 identical proven SimpleFb == cand12
+  (simplefb_cand9_diff verdict ok + cand911_pcd_diff
+  verdict ok, both re-run this cycle; cand11 FD ==
+  cand12 FD same file). All above byte-identical to
+  device-proven boots. No code change.
