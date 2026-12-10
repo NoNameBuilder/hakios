@@ -55,6 +55,7 @@ enum {
 	HAKIOS_HAS_CAMERA_SM7325   = 1u << 10,  /* cameras on an SM7325's camera blocks, powered by a PM8008, wired as
 	                                         * the board's camera { } says (board/camera.c) */
 	HAKIOS_HAS_WIFI_WCN6750    = 1u << 11,  /* a WCN6750 radio on the SoC's own Wi-Fi DSP (board/wifi.c) */
+	HAKIOS_HAS_WIFI_WCN3990    = 1u << 24,  /* a WCN3990 radio on SNOC (board/wifi.c has no driver for it yet) */
 	HAKIOS_HAS_MIC_WCD938X     = 1u << 12,  /* the microphones on a WCD938x codec, through the audio DSP (board/mic.c) */
 	HAKIOS_HAS_BLUETOOTH_WCN_UART = 1u << 17, /* Qualcomm Bluetooth over a GENI UART (board/bt_uart.c) */
 	HAKIOS_HAS_MODEM_SM7325    = 1u << 18,  /* an SM7325's modem, its packet engine and the SIM as this phone has them
@@ -358,9 +359,12 @@ struct hakios_board {
 
 	/* the Wi-Fi radio (board: wifi { }), for the driver's layer under it (board/lx.c) */
 	struct {
-		uint32_t radio_model;           /* which radio: 0 a WCN6750 on the SoC's own bus, 1 a WCN6855 on PCIe */
+		uint32_t radio_model;           /* which radio: 0 a WCN6750 on the SoC's own bus, 1 a WCN6855 on PCIe,
+		                                 * 2 a WCN3990 on SNOC */
 		uint32_t early_pool_mb;         /* memory in one piece kept for the radio's driver from early on; 0: none */
 		uint32_t dsp_memory, dsp_memory_size;   /* the Wi-Fi DSP's reserved memory, for a radio on the SoC's own DSP */
+		uint32_t msa_memory, msa_memory_size;   /* a WCN3990 on SNOC (radio_model 2): the fixed MSA region its firmware
+		                                 * is staged into, not a DSP's memory */
 		int16_t pin[3];                 /* the radio's enable, Bluetooth's reset and its sw-ctrl; -1: not said */
 		char supply[3][8];              /* RPMh's names of the radio's vdd-cx-mx, 1.8 V and 1.3 V; "": not said */
 		const char *board_data, *regdb; /* the radio's board data and regulatory database, in fw-wifi/ */

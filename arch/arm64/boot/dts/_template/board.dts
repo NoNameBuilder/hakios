@@ -257,11 +257,17 @@
 	// The Wi-Fi radio, for the driver's layer in the kernel (board/lx.c). Left out: a WCN6750, no pool.
 	// wifi {
 		// radio-model = <1>;           // 0: a WCN6750 on the SoC's own bus (feature "wifi-wcn6750");
-		//                              // 1: a WCN6855 on PCIe (its driver is being brought over)
+		//                              // 1: a WCN6855 on PCIe (its driver is being brought over);
+		//                              // 2: a WCN3990 on SNOC (feature "wifi-wcn3990"; no driver for it yet)
 		// early-pool-mb = <80>;        // memory in one piece kept for the radio's driver before user space
 		//                              // fragments RAM (ath11k on PCIe wants 80 MiB); left out: none
 		// dsp-memory = <0x9ae00000>;   // for "wifi-wcn6750": the Wi-Fi DSP's reserved memory, which the node with
 		// dsp-memory-size = <0x01900000>; // qcom,firmware-name = "wpss" points at (memory-region): address and size
+		// msa-memory = <0x97500000>;   // for "wifi-wcn3990": the fixed MSA region its firmware is staged into
+		// msa-memory-size = <0x180000>; // (the reserved-memory node the SNOC node's memory-region points at):
+		                                // address and size. Not a DSP's memory -- dsp-memory is not said for
+		                                // this radio. The qcom,wlan-msa-memory placeholder those trees carry
+		                                // is a size the probe is handed, not a region: do not put it here
 		// pins = <84 85 86>;           // optional, only looked at: the radio's enable (wlan-en), Bluetooth's reset
 		//                              // and its sw-ctrl, from the Wi-Fi and Bluetooth nodes' gpios
 		// supplies = "smpb7", "smpb1", "smpb8"; // optional, only looked up: RPMh's names of the regulators behind the
