@@ -10860,3 +10860,10 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   CA render not in tree, undecidable here).
   CAND43 design: cand42 minus fb_threads=1 token
   (default 4 drawers). Cmdline-only change.
+- CAND43 built (2026-12-10, prep, user directive
+  fb_threads=8): cand42 + cmdline 1-byte change
+  fb_threads=1->8. Loader/kernel/identity/ramdisk
+  unchanged. Image sha256
+  2732561ef788719c1a3d16d6bd3d96debd262581b1242510d3973181f3f131c1
+  Payload a71-35 68b53fcd... Verify ok x2. Audit
+  delegated; flash on exact-sha go after YES.
