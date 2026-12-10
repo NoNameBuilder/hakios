@@ -10707,3 +10707,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Temp removed. No reboot sent. Awaiting user
   manual reboot: psci stage lines, gic wake
   timeout?, cpu1 registered/not-joined, last line.
+- CAND40 OUTCOME (2026-12-10, user report): screen
+  shows psci cpu 1 stage 1 only so far. Stage 1 =
+  PSCI_SMP_CPU_ASKED, stored by BOOT cpu before
+  CPU_ON (psci_smp.c:260) - proves nothing about
+  secondary. Stage 2 (IN_KERNEL, arm_init.c:818)
+  NOT seen: secondary never reached arm_init_cpu
+  C code via direct entry. No wake-timeout line,
+  no fault line, no has-not-joined line reported
+  yet. Clarification pending: frozen at stage 1
+  vs poll timeout advancing boot.
