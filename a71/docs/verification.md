@@ -7289,3 +7289,24 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   status x20 and flag [x19+0x1e8] before joining it.
   Not loops. Entry control flow is bounded by
   construction; callee bounds audited in prior rounds.
+- FUN_15664 BACKEDGE CENSUS (llvm-objdump, 0x15664-0x16288):
+  10 backward branches, 5 true loops + 5 joins.
+  Loops: (1) 0x15b0c->0x15a80, w20++ cmp [x19+0x10] count,
+  w20 init 0 at 0x15a70, zero count exits at first cmp.
+  (2) 0x15b40->0x15b30, counter x8 vs 0x1b=27 exact copy.
+  (3) 0x15ba4->0x15b84, x9 init 0x1c=28 decrements, tbnz
+  bit63 exit, table stride 0xe0 search max 28.
+  (4) 0x15fa4->0x15f94, w10 init 0x1c decrements, tbnz bit63
+  exit to 0x15fc0, max 28.
+  (5) 0x1609c->0x16050, w21++ cmp [x19+0x10], w21 init 0
+  at 0x16044.
+  Count field [x19+0x10] is caller-out cache word from
+  PlatformInfo/ChipInfo protocols, identical binaries both
+  chains (cycle 26); loops advance monotonic counter to it.
+  Joins not loops: 0x15c18/0x15f6c -> error print then
+  0x16254 epilogue; 0x16160 ->0x15fcc one-way (exits via
+  0x16034/0x1613c to 0x16180, FUN_43f8 not re-entered);
+  0x15be4 w25=0 retry from 0x1576c PlatformInfo-locate
+  success, one-shot into ChipInfo locate at 0x15784, exits
+  at 0x15be8/0x1580c dispatch; 0x16284 ->0x16254 epilogue.
+  No unbounded loop on FUN_15664 init path.
