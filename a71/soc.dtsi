@@ -28,6 +28,9 @@
 		intf1 = <0x0ae6b800>;
 		scanout-pipe = <0x0ae05000>;
 		scanout-flush-bit = <0>;
+		// CTL_INTF_FLUSH bit for intf1: hardware-baseline.md, "Display intf flush bit"
+		// (stock 4.14 intf_flush_tbl: BIT(1) for INTF_1).
+		intf-flush-bit = <1>;
 		ctl0 = <0x0ae02000>;
 	};
 
