@@ -10521,3 +10521,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   decisive next; diagnostic pre-SMC screen-
   printf candidate delegated (separates SMC
   hang vs console wedge in one boot).
+- INTF FLUSH BIT FOUND (2026-12-10, general subagent,
+  host-only): DSI0/intf1 = BIT(1) 0x2. Primary: stock
+  downstream 4.14 A71 kernel on disk (enum INTF_1 +
+  intf_flush_tbl index 1). Mainline sm7150 catalog
+  corroborates. Caveat: stock-source not device-
+  measured; recorded in hardware-baseline.md FIRST.
+  Slice B queued after cand34 kernel build (same
+  tree, no concurrent kernel builds).

@@ -415,6 +415,27 @@ device's tree.
   value read back, so whether the write takes effect will be visible on the
   phone.
 
+## Display intf flush bit (measured source 2026-12-10)
+
+DSI0 (second stock-DTB sde-intf-off entry, first dsi type,
+controller 0) maps to CTL_INTF_FLUSH BIT(1) = 0x2:
+
+- Stock downstream 4.14 Samsung A71 kernel on disk
+  (a71-mainline/linux-android, LineageOS
+  android_kernel_samsung_a71): sde_hw_mdss.h:234-235
+  INTF_0 = 1, INTF_1; sde_hw_catalog.c:1831
+  intf->id = INTF_0 + i (DTB index 1 gives INTF_1);
+  sde_hw_ctl.c:50 CTL_INTF_FLUSH 0x110; :126
+  intf_flush_tbl = {SDE_NONE, 0, 1, 2, 3, 4, 5}, so
+  INTF_1 flush index = 1; :66/:484 UPDATE_MASK BIT(idx).
+- Corroborated by mainline sm7150 dpu1 catalog on disk
+  (a71-mainline/linux-mainline): dpu_hw_ctl.c:341
+  BIT(intf - INTF_0); catalog/dpu_5_2_sm7150.h:212-215
+  INTF_1, INTF_DSI, controller 0.
+
+Caveat: stock-kernel sources, not a device register write;
+device boot is the proof. Driver polls CTL_FLUSH only.
+
 ## Sources
 
 - `github.com/sm7150-mainline/linux`, branch `next`: `sm7150.dtsi`,
