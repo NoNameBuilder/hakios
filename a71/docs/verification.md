@@ -7628,3 +7628,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   TLMMDxe; DisplayDxe GPIO/TLMM config calls
   downstream cannot deadwait inside TLMMDxe.
   Same census method as I2CDxe (cycle 56).
+- PMICDXE WHOLE-FILE BACKEDGE CENSUS (31263 insns,
+  340 backedges): 121 cmp-imm, 37 cmp-reg, 44
+  test-and, 7 subs-counter. All 131
+  no-counter-near backedges are unconditional
+  plain `b` joins to shared epilogues - ZERO
+  conditional backedges without a cmp/test/subs
+  within 14 insns. Close-backward suspect
+  @0x4664 b.hs is dc zva memset inner (same
+  compiler runtime as TLMMDxe @0x4be8).
+  Test-and samples are SWAR byte loops with subs
+  counters. No counterless poll in PmicDxe;
+  DisplayDxe PMIC regulator/GPIO calls
+  downstream cannot deadwait inside PmicDxe.
+  Series complete: I2CDxe + TLMMDxe + PmicDxe
+  (all DisplayDxe synchronous-call publishers)
+  census-clean.
