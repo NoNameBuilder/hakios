@@ -7352,3 +7352,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   both register-state conditions, not loops). Entry
   timing deviation (apriori forcing) already fixed in
   cand9; no new host-provable suspect.
+- DISPLAYDXE WHOLE-FILE BACKEDGE CLASSIFICATION
+  (llvm-objdump, 59795 insns, 505 backedges): 255
+  unconditional joins, 129 immediate-bound loops, 109
+  register-bound loops (panel/mode/clock table counts
+  from identical stock binary data), 12 with no cmp in
+  prior 8 insns, all subs-counter helpers measured:
+  memset 0x3ca4 subs #0x40 b.hi, memcpy 0x3ee0 subs
+  #0x40 b.hi, string scan 0x9f8c subs w23 b.ge, format
+  walk 0xaba8 subs w23/ccmp, packet walk 0xdf50 subs
+  x20 b.ge, matrix copy 0xfd74 subs x10,#0x10 b.hs,
+  memcmp 0x28f04 subs x2,#1 b.eq, + 0x3cf8/0x3d48/
+  0x3d98/0x3db8/0x3f8c same memset family. No
+  counterless poll loop in DisplayDxe outside the
+  already-audited bounded waits (GDSC 250, DSI PLL
+  single-call fail-soft). SetMode path included in
+  this census; no new host-provable suspect.
