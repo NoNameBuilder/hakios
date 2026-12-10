@@ -7273,3 +7273,10 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   kernel_addr 0x10008000, ramdisk dummy 5 B. v2-only
   dtb_addr field correctly absent. No defect; packer
   contract matches BootShim.S consumption exactly.
+- FULL HOST SUITE RE-RUN #2 (2026-12-10, after stock_fv
+  publisher-position extension): 65 harness-uri, OK=65
+  FAIL=0, fiecare verdict: ok verbatim (64 *_audit_test.py
+  incl. extended stock_fv_audit_test.py + displaydxe +
+  mkboot, + display_candidate_diff_test.py +
+  cand78_fd_diff_test.py). Zero code changes since cand9;
+  no regression.
