@@ -349,8 +349,10 @@ format_lines(void)
 	CHECK(strcmp(text, "1080 2400 4352") == 0, "\"%s\"", text);
 	format_into(text, sizeof(text), "%x|%s|%%|%d", (uint64_t)0xdeadbeefULL, "ab", (uint64_t)0);
 	CHECK(strcmp(text, "deadbeef|ab|%|0") == 0, "\"%s\"", text);
-	format_into(text, sizeof(text), "%d", (uint64_t)18446744073709551615ULL);
+	format_into(text, sizeof(text), "%u", (uint64_t)18446744073709551615ULL);
 	CHECK(strcmp(text, "184467440737095") == 0, "cut to 15 letters and ended: \"%s\"", text);
+	format_into(text, sizeof(text), "%d", (uint64_t)18446744073709551615ULL);
+	CHECK(strcmp(text, "-1") == 0, "\"%s\"", text);
 	format_into(text, 1, "%s", "anything");
 	CHECK(text[0] == 0, "no room but for its end");
 	memset(text, '#', sizeof(text));
