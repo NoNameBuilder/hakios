@@ -9992,3 +9992,24 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   the driver\" (MiniIOMobileFramebuffer.cpp:
   2660-2665). Cand25 cmdline-only variant
   build delegated, sha pending.
+
+- CAND25 built (2026-12-10): cmdline-only
+  variant of cand24. Cmdline now ends
+  bootcpu=7 fb_threads=1 fb_filter=0
+  (216 chars). Repack: tmp/work/repack25.py
+  from a71-17 payload (cmdline swapped,
+  loader/kernel/identity/ramdisk asserted
+  byte-identical) + boot_image_with on
+  boot-phoenix24 (front shim+SimpleFb FD and
+  stock DTB asserted byte-identical).
+  boot-phoenix25.img sha256
+  14f6889ed776237d6a87549b29cc4d0366f5cd7422
+  ede5e0e82d740e94bd99cb (8558592 B). Payload
+  a71-18 sha cc4eb52f... Verify: bootimg ok
+  (simplefb_proven.fd), payload ok. NOT
+  flashed by assistant: awaiting explicit user
+  go for 14f6889e exact sha (alternative to
+  cand24 bbda3164; cand25 adds only tunable
+  test on top of cand24). Supersedes cand24
+  if user prefers presenter test combined
+  with scroll timing in one boot.
