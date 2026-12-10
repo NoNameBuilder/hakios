@@ -306,14 +306,18 @@ surfaceMemory(vm_size_t bytes)
 		IOLockUnlock(gSurfaceKeptLock);
 		if (memory != NULL && !clear) {
 			bzero(memory->getBytesNoCopy(), gSurfaceClear ? bytes : PAGE_SIZE);
-			surfaceMemoryWriteBack(memory->getBytesNoCopy(), gSurfaceClear ? bytes : PAGE_SIZE);
+			/* The write-back exists only for GPU coherence (see surfaceMemoryWriteBack): with
+			 * no GPU up, the CPU-written surface needs no sweep. The bzero stays either way. */
+			if (hakios_gpu_ready()) {
+				surfaceMemoryWriteBack(memory->getBytesNoCopy(), gSurfaceClear ? bytes : PAGE_SIZE);
+			}
 		}
 	}
 	if (memory == NULL) {
 		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared, bytes,
 		    PAGE_SIZE);
 		/* (new memory is zeroed by the processor too, page by page) */
-		if (memory != NULL) {
+		if (memory != NULL && hakios_gpu_ready()) {
 			surfaceMemoryWriteBack(memory->getBytesNoCopy(), memory->getCapacity());
 		}
 	}
