@@ -7310,3 +7310,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   success, one-shot into ChipInfo locate at 0x15784, exits
   at 0x15be8/0x1580c dispatch; 0x16284 ->0x16254 epilogue.
   No unbounded loop on FUN_15664 init path.
+- ENTRY-CALLEE LOOP CENSUS (llvm-objdump): bl targets
+  from DisplayDxe entry 0x156c-0x1ad4 = 0x1ad4, 0x2c14,
+  0x338c, 0x3880(print), 0x510c/0x512c/0x517c/0x5278
+  small helpers, 0x6714 MDP init, 0x6ba4, 0x6c64 panel,
+  0x74ac, 0xb128(memcpy), 0xb368(memset), 0xb6ec, 0xca94,
+  0xf6b0, 0xfc60. Checked loops in FUN_6714 (MDP init,
+  ends before 0x6ba4) and FUN_1ad4/FUN_1d64 (mode path):
+  chipset-table scans 0x69b4 and 0x6aac both cmp #9 b.hi
+  exit = max 10 iterations; display loop cmp #2 at
+  0x6874; FUN_1ad4 tail loop cmp #2 b.ls at 0x1d54;
+  FUN_1d64 loops cmp #2 at 0x1ef0 and cmp #3 at 0x1ff8.
+  Remaining backward branches in FUN_6714 are joins to
+  continuation labels 0x688c/0x6930 (error paths forward
+  to epilogue), not re-entries. No unbounded loop in
+  entry callee set measured host-side.
