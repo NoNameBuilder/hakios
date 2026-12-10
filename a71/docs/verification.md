@@ -8365,3 +8365,27 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   last_kmsg boots), Length field code-deterministic
   (Vendor node 20B class). Same ConPlatform binary
   in proven SimpleFb FD. Zero new cause.
+- FULL HOST SUITE RE-RUN #6 (after console-area
+  cycles df3e59ab..42a7f4b3): 66 ok / 0 fail
+  verbatim (65 *_audit_test.py incl.
+  stock_fv_audit_test.py + gop_ref_audit_test.py
+  plus display_candidate_diff_test.py and
+  cand78_fd_diff_test.py). Cand9 sha256 unchanged
+  844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84d
+  dc2954161b95b399. Console stack now source-
+  closed: GraphicsConsole Start/SetMode/Output/
+  Glyph/Cursor, Terminal, ConSplitter, ConPlatform,
+  Serial, PrintLib, HiiDatabase Font - all bounded
+  or progress-guaranteed; sole counterless loop
+  found (GraphicsConsole TestString WIDE continue)
+  has no direct-boot caller and identical binary
+  in proven FDs. Display hang host-side space:
+  entry/MDP/PLL/delay/panel/SetMode/Blt/QueryMode,
+  all 42 Binaries + generic console drivers,
+  dispatch/DEPEX/apriori/publishers, DTB handoff,
+  variables, boot-graphics, memory map, stack,
+  watchdog - all eliminated host-side. Remaining
+  unknown is runtime-only (stock DisplayDxe second
+  init on live MDP after XBL-phase init, recorded
+  8b837eb1) - not host-provable, no guess fix.
+  Cand9 stays verified-not-flashed pending user go.
