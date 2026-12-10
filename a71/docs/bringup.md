@@ -10,9 +10,9 @@ host verification only; the boot partition still carries cand60. A cand66
 runbook is ready host-only (`tmp/fwextract/runbook-cand66.txt`, 146 lines:
 gates, flash, slack, discriminators, rollback to cand60 `a3414431...`).
 Git heads snapshot at writing (2026-12-11; concurrent agents were still
-landing, so these move): hakios `common` ahead 23 (`bf44dfd7`, clean),
-devices `devices` ahead 42 (`08bb1f8a`, dirty only by this file), xnu
-`hakios` branch `ed4ee3b` (clean, no upstream). Pushes blocked on credentials.
+landing, so these move): hakios `common` ahead 25 (`52359c27`, clean),
+devices `devices` ahead 45 (`2b7068fe`, dirty only by this file), xnu
+`hakios` branch `ed4ee3b3` (clean, no upstream). Pushes blocked on credentials.
 Hardware values come from `docs/hardware-baseline.md`; **UNKNOWN** means the
 audits found no reliable value. Test results cite host logs in
 `/home/signalss/a71/tmp/` only where they exist.
@@ -68,10 +68,13 @@ audits found no reliable value. Test results cite host logs in
   byte-identical (sha256 `b65b12a1...`; proved via `git archive` rebuild —
   the intervening logstore change is a +1 declaration, zero codegen).
   Cand66 image sha `0a45056d...` reconfirmed on disk.
-- `make test` full rerun RUNNING at writing (`tmp/maketest/make-test.log`
-  still growing; mid-run template commit hakios `bf44dfd7` / devices
-  `a47fb3ea` communicated to the running agent). No verdict claimed yet;
-  the old `tmp/hakios-check/make-test.log` mixed result is not citable.
+- `make test` full rerun DONE exit 0 (`tmp/maketest2/make-test.log`,
+  `make-test.exit` 0; 201 sections, 0 failed: boards 86 OK, mkboot 8+29 OK,
+  porting 46/46, `drivers_list` host+aarch64 ok, `tools_test` 22 OK;
+  `docs-check` exit 0, `tmp/maketest2/docs-check.log`). Fixes that got
+  there: template intf-flush-bit (hakios `bf44dfd7` / devices `a47fb3ea`),
+  `pdc.h` includer bases (hakios `935fb08d` / devices `cac74268`), test
+  fixtures (hakios `52359c27` / devices `2b7068fe`).
 
 ### Blocked on
 - Slack-gate objections, hardware-only: S1 BA rewritten while controller
@@ -88,9 +91,8 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Collect the running `make test` verdict (regulator helper has landed; see
-Display/Cross-cutting), so boards / porting / drivers_list / mkboot results
-are citable. No device run; the cand66 runbook waits on a user lift.
+`make test` verdict collected (DONE exit 0, see Host-proven). No device
+run; the cand66 runbook waits on a user lift.
 
 ## Display
 
@@ -170,10 +172,11 @@ are citable. No device run; the cand66 runbook waits on a user lift.
   relies on bootloader splash state (baseline: Vendor cross-check).
 
 ### Next host step
-Decide the GPL DCS table question before any in-tree panel driver (the
-`tmp/paneldrv/` skeleton is host-only); produce the panel XML from the
-embedded stock DisplayDxe XML (authoritative) and diff it host-side
-against the hand XML; keep `supply-mv` zeros pending device readback.
+Panel in-tree implementation next blocked on (a) user GPL-table decision
+(the `tmp/paneldrv/` skeleton is host-only) and (b) `supply-mv` device
+readback; produce the panel XML from the embedded stock DisplayDxe XML
+(authoritative) and diff it host-side against the hand XML; keep
+`supply-mv` zeros pending device readback.
 
 ## Touch
 
@@ -304,16 +307,24 @@ the SNOC schema keys land with a driver.
 - Slack gate hardware-only objections: BA-write-while-running (S1) and
   doorbell masking (S2) above.
 - `make check` docs-check FIXED (322 args; see Boot). `make test` full
-  rerun RUNNING at writing — regulator helper has landed (see Display);
-  verdict pending, mid-run template commit `bf44dfd7` noted (see Boot).
-- Mirrors: libmini + `init.c` + `init_test.c` synced identical
-  (devices `53dc5fa`, `5d006de`; `usleep` busy-wait deliberate);
-  `boards.py`/`board.h` synced identical (devices `b19f6292`, re-verified
-  `diff -q` empty). Sync batches A (`732392bb`), B (`dbeb4175`), C
+  rerun DONE exit 0 (`tmp/maketest2/make-test.log`; 201 sections, 0
+  failed; see Boot Host-proven for boards/mkboot/porting/drivers_list/
+  tools_test/docs-check detail).
+- Mirrors CONVERGED: recount of tracked files (mode+sha via `ls-files
+  -s`) — 1494 common files identical, 0 differ / 0 only-one-side (devices
+  1664 tracked = 1494 common + 170 `a71/` excluded). Both clean at
+  recount apart from this file in devices. History: libmini + `init.c` +
+  `init_test.c` synced identical (devices `53dc5fa`, `5d006de`; `usleep`
+  busy-wait deliberate); `boards.py`/`board.h` synced identical (devices
+  `b19f6292`); sync batches A (`732392bb`), B (`dbeb4175`), C
   (`ba1490ee`) + `input.c` (`e811254f`) + template intf-flush-bit
-  (hakios `bf44dfd7` / devices `a47fb3ea`). Remaining known inventory
-  differs: none known in drivers/board+workbench per recount (`input.c`
-  was last). `boards_test` 86 OK in both trees (`intf_flush_bit` fixed).
+  (hakios `bf44dfd7` / devices `a47fb3ea`). `boards_test` 86 OK in both
+  trees (`intf_flush_bit` fixed).
+- Scratch cleanup (main agent): deleted `tmp/loaderrebuild` (58M) +
+  `tmp/work/a71.payload.bak-*` (591M); payload backups regenerable.
+  USER-DECISION pending, untouched: `tmp/work/darwin-cand20.bin` 6.5G,
+  `tmp/hunt51cache` 2.6G (dyld cache fragments, regenerable from
+  `ios-check/os.img`).
 
 ## Candidate lineage
 
@@ -341,4 +352,5 @@ No claim any image past cand60 was flashed.
 `tmp/fwextract/runbook-cand66.txt`, `tmp/paneldrv/`, `tmp/touchirq/`,
 `tmp/dcstest/`, `tmp/clockofftest/`, `tmp/tlmmtest/run.log`,
 `tmp/touchtest2/`, `tmp/logpartfix/run2.log`, `tmp/initfix/`,
-`tmp/pscifix2/run.log`, `tmp/maketest/make-test.log` (rerun running).
+`tmp/pscifix2/run.log`, `tmp/maketest2/make-test.log` (full rerun DONE
+exit 0), `tmp/maketest2/docs-check.log`.
