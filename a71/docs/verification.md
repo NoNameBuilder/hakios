@@ -10310,3 +10310,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   kernel_size/id differ only (gzip-driven). Harness
   bootimg ok with DisplayDxe FD, 4 mismatches with
   SimpleFb; verify.py fd ok on chosen FD.
+- CAND29 built (2026-12-10, preparation): cand26
+  + regenerated ramdisk demo.plist off console.
+  Ramdisk abb3d0e4... (8388608 B, deterministic:
+  control run reproduced f7f620fd exactly; only
+  demo plist 2 lines changed, extracted proof
+  /dev/null x2 /dev/console x0). Payload a71-21
+  sha 6a0ec16f... loader/kernel/cmdline/identity
+  identical cand26. boot-phoenix29.img sha256
+  e46959bc9d2f829da15397ca32e00811d6e0626747c861
+  9e3d0944699f33291a (8558592 B), front/DTB
+  identical. Verify payload ok, bootimg ok.
+  NOT flashed: next safe incremental test after
+  cand26 outcome (kernel log should stay sole
+  screen until WS first frame).
