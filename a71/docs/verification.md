@@ -8446,3 +8446,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   splash state = per-display flag bit0 csel logic
   @0x7a00, no wait. Zero new cause. Disasm scratch
   deleted after record.
+- CAND9 COMPONENT INVENTORY re-measured this cycle:
+  boot-displaydxe9.img sha256 =
+  844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84dc
+  2954161b95b399 (8654848B); SILICIUM_UEFI.fd
+  a2fec53de853737cfa4c6dc0b907d979cbdd0c654e30faec05
+  bc54ba075db116 (3145728B); a71-5.payload 0f17af04
+  9ada517541c413eaca999b1556c33655dfc8f0d41c2b70cb601
+  a8c59; stock DTB a71-stock-dtb.dtb 451e5946f841fab9
+  ad8b65b16e328e03560c64001c4d5600bcac3d016a023c14
+  (388050B); BootShim.bin 3346506092b16984854fcb17d7
+  4b91ce76384a5507597e07ae0cef2803ce4bfd (464B).
+  verify.py fd --fd cand9 FD verdict ok (rerun this
+  cycle); verify.py bootimg --image cand9 --fd --
+  dtb stock verdict ok (rerun this cycle, appended
+  tree stock verbatim 451e5946). No rebuild, no
+  tree change except verification.md.
