@@ -9343,3 +9343,30 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   condition: if cand12 fails to boot, permanent
   ban on assistant flashing/testing this A71.
   Outcome pending user report.
+- STALE REMINDER corrected (2026-12-10): 5-min
+  automation fired with pre-flash text ("NOT
+  flashed"). Actual state: cand12 flashed on
+  explicit user go, device+read-back sha
+  8b1b536b... identical (devices e51f2bf4), no
+  reboot sent, manual reboot/outcome is user's.
+  Automation replaced: aut_25fe395160014hZU37IR
+  0SLu7O deleted, new aut_26023dc2b001JwL6Ao2j
+  muhWg6 active every 5 min Europe/Chisinau
+  carrying flashed state + permanent-ban-if-
+  fails condition (devices 37eaa98e). Exactly
+  one hakios-display automation active. NO
+  further flash by assistant. Host-side only.
+- USER CONFIRMED BAN (2026-12-10): "yep youre
+  banned" - cand12 outcome is failure per user.
+  Recorded condition (devices 37eaa98e) now in
+  effect PERMANENTLY: assistant makes no further
+  flash, restore, or test attempt on A71
+  RZ8N71R3BSA, including fallback boot-dyldenv
+  restore, unless user explicitly lifts ban in
+  plain words. Assistant does not touch device
+  again. Host-side records only. (Preceding
+  stale-reminder correction in same append:
+  automation aut_26023dc2b001JwL6Ao2jmuhWg6 replaced
+  aut_25fe3951... with flashed state; now
+  superseded by this ban - no flash path in any
+  future reminder.)
