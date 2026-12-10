@@ -7575,3 +7575,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   unknowable host-side; ours >= every plausible
   stock value, and SimpleFb-era FD with same Pcd
   booted on device.)
+- WATCHDOG INVENTORY stock vs cand9 FV: stock has
+  WatchdogTimer F099D67F (apriori 37), MetronomeDxe
+  4C6E0267 (7), QcomWDogDxe 040E1E61 (32, stock-only,
+  absent ours), ArmTimerDxe 49EA041E (8). Cand9 has
+  WatchdogTimer same GUID (36), MetronomeDxe (8),
+  ArmTimerDxe (9) - positions within 1, generic
+  EDK2 set (DXE.inc:10, APRIORI.inc:52). Only delta
+  = QcomWDogDxe MMIO pet driver absent ours.
+  ELIMINATED as hang cause: device-proven SimpleFb
+  FDs with identical watchdog set (no QcomWDogDxe)
+  completed full DXE+BDS+loader+kernel on this unit;
+  DisplayDxe adds only bounded ms-scale polls
+  (DSI PLL 150x100us class, GDSC 250) - orders below
+  any MSM watchdog window. Watchdog reset would
+  also reboot visibly, not black-hang.
