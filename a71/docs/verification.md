@@ -8923,3 +8923,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   4 RegisterFvBootOption calls, no loop
   (MsBootOptionsLib.c:478-488). No hang
   mechanism. Probes deleted after recording.
+- USB CONTROLLER INIT event (BootManager.c:60
+  signal in BeforeConsole) traced host-side:
+  GUID 1C0CFFCE-FC8D-4E44-8C78-9C9E5B530D36
+  (QcomPkg.dec:18); sole subscriber
+  UsbfnDwc3Dxe StartPhyEvent -> one
+  UsbfnPlatformPhyInit() call
+  (UsbfnDwc3Dxe.c:909-915,1004). GUID byte
+  hits: DisplayDxe/CPRDxe/ClockDxe = 0 each
+  (re-measured); cand12 FV = 2 (BootManagerLib
+  consumer + UsbfnDwc3 subscriber), proven
+  SimpleFb FV = 2 identical; UsbfnDwc3 name
+  hits 1==1. Subscriber binary PE32-identical
+  proven era. No delta hang mechanism.
