@@ -7400,3 +7400,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   hangs it; and cycle 23/37 prove all 8 publishers
   apriori-before in both chains anyway. No hang-by-
   locate mechanism exists on this path.
+- FUN_6c64/FUN_74ac LOOP AUDIT (llvm-objdump):
+  FUN_6c64 panel-info loops: 0x6fbc cmp x21,#0xf b.ls
+  max 16 iterations (entry-fill scan; first failure
+  exits via cbnz 0x6fec to epilogue), 0x7154 cmp
+  (w21-1)<=w20 b.ls loop bounded by panel mode-count
+  word w20 from embedded panel struct. Backedges to
+  0x6ff0 are joins to the shared epilogue (stack-
+  canary check cbnz ->0x715c fail, else restore+ret),
+  not loops. FUN_74ac: backward branches target 0x74d4
+  epilogue (restore+ret at 0x74ec); display-index
+  gates cmp w20,#2/#7 at 0x762c/0x74cc bound its work.
+  No unbounded loop in either entry callee.
