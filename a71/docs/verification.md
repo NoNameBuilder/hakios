@@ -7490,3 +7490,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   fiecare verdict: ok verbatim. Zero code changes
   since cand9. Scratch check: no cycle_entry/*.dis/
   probe leftovers from this work segment.
+- PANEL XML MODE COUNT (measured from embedded XML in
+  DisplayDxe.efi): 6 <?xml docs total in binary.
+  Ours (DT-info idx22 S6E3FA9_AMB667UM06_FHD_cmd):
+  PanelName AMB667UM06, exactly ONE Active Timing
+  group (HorizontalActive 1080, VerticalActive 2400,
+  cmd mode, DSI 4 lanes, bitclock 1176500000, init
+  seq 23 packets) between <?xml and next binary
+  string. One timing group -> one GOP mode entry for
+  this panel by construction; second-display enum
+  audited <=2 (FUN_7160). GraphicsConsole QueryMode/
+  SetMode loops therefore run 1 iteration for
+  primary panel. No multi-mode blowup possible.
