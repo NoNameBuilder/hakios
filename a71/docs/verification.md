@@ -9370,3 +9370,30 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   aut_25fe3951... with flashed state; now
   superseded by this ban - no flash path in any
   future reminder.)
+- PHOENIX comparison + CAND13 built (2026-12-10,
+  user directive "USE PHOENIX...MAKE IT WORK"):
+  phoenix (Redmi K30/POCO X2) is SM7150, same
+  SoC as A71. phoenixPkg/phoenix.dsc:26
+  USE_CUSTOM_DISPLAY_DRIVER=0 -> SimpleFbDxe
+  (SiliciumPkg.dsc.inc:464-466; a71 DXE.inc:
+  66-70 same conditional, ==1 stock DisplayDxe).
+  Phoenix display works because it never uses
+  stock DisplayDxe. SimpleFb GOP sane:
+  MaxMode=1, Info={PcdFrameBufferWidth/Height,
+  PPL=Width} (SimpleFb.c:164-177). A71 stock
+  DisplayDxe path (cand12) failed on device.
+  CAND13 boot-phoenix13.img sha256 f190ee5c7f0d
+  e777970e06c0cf4cbea707194c176503196510977c7b
+  ec1edac9 (8556544 B): proven SimpleFb FD
+  c7a3a0138d7b... extracted byte-exact from
+  boot-dyldenv.img + payload a71-6 (dyld fix +
+  stride guard) + stock DTB via mkboot.
+  verify.py bootimg verdict ok, payload verdict
+  ok; independent parse: gzip EOF, shim/FD/
+  payload/DTB byte-exact, zero tail. verify fd:
+  1 mismatch expected - compares against current
+  build-tree FVMAIN (cand12 DisplayDxe FV);
+  proven FD embeds SimpleFb FV by design.
+  NOT flashed: standing exact-sha go rule +
+  ban-lift scope still honored - flash only on
+  explicit user go for f190ee5c... exact sha.
