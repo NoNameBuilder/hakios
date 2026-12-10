@@ -9636,3 +9636,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   all entries EXACT. NOT flashed: awaiting
   explicit user go for 43aa2bc4 exact sha.
   Device currently in TWRP holding cand17.
+- CAND18 FLASHED (2026-12-10, user go): device
+  RZ8N71R3BSA TWRP. Host sha256 43aa2bc4f2d1
+  2fd2e62a3b596173140080659f4c2c805aca66c3a40
+  8746ffa57 (8558592 B) re-verified before
+  push. by-name/boot -> /dev/block/sda21,
+  67108864 B. Pushed /tmp/cand18.img (60.7
+  MB/s), device sha256 identical. dd
+  bs=1048576 conv=fsync 8558592 B, DD_EXIT=0,
+  sync. Read-back head sha256 identical
+  43aa2bc4... NO reboot sent. Payload a71-11:
+  kernel-only vs cand17 (loader e082e1bc...,
+  ramdisk17, cmdline/identity same as a71-10).
+  Outcome pending user manual reboot: ignition
+  preboot lookups, flipping lines / off-branch
+  diagnostic, post-fill scroll speed.
