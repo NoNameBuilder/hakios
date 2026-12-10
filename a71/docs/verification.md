@@ -9220,3 +9220,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Show()/Panel() entry points independently
   guarded (:3337-3339 return, :3356-3359 0x0).
   No code change.
+- GPU Show/Panel caller chain checked (host, this
+  cycle): only two callers of MiniIOMobileFramebuffer-
+  Show/Panel in xnu tree. BoardGPU.cpp
+  HakiosGPUUserClient::show (:1990-2041): Panel()
+  0x0 -> return SUCCESS no-op at :2012-2014 before
+  any alloc/copyin; request dims validated
+  (:1997-2000), copy loops bounded by rows/
+  columns (:2029-2034). adreno.c step_frame
+  (:2922, steps[] table :4029-4034, gated by
+  cx_ready/core_runs :2926): calls Show at :2978
+  but Show itself returns on base0/depth!=32
+  (MiniIOMobileFramebuffer.cpp:3337-3339) with
+  no deref; only its log line overclaims.
+  Neither path hangs or faults under cand12
+  zeroed video. No code change.
