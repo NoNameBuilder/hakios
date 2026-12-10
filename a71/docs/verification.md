@@ -8703,3 +8703,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   ONLY by PCD values {4096,1080} in PcdDxe DB
   by construction. Suite file count now 69
   (68 + cand911_pcd_diff_test.py).
+- FULL HOST SUITE #9 (2026-12-10, after
+  pcd_maxmode + cand911 harnesses added):
+  OK=69 FAIL=0 verbatim (65 *_audit_test.py
+  + display_candidate_diff + cand78_fd_diff
+  + simplefb_cand9_diff + cand911_pcd_diff).
+  Zero code changes since cand11 build
+  (fa0c6756); docs-only commits since.
+  Cand11 sha a8d4b927... unchanged, NOT
+  flashed, awaiting explicit user go.
+  SetMode(0) residual from automation text
+  superseded by 4ccdb684 (host-provable
+  success); sole remaining unknown =
+  runtime MDP hardware behaviour on second
+  init (bounded polls audited rounds 1-33).
