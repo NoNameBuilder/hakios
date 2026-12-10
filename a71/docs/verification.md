@@ -9318,3 +9318,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   initialize_screen no-video branch (:278-280).
   PE_init_iokit scale read (:326) = 1. No code
   change.
+- USER CONDITION recorded verbatim (2026-12-10):
+  "if this one boot img fails i am permanently
+  banning you from flashing or testing on my a71"
+  Effect: candidate 12 (8b1b536b...) still NOT
+  flashed, flash only on explicit user go for
+  that exact sha. If user reports cand12 fails
+  to boot, assistant makes NO further flash or
+  device-test attempt on the A71 (RZ8N71R3BSA) -
+  permanent, no fallback-restore flash either
+  unless user explicitly lifts it. Host-side
+  work only until then.
