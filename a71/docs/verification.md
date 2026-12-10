@@ -7484,3 +7484,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   apriori idx45 ours -> dispatched in apriori drain
   by list, FV pos irrelevant; entry device-proven
   in SimpleFb FDs. No dispatch-timing suspect left.
+- FULL HOST SUITE RE-RUN #3 (2026-12-10, after
+  stock_fv publisher-position + apriori-inversion
+  harness extensions): 65 harness-uri, OK=65 FAIL=0,
+  fiecare verdict: ok verbatim. Zero code changes
+  since cand9. Scratch check: no cycle_entry/*.dis/
+  probe leftovers from this work segment.
