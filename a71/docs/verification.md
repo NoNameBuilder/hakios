@@ -8230,3 +8230,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
 - Cand9 sha256 re-measured unchanged:
   844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84dc2954161b95b399.
   No tree changes this cycle except verification.md.
+- GRAPHICSCONSOLE GLYPH/CURSOR tail closed:
+  DrawUnicodeWeightAtCursorN (:1604-1683) = allocs
+  fail-soft + ONE HiiFont->StringToImage call,
+  Count <= MaxColumn from OutputString glyph loop.
+  FlushCursor (:1699+): CursorVisible false ->
+  instant return; else loops PosY<EFI_GLYPH_HEIGHT
+  (19) x PosX<EFI_GLYPH_WIDTH (8) fixed, two Blt
+  calls with fixed 8x19 rects - Blt bounds-checked
+  per 45be4c03. HiiDatabaseDxe Font.c
+  HiiStringToImage loops measured: while(*StringPtr)
+  / Index<StrLength / RowIndex<MaxRowNum /
+  LineWidth+BltX<Image->Width - all string/image
+  bounded, no counterless wait. Same HiiDatabase
+  binary in device-proven SimpleFb FD. Console
+  text path Start->SetMode->OutputString->Glyph->
+  Blt now fully bounded host-side.
