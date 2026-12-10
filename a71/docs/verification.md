@@ -8717,3 +8717,53 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   success); sole remaining unknown =
   runtime MDP hardware behaviour on second
   init (bounded polls audited rounds 1-33).
+- NEW BLOCKER found host-side (this cycle):
+  cand11 would fault in kernel even after
+  firmware loop fix. Loader SCREEN.stride =
+  GOP PixelsPerScanLine*4; DisplayDxe external
+  Info PPL slot = entry dword7 = mask0 (qwords
+  @0x2a640 dwords {0xff0000,0xff00,0xff,0}
+  re-measured) = 0. run.c filled boot_args
+  video v_rowBytes=0, v_width=4096,
+  v_height=1080. Kernel consumers traced:
+  initialize_screen (video_console.c:2886)
+  newMapSize=round_page(v_height*v_rowbytes)
+  =0 (v_length never copied in PE_init_platform
+  pe_init.c:464-475, stays 0); io_map size 0
+  maps nothing (io_map.c:76,92-101); first
+  vc glyph write faults. arm_vm_init.c:2282
+  FB reserve also 0. Prior "SCREEN read-only"
+  claim missed run.c ba->video (this cycle
+  correction). ExitBootServices also checked:
+  loader never calls it (declaration only
+  efi.h:67, zero call sites loader.c/src) -
+  DisplayDxe ExitBoot profile unreachable.
+- FIX (hakios run.c): ba video block guarded
+  SCREEN.base!=0 && SCREEN.stride!=0. Stride 0
+  -> zeroed video block -> kernel serial
+  fallback (video_console.c:2858-2864 no-video
+  path; MiniIOMobileFramebuffer.c:818 graceful
+  no-framebuffer). No invented geometry.
+  Loader ConOut display unchanged. Loader
+  rebuilt (A71 LOG_PARTITION flags, existing
+  identity.h kept): 66b881cf..., 94720B,
+  LOADER_START/ALIVE present, utf16 boot x2.
+- CANDIDATE 12 boot-displaydxe12.img sha256
+  8b1b536b532836a507ed891bbd1e7722b48d9cac2bfcd58d169232aba6d12425
+  (8654848B = cand11 FD b6444955 unchanged +
+  payload a71-6 d446fdde... only loader entry
+  swapped vs a71-5, kernel/cmdline/identity/
+  ramdisk byte-identical round-trip asserted +
+  stock DTB): verify.py fd verdict ok,
+  verify.py bootimg verdict ok, verify.py
+  payload (explicit paths) verdict ok.
+  Canonical hakios build/images/a71/a71.payload
+  refreshed on disk to a71-6 (gitignored).
+  pcd_maxmode_audit_test.py extended cand12
+  pair-once check verdict ok. Targeted ok:
+  displaydxe/mkboot/stock_fv/simplefb_cand9/
+  cand78_fd_diff/display_candidate_diff/
+  cand911_pcd_diff. CAND11 SUPERSEDED (kernel
+  FB fault), DO NOT FLASH cand11. Cand12 NOT
+  flashed - explicit user go for cand12 sha
+  8b1b536b... required.
