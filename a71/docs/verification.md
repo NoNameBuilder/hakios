@@ -10243,3 +10243,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   First proof needed: flipping-off log line
   values from a cand19+ boot echo. Gate
   reconciliation audit delegated.
+- CONSOLE ROUTING FIX (2026-12-10): mkjobs.py
+  job StandardOut/ErrorPath /dev/console ->
+  /dev/null (hakios ba4da163; named + --rest
+  jobs). launchd fd2 stays console; os_log/ASL
+  unchanged; bare stdout/stderr dropped by
+  design. No qualifying writable log file exists
+  in-repo (checked varskel/init mounts). Mirror
+  in hakios-devices/userland + hand plists
+  completeness delegated. Needs userland plist
+  regen + ramdisk repack for device (no kernel
+  rebuild). Cand28 = cand26 kernel/loader +
+  regenerated ramdisk with this fix, combined
+  with fb_direct test decision after cand26
+  outcome + flipStart gate verdict.
