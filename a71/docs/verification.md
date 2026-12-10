@@ -7654,3 +7654,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   transfers underneath cannot deadwait here.
   Publisher downstream series now: I2C, TLMM,
   PMIC, SPMI census-clean.
+- SMEMDXE WHOLE-FILE BACKEDGE CENSUS (5978 insns, 55
+  backedges): 19 cmp-imm, 11 cmp-reg, 2 test-and.
+  All 23 no-counter-near are plain `b` joins -
+  ZERO conditional backedges without cmp/test/
+  subs within 14 insns. No counterless poll in
+  SmemDxe; DisplayDxe/CPR SMEM item reads
+  downstream cannot deadwait inside SmemDxe
+  (consistent with cycle-aaaabfc6 entry proof over
+  APRIORI-proven boots). Publisher downstream
+  series now: I2C, TLMM, PMIC, SPMI, SMEM clean.
