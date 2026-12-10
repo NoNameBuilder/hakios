@@ -7664,3 +7664,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (consistent with cycle-aaaabfc6 entry proof over
   APRIORI-proven boots). Publisher downstream
   series now: I2C, TLMM, PMIC, SPMI, SMEM clean.
+- CHIPINFODXE WHOLE-FILE BACKEDGE CENSUS (7830 insns,
+  75 backedges): 23 cmp-imm, 13 cmp-reg, 3 test-and,
+  2 subs-counter. All 34 no-counter-near are plain
+  `b` joins (29 counted plain in second pass, rest
+  carry subs in broader window) - ZERO conditional
+  backedges without cmp/test/subs within 14 insns.
+  No counterless poll in ChipInfoDxe; DAL dev
+  0x200006f fuse reads downstream (CPR DAT_d4f4,
+  DisplayDxe FUN_15664 case5) cannot deadwait
+  inside ChipInfoDxe. Publisher downstream series
+  now: I2C, TLMM, PMIC, SPMI, SMEM, CHIPINFO clean;
+  PlatformInfoDxe remains.
