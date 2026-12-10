@@ -10278,3 +10278,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   / no clock / fetches-not-framebuffer / success
   frames shown through pipe). FD-swap cand28
   build delegated (host only, no flash).
+- CONSOLE ROUTING COMPLETE (2026-12-10): hakios
+  common authoritative for A71 payload (devices
+  userland mirror does not feed it; sync via
+  common->devices merge). Hand plists demo/wifi/
+  thermald/varstore /dev/console->/dev/null
+  (hakios f144195e). demo.plist ships in A71
+  small image. Ramdisk regen delegated:
+  mk-ramdisk-userdata.py + repack-userdata.py
+  -> cand29 payload candidate (no kernel rebuild).
