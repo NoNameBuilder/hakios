@@ -10673,3 +10673,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (loader VA->PA for secondary-entry DT prop) +
   restored loader-entry use in kernel. Loader PA
   mechanism inspection delegated parent-inline.
+- CAND39 built (2026-12-10, prep, NOT flashed):
+  cand38 + cpus=8 single byte. Image sha256
+  7bbd4ba59a03702f13c898741587de21cdfe7561cc03e687c71452a04ecc29fc
+  Verify ok x2. Next-step superseded by cand40
+  diagnostic (cand38 froze after returned 0).
+- LOADER ENTRY VA (2026-12-10, host objdump):
+  loader.efi .text VMA 0xa1001000, .reloc present:
+  runtime address is load-relocated VA. DT
+  hakios,secondary-entry passes that VA; PA only
+  if UEFI identity-maps. Trampoline SMC hang vs
+  direct-entry freeze remain separate suspects.
+- CAND40 delegated: poll-loop stage screen prints
+  + bounded GICR_WAKER spin (gic_v3_irq.c:536).
