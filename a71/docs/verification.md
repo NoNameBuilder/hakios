@@ -7879,3 +7879,22 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (stock idx63 after Display vs cand9 idx46)
   cannot deadwait in own code at either slot;
   PE32 identical stock all four.
+- USBPWRCTRLDXE CENSUS (5494 insns, 55
+  backedges): 20 cmp-imm, 4 cmp-reg, 1
+  subs-counter, 1 test-and; 25 plain-b joins -
+  ZERO conditional without counter.
+  QCOMCHARGERDXE CENSUS (4814 insns, 46
+  backedges): 17 cmp-imm, 6 cmp-reg, 1
+  subs-counter, 1 test-and; 17 plain-b joins -
+  ZERO conditional without counter.
+  CHARGEREXDXE CENSUS (5204 insns, 50
+  backedges): 17 cmp-imm, 3 cmp-reg, 3 test-and,
+  1 subs-counter; 21 plain-b joins - ZERO
+  conditional without counter. VIB CENSUS
+  (4343 insns, 37 backedges): 14 cmp-imm, 3
+  cmp-reg, 1 test-and; 19 plain-b joins - ZERO
+  conditional without counter. Pre-Display
+  power/charger entries (stock 51/52/53,
+  cand9 49/50/51) plus ours-only apriori Vib
+  (45, device-proven slot) cannot deadwait in
+  own code; PE32 identical stock where present.
