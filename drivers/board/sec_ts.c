@@ -22,7 +22,8 @@
  *              it works on. A chip that comes up in boot mode (0x10) is said to and not used
  *
  * Timings: 10 ms after the supplies before the first read, then an identity read every 100 ms for a
- * second; the event stack is looked at 125 times a second.
+ * second; the interrupt line is looked at 125 times a second, and the event stack is read when the
+ * line is low -- and every 80 ms anyway, in case it never says.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -79,7 +80,8 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_ACTION_MOVE              2
 #define SEC_TS_ACTION_RELEASE           3
 
-#define POLL_MS                 8       /* the event stack is read 125 times a second */
+#define POLL_MS                 8       /* the interrupt line is looked at 125 times a second */
+#define POLL_FALLBACK_MS        80      /* ... and the event stack is read anyway this often */
 #define SUPPLY_SETTLE_MS        10
 #define IDENTITY_TRIES          10
 #define IDENTITY_GAP_MS         100
@@ -615,22 +617,26 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 		return;
 	}
 	__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
-	say("sec_ts: touch screen ready, %u x %u, %u fingers; the event stack is read every %u ms\n", panel_x, panel_y, contacts,
-	    POLL_MS);
+	say("sec_ts: touch screen ready, %u x %u, %u fingers; the event stack is read when its line is low, and every %u ms anyway\n",
+	    panel_x, panel_y, contacts, POLL_FALLBACK_MS);
 	for (unsigned tick = 1;; tick++) {
 		__atomic_store_n(&busy, true, __ATOMIC_SEQ_CST);
 		if (__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 			__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 			break;
 		}
-		if (!read_events()) {
-			if (seen.failures >= TROUBLE_READS) {
-				say("sec_ts: %u reads in a row failed: the polling ends\n", seen.failures);
-				__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
-				break;
+		/* (the line low says a report waits, so the stack is read now; every fallback tick it
+		 * is read anyway, in case a pulse was missed between looks or the line never says) */
+		if (!gpio_get(PIN_INT) || tick % (POLL_FALLBACK_MS / POLL_MS) == 0) {
+			if (!read_events()) {
+				if (seen.failures >= TROUBLE_READS) {
+					say("sec_ts: %u reads in a row failed: the polling ends\n", seen.failures);
+					__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
+					break;
+				}
+			} else {
+				seen.failures = 0;
 			}
-		} else {
-			seen.failures = 0;
 		}
 		__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 		if (tick % (60 * 1000 / POLL_MS) == 0) {

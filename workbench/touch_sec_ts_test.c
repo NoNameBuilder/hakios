@@ -9,7 +9,9 @@
  * powers and writes nothing; the bring-up's order (DVDD's five registers, then AVDD, then the chip);
  * one finger down, moved and lifted with its exact positions; several fingers; an empty stack; an
  * event that is not one and an overflow, both cleared; the two bus pins the other way round; a chip
- * that stops answering; and the run's end (hakios_sec_ts_quiesce()).
+ * that stops answering; the run's end (hakios_sec_ts_quiesce()); and that the event stack is read
+ * only when the interrupt line is low, with a late assertion delivered within a tick and a stuck-high
+ * line still delivered by the 80 ms fallback.
  *
  *   touch_sec_ts_test SCENARIO      one scenario a process: the driver keeps its state in statics
  */
@@ -140,6 +142,7 @@ static uint8_t staged[64][16];
 static volatile unsigned staged_events;         /* how many 16-byte events the chip has for the next read */
 static volatile unsigned staged_bytes;          /* how many of their bytes have been read */
 static bool hung;                               /* it stops acknowledging */
+static volatile unsigned event_bytes;           /* bytes of the event stack read (16 to a read) */
 
 static void
 note_write(uint8_t reg __unused, uint8_t value __unused)
@@ -154,6 +157,7 @@ chip_read(uint8_t reg)
 	if (reg != REG_EVENT) {
 		return device.reg[reg];
 	}
+	event_bytes++;
 	events = staged_events;
 	at = staged_bytes;
 	if (at / 16 >= events) {
@@ -250,7 +254,7 @@ static int failures;
 #define AVDD_AS_FOUND   (1u)                    /* the analog supply's switch: an input, pulled down (off) */
 
 static uint32_t cfg_found[PINS], io_found[PINS];
-static unsigned avdd_pin;
+static unsigned avdd_pin, int_pin;
 
 static void
 phone(const char *name)
@@ -266,6 +270,7 @@ phone(const char *name)
 	}
 	tlmm_model_at(b->pins.tlmm);
 	avdd_pin = (unsigned)b->touch_i2c.analog_enable;
+	int_pin = (unsigned)b->touch_i2c.interrupt;
 	model.cfg[I2C_DEVICE_SDA] = model.cfg[I2C_DEVICE_SCL] = BUS_AS_FOUND;
 	model.cfg[b->touch_i2c.interrupt] = INPUT_AS_FOUND;
 	model.cfg[avdd_pin] = AVDD_AS_FOUND;
@@ -286,6 +291,8 @@ phone(const char *name)
 	hung = false;
 	staged_events = 0;
 	staged_bytes = 0;
+	event_bytes = 0;
+	model.input[int_pin] = false;       /* (the line low: a report waits, as the old scenarios stage them) */
 	pmic_writes = 0;
 	memset(pmic, 0, sizeof(pmic));
 	pmic_present = true;
@@ -331,6 +338,13 @@ stage_one_finger(void)
 	event(1, ACTION_PRESS, 540, 1170, 2);   /* (all three in one poll, its counts saying so) */
 	event(1, ACTION_MOVE, 600, 1300, 1);
 	event(1, ACTION_RELEASE, 700, 1500, 0);
+}
+
+/* what is outside on the interrupt pin: high says no report waits, low says one does */
+static void
+int_line(bool high)
+{
+	model.input[int_pin] = high;
 }
 
 /* the five registers, in the order board/sec_ts.c writes them */
@@ -554,6 +568,70 @@ the_bus_is_given_back_at_the_end(void)
 	return failures != 0;
 }
 
+static int
+an_idle_high_line_reads_no_events(void)
+{
+	unsigned before;
+
+	phone("phone-sec");
+	fake_delay_divisor = 1;         /* (this scenario counts in the driver's own milliseconds) */
+	int_line(true);
+	begin();
+	before = event_bytes;
+	usleep(40000);                  /* (some 5 ticks, before the first fallback tick) */
+	CHECK(posts == 0, "%u posts with the line high", posts);
+	CHECK(event_bytes == before, "%u event bytes read while the line stayed high", event_bytes - before);
+	usleep(200000);                 /* (240 ms in all: the fallback ticks alone read, not every tick) */
+	CHECK(event_bytes > before && event_bytes - before <= 5 * 16,
+	    "%u event bytes in 240 ms idle (the 80 ms fallback alone, not the 125/s poll)", event_bytes - before);
+	CHECK(posts == 0, "%u posts from an empty stack", posts);
+	return failures != 0;
+}
+
+static int
+a_late_line_delivers_within_a_tick(void)
+{
+	uint64_t asserted;
+
+	phone("phone-sec");
+	fake_delay_divisor = 1;         /* (this scenario counts in the driver's own milliseconds) */
+	int_line(true);
+	begin();
+	event(1, ACTION_PRESS, 540, 1170, 0);
+	usleep(24000);                  /* (staged but not read: the line is high and no fallback is due yet) */
+	CHECK(posts == 0, "%u posts while the line was still high", posts);
+	asserted = real_ns();
+	int_line(false);
+	WAIT_FOR(posts >= 1, 500);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+	if (posts >= 1) {
+		CHECK(posted[0].t >= asserted && posted[0].t - asserted <= 40000000ULL, "delivered %llu ms after the line went low (one 8 ms tick, plus the read)",
+		    (unsigned long long)((posted[0].t - asserted) / 1000000));
+	}
+	return failures != 0;
+}
+
+static int
+a_stuck_high_line_still_delivers_on_the_fallback(void)
+{
+	uint64_t staged_at;
+
+	phone("phone-sec");
+	fake_delay_divisor = 1;         /* (this scenario counts in the driver's own milliseconds) */
+	int_line(true);
+	begin();
+	staged_at = real_ns();
+	event(1, ACTION_PRESS, 540, 1170, 0);   /* (the line never goes low) */
+	WAIT_FOR(posts >= 1, 500);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+	CHECK(model.input[int_pin], "the line stayed high");
+	if (posts >= 1) {
+		CHECK(posted[0].t >= staged_at && posted[0].t - staged_at <= 160000000ULL, "delivered %llu ms after staging (the 80 ms fallback, plus slack)",
+		    (unsigned long long)((posted[0].t - staged_at) / 1000000));
+	}
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -567,6 +645,9 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "the_pins_the_other_way_round", the_pins_the_other_way_round },
 	{ "a_chip_that_stops_answering", a_chip_that_stops_answering },
 	{ "the_bus_is_given_back_at_the_end", the_bus_is_given_back_at_the_end },
+	{ "an_idle_high_line_reads_no_events", an_idle_high_line_reads_no_events },
+	{ "a_late_line_delivers_within_a_tick", a_late_line_delivers_within_a_tick },
+	{ "a_stuck_high_line_still_delivers_on_the_fallback", a_stuck_high_line_still_delivers_on_the_fallback },
 };
 
 int
