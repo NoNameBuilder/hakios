@@ -9264,3 +9264,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   exists under cand12 while FB start cleanly
   returns false. No ordering dependence, no
   hang. No code change.
+- INITIALIZE_SCREEN no-video branch re-read fresh
+  (video_console.c:2799-2907): under cand12 zeroed
+  boot_vinfo, copies at :2815-2818 are all 0,
+  newVideoVirt=0 (:2845), physaddr=0&~3 (:2849).
+  Branch :2858 (!newVideoVirt && !v_physaddr)
+  taken: depth forced 0 (:2860), serial switch,
+  gc flags set. The ONLY map call
+  (ml_io_map_unmappable :2889) and v_offset add
+  (:2892) sit in the else branch (:2865-2893),
+  unreachable with zeroed video - cand11 fault
+  chain closed at source. No code change.
