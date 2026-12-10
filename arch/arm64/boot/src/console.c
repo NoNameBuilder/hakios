@@ -62,6 +62,9 @@ console_fullscreen(void)
 static void
 console_clear(void)
 {
+	if (screen_quiet) {
+		return;	/* (USB mode: the screen is left to the kernel, as put_char leaves it) */
+	}
 	if (ST->con_out != NULL && ST->con_out->clear_screen != NULL) {
 		ST->con_out->clear_screen(ST->con_out);
 	}

@@ -811,6 +811,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 
 	/* --- the kernel came back ------------------------------------------- */
+	if (kernel_mpidr == this_mpidr && checkpoint != CHECKPOINT_SELFTEST) {
+		/* (same-core return: the kernel's glyphs are still on screen; an other-core run cleared in run_on_other_cpu()) */
+		console_clear();
+	}
 	wdt_set_ms(WDT_BITE_MS);
 	hc_take_back("the kernel came back");   /* before anything here touches the storage */
 	if (hc_known) {
