@@ -10560,3 +10560,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Harness ok rerun. Cand36 prep delegated:
   cand35 kernel + cmdline cpus=8 (next step
   after cand34 readout). Device still hung.
+- CAND36 built (2026-12-10, preparation): cand35
+  + cmdline cpus=1->cpus=8 single byte. Kernel
+  5bc6fb3a... (slice A+B+diagnostic) unchanged;
+  only cmdline entry changed. Image
+  boot-phoenix36.img sha256
+  d51ce812f3580561229a694d4b0921007569408670a54afbea3eefdfc69d3f2e
+  Payload a71-28 391bf512... Verify ok x2. NOT
+  flashed: pending cand34 readout (SMC hang
+  blocks cpus=8 until fixed). Audit delegated.
