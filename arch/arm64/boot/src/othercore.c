@@ -395,10 +395,8 @@ kernel_log_believable(const struct kernel_live *live, uint64_t slide)
 	for (unsigned i = 0; i < 4; i++) {
 		uint64_t pa = fields[i];
 
-		if (pa > UINT64_MAX - slide) {
-			return 0;
-		}
-		pa += slide;
+		/* kernel VA + slide wraps to PA by design (run.c vert->phys slide) */
+		pa = fields[i] + slide;
 		if (pa < win_base || pa - win_base >= ram_size) {
 			return 0;
 		}
@@ -424,6 +422,10 @@ log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 		print("the kernel's log is described as %x + %x bytes: not believed, not handed over\n", live->log_head, live->log_ring);
 		return;
 	}
+	flush_dcache((uint64_t)(uintptr_t)(live->log_len + slide), (uint64_t)(uintptr_t)(live->log_len + slide) + 8);
+	flush_dcache((uint64_t)(uintptr_t)(live->log_ring_at + slide), (uint64_t)(uintptr_t)(live->log_ring_at + slide) + 8);
+	flush_dcache((uint64_t)(uintptr_t)(live->log_wrapped + slide), (uint64_t)(uintptr_t)(live->log_wrapped + slide) + 8);
+	flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + live->log_head + live->log_ring);
 	len = *(volatile uint32_t *)(live->log_len + slide);
 	ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
 	if (*(volatile uint8_t *)(live->log_wrapped + slide) && ring_at < live->log_ring) {
