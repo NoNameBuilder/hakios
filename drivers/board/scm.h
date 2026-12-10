@@ -21,7 +21,10 @@
 #define SCM_PAS_AUTH_AND_RESET  SCM_CALL(2, 5)
 #define SCM_PAS_SHUTDOWN        SCM_CALL(2, 6)
 #define SCM_PAS_IS_SUPPORTED    SCM_CALL(2, 7)
+#define SCM_IO_READ             SCM_CALL(5, 1)          /* Linux scm_qcpe.c: SCM_SVC_IO (5), SCM_IO_READ (1) */
+#define SCM_IO_WRITE            SCM_CALL(5, 2)          /* Linux scm_qcpe.c: SCM_SVC_IO (5), SCM_IO_WRITE (2) */
 #define SCM_ONE_VALUE           1                       /* the word describing the arguments: one, a plain number */
+#define SCM_TWO_VALUES          2
 #define SCM_THREE_VALUES        3
 #define SCM_VALUE_AND_BUFFER    (2 | 2 << 6)            /* two: a number, and the address of memory it may read and write */
 #define SCM_INTERRUPTED         1                       /* a call that was preempted says so, and is made again so */
@@ -82,6 +85,35 @@ hakios_scm_call(uint64_t function, uint64_t arguments, uint64_t first, uint64_t 
 		status = hakios_scm_once(function, arguments, first, second, third, answer);
 	}
 	return status;
+}
+
+/*
+ * A word of memory TrustZone owns, read or written through SCM (Linux scm_qcpe.c's scm_io_read() /
+ * scm_io_write(), both scm_call2_atomic: the fast, 64-bit SiP call -- SCM_FAST | SCM_64 | SCM_SIP
+ * over SCM_IO_READ / SCM_IO_WRITE above -- with SCM_ARGS(1) / SCM_ARGS(2): one plain number, the
+ * address; two, the address and the value). TrustZone's status (0: done); a read that is not done
+ * leaves *value alone.
+ */
+static inline int
+hakios_scm_io_read(uint64_t address, uint32_t *value)
+{
+	uint64_t answer = 0;
+	int status = hakios_scm_call(SCM_FAST | SCM_64 | SCM_SIP | SCM_IO_READ, SCM_ONE_VALUE, address, 0, 0,
+	    &answer);
+
+	if (status == 0) {
+		*value = (uint32_t)answer;
+	}
+	return status;
+}
+
+static inline int
+hakios_scm_io_write(uint64_t address, uint32_t value)
+{
+	uint64_t answer = 0;
+
+	return hakios_scm_call(SCM_FAST | SCM_64 | SCM_SIP | SCM_IO_WRITE, SCM_TWO_VALUES, address, value, 0,
+	    &answer);
 }
 
 #endif /* _HAKIOS_SCM_H */
