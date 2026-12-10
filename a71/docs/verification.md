@@ -10156,3 +10156,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   bootimg ok. NOT flashed: test only after
   cand26 outcome, awaiting explicit user go
   for fffbf48a exact sha at that time.
+- CAND26 FLASHED (2026-12-10): user go given
+  for cand26 e218f0a3... Flash via TWRP adb
+  per boot-test.sh flash() pattern: serial
+  RZ8N71R3BSA recovery, model a71, boot
+  /dev/block/sda21 (64 MiB >= 8558592 B).
+  adb push to /tmp, on-device sha256 matched,
+  dd bs=1M + sync, readback sha256 identical
+  e218f0a3... verified, temp removed. No reboot
+  sent by assistant. Awaiting user manual
+  reboot outcome: scrolltiming lines, scroll
+  speed post-fill, echoed log single-layer,
+  presenter fps with fb_filter=0/fb_threads=1,
+  launchd panic text.
