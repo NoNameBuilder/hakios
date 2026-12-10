@@ -10654,3 +10654,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   AFFINITY_INFO strings 1x each. Harness ok.
   Flash integrity already proven by device-side
   push sha + readback sha identical at dd time.
+- CAND38 OUTCOME (2026-12-10, user report):
+  psci CPU_ON cpu 1 (MPIDR 0x600) entry
+  0xf7572000 context 0x0 -> firmware, then
+  returned 0. DIRECT kernel entry works at SMC
+  level; loader trampoline entry was the hang
+  (AFFINITY_INFO=1 off + conduit ok already proven).
+  Awaiting: cpu1 registered / has-not-joined
+  timeout / boot continues. Cand39 prep (cpus=8
+  on cand38 kernel) delegated host-side.
