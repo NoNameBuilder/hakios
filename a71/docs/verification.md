@@ -10849,3 +10849,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   render threads; and/or a secondary spins (b .)
   showing active forever. Presenter threading
   audit delegated host-only.
+- PRESENTER THREAD AUDIT (2026-12-10, host-only):
+  fb_threads default 4 (MiniIOMobileFramebuffer
+  .cpp:194), clamp 1..8 else 1 (:861). Our cmdline
+  fb_threads=1 => presenter alone, zero helpers
+  spawned (:866-873). Helpers never take fLock;
+  deadlock-free by construction. Caveat: if MDP
+  scanout bypass active, presenter draws zero
+  pixels and fb_threads is irrelevant (backboardd
+  CA render not in tree, undecidable here).
+  CAND43 design: cand42 minus fb_threads=1 token
+  (default 4 drawers). Cmdline-only change.
