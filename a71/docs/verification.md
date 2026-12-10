@@ -8429,3 +8429,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   user go remains the decisive experiment - host
   cannot substitute for it. Probe deleted after
   record; abl-fvmain.bin evidence kept on disk.
+- DISPLAYDXE SPLASH print sites traced (llvm-objdump
+  this cycle, adrp+add refs to 0x2c86b enabled /
+  0x2c84b disabled): site1 @0x7ab0 in FUN@0x79a8
+  (MDPExitBoot profile): display loop cmp x19,#3
+  b.ne bounded <=3, per-display calls 0x77e8/0x6ba4
+  fail-soft print+continue, then cbz x24 selects
+  enabled/disabled string -> print thunk 0xaec8 ->
+  fallthrough epilogue. No RenderSplashScreen call
+  on this path; splash DT strings belong to dead
+  SetProperty path (81a5be58). Site2 @0x16e28:
+  print + return 5 epilogue. FUN@0x79a8 runs at
+  ExitBootServices (loader->kernel hand-off), i.e.
+  AFTER LOADER_START/ALIVE markers - cannot be
+  pre-loader hang cause in any candidate. MDPLib
+  splash state = per-display flag bit0 csel logic
+  @0x7a00, no wait. Zero new cause. Disasm scratch
+  deleted after record.
