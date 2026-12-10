@@ -239,7 +239,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	ba->memSizeActual = win_size - PANIC_LOG_RESERVE;
 	ba->topOfKernelData = top;
 	/* any display the firmware has set up: the phone's panel, or QEMU's ramfb */
-	if (SCREEN.base != 0) {
+	if (SCREEN.base != 0 && SCREEN.stride != 0) {
 		/*
 		 * v_display is how iBoot says "graphics mode": the kernel then keeps
 		 * its text off the screen. A verbose boot (-v) wants the text.
