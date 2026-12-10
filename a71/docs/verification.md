@@ -10838,3 +10838,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   common pushed 4e77fac5..939e1432 (90 commits),
   hakios-devices devices pushed ce1004d1..58bb90d8
   (446 commits) to NoNameBuilder/hakios. Both ok.
+- CAND42 OUTCOME (2026-12-10, user report,
+  corrections): (1) LOGS ARE ON SEPARATE SCREENS
+  (user-visible truth; retract same-log claim).
+  Assistant had done nothing about the separate-
+  screens issue. (2) User saw cpu 6 (cred) still
+  constantly active, but software render uses
+  ONLY 1 core despite cpus=8. Suspect host-side:
+  cmdline fb_threads=1 (our tunable) caps presenter
+  render threads; and/or a secondary spins (b .)
+  showing active forever. Presenter threading
+  audit delegated host-only.
