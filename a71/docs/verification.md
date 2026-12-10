@@ -10647,3 +10647,10 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Awaiting user manual reboot: AFFINITY_INFO 1,
   CPU_ON entry==context (kernel PA) ctx 0, CPU_ON
   returned line?, cpu 1 registered / not joined.
+- CAND38 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only, completed after flash):
+  YES = cand37 + kernel-only swap (49f67332...).
+  Front/DTB/entries identical except kernel.
+  AFFINITY_INFO strings 1x each. Harness ok.
+  Flash integrity already proven by device-side
+  push sha + readback sha identical at dd time.
