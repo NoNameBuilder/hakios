@@ -7692,3 +7692,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   census-clean; every synchronous call
   DisplayDxe makes into another driver is
   loop-bounded host-side.
+- DALSYSDXE WHOLE-FILE BACKEDGE CENSUS (24942 insns,
+  80 backedges): 28 cmp-imm, 17 cmp-reg, 1 test-and,
+  2 subs-counter. All 32 no-counter-near are plain
+  `b` joins - ZERO conditional backedges without
+  cmp/test/subs within 14 insns. No counterless
+  poll in DAL core; CPRDxe DAL DEPEX dispatch and
+  all DAL device calls (ChipInfo dev 0x200006f,
+  Clock ops) underneath cannot deadwait inside
+  DALSYSDxe. Synchronous-callee census series now
+  covers every driver DisplayDxe/CPRDxe call into
+  during entry: Display, CPR, Clock, I2C, TLMM,
+  Pmic, SPMI, Smem, ChipInfo, PlatformInfo, DAL.
