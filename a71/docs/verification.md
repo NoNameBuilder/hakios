@@ -7616,3 +7616,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   counterless hardware poll in I2CDxe either - the
   synchronous transfer DisplayDxe tail-calls
   cannot deadwait in its own code.
+- TLMMDXE WHOLE-FILE BACKEDGE CENSUS (5958 insns, 60
+  backedges): 22 cmp-imm, 7 cmp-reg, 4 test-and,
+  2 subs-counter; 25 no-counter-near all plain
+  `b` joins to shared blocks. The three close-
+  backward conditional suspects are compiler
+  memcpy/memset inners: dc zva loop @0x4be8
+  (subs x1,x7 b.hs), 0x40-byte copy loops
+  @0x4d10/@0x4dbc (subs x2,#0x40 b.hi) - all
+  size-counter bounded. No counterless poll in
+  TLMMDxe; DisplayDxe GPIO/TLMM config calls
+  downstream cannot deadwait inside TLMMDxe.
+  Same census method as I2CDxe (cycle 56).
