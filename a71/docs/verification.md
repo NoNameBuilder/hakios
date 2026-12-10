@@ -9651,3 +9651,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Outcome pending user manual reboot: ignition
   preboot lookups, flipping lines / off-branch
   diagnostic, post-fill scroll speed.
+- CAND18 LOGS PULLED (2026-12-10, read-only
+  from TWRP on user "in twrp"): staged sha
+  c6842bb8... BYTE-IDENTICAL to staged15.log
+  (cmp clean), panic sha f2392d46... identical
+  to panic15. No flipping lines. Boot
+  partition read-back head re-verified:
+  43aa2bc4... = cand18 still in place.
+  Verdict: cand18 has NOT booted yet (same
+  as cand17 at its pull); logstore still
+  holds cand15 ring. Duplicate staged18/
+  panic18 scratch copies deleted.
