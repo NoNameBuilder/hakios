@@ -8864,3 +8864,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   changes since suite #10 except docs commits.
   Cand12 sha 8b1b536b... unchanged, NOT
   flashed, awaiting explicit user go.
+- CANONICAL PAYLOAD default-path check (host,
+  this cycle): from hakios-devices/a71,
+  verify.py payload (board.toml [payload.hakios]
+  paths, no explicit args) verdict ok -
+  hakios/build/images/a71/a71.payload on disk
+  is a71-6 (d446fdde...) and matches on-disk
+  loader.efi 66b881cf... entry/geometry checks
+  all ok. Earlier FAILs were cwd-relative path
+  artifacts only (run from wrong dir), not
+  image defects. No code change.
