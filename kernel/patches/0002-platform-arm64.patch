@@ -276,6 +276,25 @@ diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
  #endif /* __ARM_V8_CRYPTO_EXTENSIONS__ */
  
  	*commpage_bits |= bits;
+diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -91,11 +91,14 @@ io_map(
+ 		start = virtual_space_start;
+ 		virtual_space_start += round_page(size);
+ 
+-		assert(flags == VM_WIMG_WCOMB || flags == VM_WIMG_IO);
++		assert(flags == VM_WIMG_WCOMB || flags == VM_WIMG_IO || flags == VM_WIMG_INNERWBACK);
+ 
+ 		if (flags == VM_WIMG_WCOMB) {
+ 			pmap_map_bd_with_options(start, phys_addr,
+ 			    phys_addr + alloc_size, prot, PMAP_MAP_BD_WCOMB);
++		} else if (flags == VM_WIMG_INNERWBACK) {
++			pmap_map_bd_with_options(start, phys_addr,
++			    phys_addr + alloc_size, prot, PMAP_MAP_BD_WRITEBACK);
+ 		} else {
+ 			pmap_map_bd(start, phys_addr, phys_addr + alloc_size, prot);
+ 		}
 diff --git a/osfmk/arm/machine_cpuid.c b/osfmk/arm/machine_cpuid.c
 --- a/osfmk/arm/machine_cpuid.c
 +++ b/osfmk/arm/machine_cpuid.c
@@ -351,7 +370,18 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  static bool alloc_asid(pmap_t pmap);
  static void free_asid(pmap_t pmap);
  static void flush_mmu_tlb_region_asid_async(vm_offset_t va, size_t length, pmap_t pmap, bool last_level_only, bool strong);
-@@ -4952,8 +4959,8 @@ pmap_page_protect_options_with_flush_range(
+@@ -1966,6 +1973,10 @@ pmap_map_bd_with_options(
+ 	case PMAP_MAP_BD_POSTED_COMBINED_REORDERED:
+ 		mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED);
+ 		break;
++	case PMAP_MAP_BD_WRITEBACK:
++		mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_INNERWRITEBACK);
++		mem_attr |= ARM_PTE_SH(SH_INNER_MEMORY);
++		break;
+ 	default:
+ 		mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DISABLE);
+ 		break;
+@@ -4952,8 +4963,8 @@ pmap_page_protect_options_with_flush_range(
  			}
  #endif
  			if (remove && (options & PMAP_OPTIONS_COMPRESSOR)) {
@@ -362,7 +392,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  			}
  			goto protect_skip_pve_pass1;
  		}
-@@ -6028,7 +6035,11 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+@@ -6028,7 +6039,11 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
  		pte |= ARM_PTE_NX | ARM_PTE_PNX;
  		break;
  	case VM_WIMG_WCOMB:
@@ -375,7 +405,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
  		} else {
  #if HAS_FEAT_XS
-@@ -7235,7 +7246,8 @@ void
+@@ -7235,7 +7250,8 @@ void
  pmap_sync_page_attributes_phys(
  	ppnum_t pp)
  {
@@ -385,7 +415,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  }
  
  #if CONFIG_COREDUMP
-@@ -12243,7 +12255,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+@@ -12243,7 +12259,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
  #if XNU_MONITOR
  	pmap_ppl_lockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
  #else
@@ -395,7 +425,7 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  #endif
  }
  
-@@ -12253,7 +12266,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+@@ -12253,7 +12270,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
  #if XNU_MONITOR
  	pmap_ppl_unlockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
  #else
@@ -423,6 +453,14 @@ diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
  #endif /* defined(ARM_LARGE_MEMORY) */
  
  typedef uint64_t tt_entry_t; /* translation table entry type */
+@@ -558,6 +564,7 @@ extern void pmap_map_globals(void);
+ #define PMAP_MAP_BD_POSTED                    0x2
+ #define PMAP_MAP_BD_POSTED_REORDERED          0x3
+ #define PMAP_MAP_BD_POSTED_COMBINED_REORDERED 0x4
++#define PMAP_MAP_BD_WRITEBACK                 0x5
+ #define PMAP_MAP_BD_MASK                      0x7
+ 
+ extern vm_map_address_t pmap_map_bd_with_options(vm_map_address_t va, vm_offset_t sa, vm_offset_t ea, vm_prot_t prot, int32_t options);
 diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
 --- a/osfmk/arm/rtclock.c
 +++ b/osfmk/arm/rtclock.c
@@ -1665,6 +1703,31 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  	sp = get_saved_state_sp(&context->ss);
  	vm_offset_t kstackptr = (vm_offset_t)thread->machine.kstackptr;
  	kernel_stack_bottom = round_page(kstackptr) - KERNEL_STACK_SIZE;
+diff --git a/osfmk/arm64/sptm/pmap/pmap.c b/osfmk/arm64/sptm/pmap/pmap.c
+--- a/osfmk/arm64/sptm/pmap/pmap.c
++++ b/osfmk/arm64/sptm/pmap/pmap.c
+@@ -1428,6 +1428,10 @@ pmap_map_bd_with_options(
+ 	case PMAP_MAP_BD_POSTED_COMBINED_REORDERED:
+ 		mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED);
+ 		break;
++	case PMAP_MAP_BD_WRITEBACK:
++		mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_INNERWRITEBACK);
++		mem_attr |= ARM_PTE_SH(SH_INNER_MEMORY);
++		break;
+ 	default:
+ 		mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DISABLE);
+ 		break;
+diff --git a/osfmk/arm64/sptm/pmap/pmap.h b/osfmk/arm64/sptm/pmap/pmap.h
+--- a/osfmk/arm64/sptm/pmap/pmap.h
++++ b/osfmk/arm64/sptm/pmap/pmap.h
+@@ -514,6 +514,7 @@ extern void pmap_map_globals(void);
+ #define PMAP_MAP_BD_POSTED                    0x2
+ #define PMAP_MAP_BD_POSTED_REORDERED          0x3
+ #define PMAP_MAP_BD_POSTED_COMBINED_REORDERED 0x4
++#define PMAP_MAP_BD_WRITEBACK                 0x5
+ #define PMAP_MAP_BD_MASK                      0x7
+ 
+ extern vm_map_address_t pmap_map_bd_with_options(vm_map_address_t va, vm_offset_t sa, vm_offset_t ea, vm_prot_t prot, int32_t options);
 diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
 --- a/osfmk/arm64/start.s
 +++ b/osfmk/arm64/start.s
@@ -2093,7 +2156,206 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 --- a/osfmk/console/video_console.c
 +++ b/osfmk/console/video_console.c
-@@ -2793,6 +2793,8 @@ vc_initialize(__unused struct vc_info * vinfo_p)
+@@ -1015,6 +1015,23 @@ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
+ 		return;
+ 	}
+ 
++	/* ponytail: pixel-copy scroll (memmove the cell buffer, gc_ops copies the pixels)
++	 * instead of repainting every cell below: on a 1080x2400 panel the repaint is
++	 * ~20k glyph writes to uncached framebuffer per scrolled line. The repaint path
++	 * stays as the fallback for when the buffer is smaller than the screen. */
++	if (bottom <= gc_buffer_rows && num != 0 && num < (int)(bottom - top)) {
++		uint32_t moved = (bottom - top - (uint32_t)num) * gc_buffer_columns;
++		uint32_t base = top * gc_buffer_columns;
++		uint32_t jump = (uint32_t)num * gc_buffer_columns;
++
++		memmove(gc_buffer_attributes + base + jump, gc_buffer_attributes + base, moved);
++		memmove(gc_buffer_characters + base + jump, gc_buffer_characters + base, moved);
++		memmove(gc_buffer_colorcodes + base + jump, gc_buffer_colorcodes + base, moved);
++		gc_ops.scroll_down(num, top, bottom);
++		gc_clear_screen(vinfo.v_columns - 1, top + (uint32_t)num - 1, top, bottom, 1);
++		return;
++	}
++
+ 	if (bottom <= gc_buffer_rows) {
+ 		unsigned char colorcodesave = gc_color_code;
+ 		uint32_t column, row;
+@@ -1109,6 +1126,24 @@ gc_scroll_up(int num, unsigned int top, unsigned int bottom)
+ 		return;
+ 	}
+ 
++	/* ponytail: pixel-copy scroll (memmove the cell buffer, gc_ops copies the pixels)
++	 * instead of repainting every cell below: on a 1080x2400 panel the repaint is
++	 * ~20k glyph writes to uncached framebuffer per scrolled line, about a second
++	 * a line once the screen fills. The repaint path stays as the fallback for when
++	 * the buffer is smaller than the screen. */
++	if (bottom <= gc_buffer_rows && num != 0 && num < (int)(bottom - top)) {
++		uint32_t moved = (bottom - top - (uint32_t)num) * gc_buffer_columns;
++		uint32_t base = top * gc_buffer_columns;
++		uint32_t jump = (uint32_t)num * gc_buffer_columns;
++
++		memmove(gc_buffer_attributes + base, gc_buffer_attributes + base + jump, moved);
++		memmove(gc_buffer_characters + base, gc_buffer_characters + base + jump, moved);
++		memmove(gc_buffer_colorcodes + base, gc_buffer_colorcodes + base + jump, moved);
++		gc_ops.scroll_up(num, top, bottom);
++		gc_clear_screen(0, bottom - (uint32_t)num, top, bottom, 0);
++		return;
++	}
++
+ 	if (bottom <= gc_buffer_rows) {
+ 		unsigned char colorcodesave = gc_color_code;
+ 		uint32_t column, row;
+@@ -1324,6 +1359,56 @@ static boolean_t vc_progress_white =
+ 
+ static int vc_acquire_delay = kProgressAcquireDelay;
+ 
++/*
++ * The framebuffer is normal DRAM and is mapped cacheable (initialize_screen): scrolling
++ * copies megabytes back through it, which as device memory is seconds a line. The panel
++ * reads the framebuffer from DRAM, so every range written here is cleaned to the point of
++ * coherency before its writer returns, and a scroll first cleans-and-invalidates what it
++ * is about to read, in case another mapping wrote it meanwhile.
++ * (ponytail: cacheable mapping + cleans; the upgrade path is a shadow framebuffer copy if
++ * some writer ever bypasses these ops.)
++ */
++static void
++vc_fb_cache_lines(void *addr, size_t len, boolean_t invalidate)
++{
++	uintptr_t p = (uintptr_t) addr & ~(uintptr_t) 63;
++	uintptr_t end = (uintptr_t) addr + len;
++
++	for (; p < end; p += 64) {
++#if defined(__arm64__)
++		if (invalidate) {
++			__asm__ volatile ("dc civac, %0" : : "r" (p) : "memory");
++		} else {
++			__asm__ volatile ("dc cvac, %0" : : "r" (p) : "memory");
++		}
++#endif
++	}
++}
++
++static void
++vc_fb_cache_range(void *addr, size_t len, boolean_t invalidate)
++{
++	vc_fb_cache_lines(addr, len, invalidate);
++#if defined(__arm64__)
++	__asm__ volatile ("dsb sy" ::: "memory");
++#endif
++}
++
++static void
++vc_fb_clean_cell(unsigned int xx, unsigned int yy)
++{
++	unsigned int line, bytes = (vinfo.v_depth + 7) / 8;
++
++	for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
++		vc_fb_cache_lines((void *)(vinfo.v_baseaddr +
++		    ((yy * ISO_CHAR_HEIGHT) + line) * vinfo.v_rowbytes +
++		    xx * ISO_CHAR_WIDTH * bytes), ISO_CHAR_WIDTH * bytes, FALSE);
++	}
++#if defined(__arm64__)
++	__asm__ volatile ("dsb sy" ::: "memory");
++#endif
++}
++
+ static void
+ vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,
+     unsigned int scrreg_bottom, int which)
+@@ -1373,6 +1458,8 @@ vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,
+ 			*(row + col) = vc_color_back;
+ 		}
+ 	}
++
++	vc_fb_cache_range(p, (size_t) (endp - p) * sizeof(uint32_t), FALSE);
+ }
+ 
+ static void
+@@ -1633,6 +1720,8 @@ vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+ 		    attrs_previous);
+ 		break;
+ 	}
++
++	vc_fb_clean_cell(xx, yy);
+ }
+ 
+ static void
+@@ -1729,6 +1818,8 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+ 		}
+ 		where = (uint32_t*)(((unsigned char*)where) + vinfo.v_rowbytes);
+ 	}
++
++	vc_fb_clean_cell(xx, yy);
+ }
+ 
+ static void
+@@ -1748,6 +1839,9 @@ vc_scroll_down(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ 	    - (rowline - rowscanline);
+ 	from = to - (linelongs * num);  /* handle multiple line scroll (Michel Pollet) */
+ 
++	vc_fb_cache_range((void *)((uint32_t *) vinfo.v_baseaddr + (scrreg_top * linelongs)),
++	    (size_t) (scrreg_bottom - scrreg_top) * linelongs * sizeof(uint32_t), TRUE);
++
+ 	i = (scrreg_bottom - scrreg_top) - num;
+ 
+ 	while (i-- > 0) {
+@@ -1763,6 +1857,9 @@ vc_scroll_down(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ 			to -= rowline;
+ 		}
+ 	}
++
++	vc_fb_cache_range((void *)((uint32_t *) vinfo.v_baseaddr + (scrreg_top * linelongs)),
++	    (size_t) (scrreg_bottom - scrreg_top) * linelongs * sizeof(uint32_t), FALSE);
+ }
+ 
+ static void
+@@ -1781,6 +1878,9 @@ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ 	to = (uint32_t *) vinfo.v_baseaddr + (scrreg_top * linelongs);
+ 	from = to + (linelongs * num);  /* handle multiple line scroll (Michel Pollet) */
+ 
++	vc_fb_cache_range((void *)((uint32_t *) vinfo.v_baseaddr + (scrreg_top * linelongs)),
++	    (size_t) (scrreg_bottom - scrreg_top) * linelongs * sizeof(uint32_t), TRUE);
++
+ 	i = (scrreg_bottom - scrreg_top) - num;
+ 
+ 	while (i-- > 0) {
+@@ -1796,6 +1896,9 @@ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ 			to += rowline;
+ 		}
+ 	}
++
++	vc_fb_cache_range((void *)((uint32_t *) vinfo.v_baseaddr + (scrreg_top * linelongs)),
++	    (size_t) (scrreg_bottom - scrreg_top) * linelongs * sizeof(uint32_t), FALSE);
+ }
+ 
+ static void
+@@ -1937,6 +2040,9 @@ vc_blit_rect(int x, int y, int bx,
+ 		vc_blit_rect_30( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned int *) backBuffer, flags );
+ 		break;
+ 	}
++
++	vc_fb_cache_range((void *)(vinfo.v_baseaddr + (y * vinfo.v_rowbytes) +
++	    (x * ((vinfo.v_depth + 7) / 8))), (size_t) height * vinfo.v_rowbytes, FALSE);
+ }
+ 
+ static void
+@@ -2384,6 +2490,7 @@ vc_display_lzss_icon(uint32_t dst_x, uint32_t dst_y,
+ 				c = text_buf[(i + k) & (N - 1)];
+ 				rval = vc_decompress_lzss_next_pixel(c, &state);
+ 				if (rval != 0) {
++					vc_fb_cache_range(image_start, (size_t) image_height * bytes_per_row, FALSE);
+ 					return rval;
+ 				}
+ 				text_buf[r++] = c;
+@@ -2391,6 +2498,7 @@ vc_display_lzss_icon(uint32_t dst_x, uint32_t dst_y,
+ 			}
+ 		}
+ 	}
++	vc_fb_cache_range(image_start, (size_t) image_height * bytes_per_row, FALSE);
+ 	return 0;
+ }
+ 
+@@ -2793,6 +2901,8 @@ vc_initialize(__unused struct vc_info * vinfo_p)
  	}
  }
  
@@ -2102,7 +2364,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  void
  initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  {
-@@ -2801,6 +2803,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2801,6 +2911,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  	boolean_t graphics_now;
  	uint32_t delay;
  
@@ -2110,7 +2372,17 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  	if (boot_vinfo) {
  		struct vc_info new_vinfo = vinfo;
  		boolean_t makeMapping = FALSE;
-@@ -2847,6 +2850,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2833,7 +2944,8 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 			}
+ 		}
+ 		new_vinfo.v_name[0]  = 0;
+-		new_vinfo.v_physaddr = 0;
++		/* v_physaddr is not cleared: a later pass that does not remap keeps the address
++		 * the mapping pass found (MiniIOMobileFramebuffer checks its pipe against it). */
+ 
+ 		/*
+ 		 *  Check if we are have to map the framebuffer
+@@ -2847,6 +2959,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  #ifndef __LP64__
  			new_vinfo.v_physaddr |= (((uint64_t) boot_vinfo->v_baseAddrHigh) << 32);
  #endif
@@ -2118,21 +2390,34 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  			kprintf("initialize_screen: b=%08llX, w=%08X, h=%08X, r=%08X, d=%08X\n",                  /* (BRINGUP) */
  			    new_vinfo.v_physaddr, new_vinfo.v_width, new_vinfo.v_height, new_vinfo.v_rowbytes, new_vinfo.v_type);       /* (BRINGUP) */
  		}
-@@ -2860,8 +2864,12 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2860,15 +2973,19 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  			gc_acquired = TRUE;
  		} else {
  			if (makeMapping) {
 -#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
 +#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || defined(BCM2837)
  				/*
+-				 * Framebuffers would normally use VM_WIMG_RT, which
+-				 * io_map doesn't support.  However this buffer is set up
+-				 * by the bootloader and doesn't require D$ cleaning, so
+-				 * VM_WIMG_RT and VM_WIMG_WCOMB are functionally
+-				 * equivalent.
 +				 * (Generic ARM boards too: scrolling reads the framebuffer
 +				 * back, and as device memory that is one bus access per
 +				 * word - seconds per line on a phone-sized screen.)
 +				 *
- 				 * Framebuffers would normally use VM_WIMG_RT, which
- 				 * io_map doesn't support.  However this buffer is set up
- 				 * by the bootloader and doesn't require D$ cleaning, so
-@@ -2877,7 +2885,9 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
++				 * The buffer is normal DRAM the booter set up, so it is
++				 * mapped cacheable (inner write-back) instead: copies run
++				 * at memory speed, and the vc ops clean each range they
++				 * write (dc cvac, vc_fb_cache_range) so the panel, which
++				 * reads DRAM, never sees stale lines.
+ 				 */
+-				unsigned int flags = VM_WIMG_WCOMB;
++				unsigned int flags = VM_WIMG_INNERWBACK;
+ #else
+ 				unsigned int flags = VM_WIMG_IO;
+ #endif
+@@ -2877,7 +2994,9 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  				} else {
  					newMapSize = (unsigned int) round_page(new_vinfo.v_height * new_vinfo.v_rowbytes);                      /* Remember size */
  				}
@@ -2142,7 +2427,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  			}
  			new_vinfo.v_baseaddr = newVideoVirt + boot_vinfo->v_offset;                     /* Set the new framebuffer address */
  		}
-@@ -2927,6 +2937,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2927,6 +3046,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  			gc_ops.show_cursor  = vc_reverse_cursor;
  			gc_ops.update_color = vc_update_color;
  			gc_initialize(&vinfo);
