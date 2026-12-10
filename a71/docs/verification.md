@@ -7412,3 +7412,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   epilogue (restore+ret at 0x74ec); display-index
   gates cmp w20,#2/#7 at 0x762c/0x74cc bound its work.
   No unbounded loop in either entry callee.
+- FUN_6ba4/FUN_ca94 DONE (llvm-objdump): FUN_6ba4
+  (0x6ba4-0x6c60) has ZERO backward branches - fully
+  linear, calls FUN_cd34 once and FUN_15664 case1/2
+  once, all paths forward to epilogue 0x6c50.
+  FUN_ca94: outer loop cmp x21,#2 at 0xccf4-equivalent
+  0xcbf4 (2 displays); inner search 0xcb14-0xcb30
+  advances index w8 over stride-0xe0 table, exits on
+  match or zero-id entry (data-terminated, not
+  counter-bounded) - table is embedded in the
+  identical binary both chains and stock boot proves
+  termination on this config. No new suspect.
