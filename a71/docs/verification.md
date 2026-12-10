@@ -10830,3 +10830,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   EARLY photo of stage logs cpu 1-7 (1/2/3),
   registered vs has-not-joined per cpu, any gic
   timeout lines, then launchd/hang state.
+- CAND42 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only, after flash): YES = cand41
+  + kernel/cmdline only. distributor-timeout
+  string 1x new. Harness ok x2.
+- REPO PUSH (2026-12-10, user directive): hakios
+  common pushed 4e77fac5..939e1432 (90 commits),
+  hakios-devices devices pushed ce1004d1..58bb90d8
+  (446 commits) to NoNameBuilder/hakios. Both ok.
