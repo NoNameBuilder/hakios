@@ -9030,3 +9030,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   line. Staged-log separation intact: no START =
   firmware/BDS hang, START-no-ALIVE = loader console
   path, ALIVE = kernel-visible boot. No code change.
+- CONPLATFORMDxe scan (host, this cycle): all loops
+  are device-path walks bounded by path size
+  (node/instance iterators advance to END/NULL:
+  ConPlatform.c:734,747,1002,1111); no
+  ConnectController in file - console connection
+  runs in BdsDxe over DXE-core handle list,
+  binary PE32-identical proven==cand12.
+- KEY HARNESSES re-run fresh (host, this cycle):
+  pcd_maxmode_audit_test.py verdict: ok
+  (cand11/cand12 PCD pair-once, PcdDxe PE32
+  normalized identical DB-only delta);
+  gop_ref_audit_test.py verdict: ok (GOP GUID ref
+  set == known consumers+producer; DisplayUtils
+  GUID only in DisplayDxe);
+  stock_fv_audit_test.py verdict: ok (FFS section
+  multisets identical 68 common, DEPEX satisfiable
+  both FVs). No images changed. No code change.
