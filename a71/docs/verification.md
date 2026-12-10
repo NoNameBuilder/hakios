@@ -10639,3 +10639,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Payload a71-30 8171d5bd... Verify ok x2.
   Device already in TWRP (adb confirmed). Audit
   delegated; flash on exact-sha go after YES.
+- CAND38 FLASHED (2026-12-10): user go, TWRP adb
+  re-verified (RZ8N71R3BSA recovery a71). Push sha,
+  dd, sync, readback sha identical 63fb1ed0...
+  Temp removed. No reboot sent. Independent audit
+  was still running at flash time (user go).
+  Awaiting user manual reboot: AFFINITY_INFO 1,
+  CPU_ON entry==context (kernel PA) ctx 0, CPU_ON
+  returned line?, cpu 1 registered / not joined.
