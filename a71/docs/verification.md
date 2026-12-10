@@ -8687,3 +8687,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   ops (rounds 1-33); cand11 GraphicsConsole
   loop terminates at iteration 0 by
   construction on every reachable path.
+- CAND9->CAND11 SINGLE-VARIABLE PROOF (new
+  permanent harness cand911_pcd_diff_test.py
+  verdict ok, this cycle): FV file GUID sets
+  identical; ALL common PE32 normalized
+  identical (zero diff, 7 no-PE32 common);
+  PcdDxe raw delta confined to sec0x19 PCD
+  database (212B -> 220B) + sec0x10 PE32 build
+  stamps (normalized identical; COFF ts + RSDS
+  PDB GUID, nondeterminism 24d08772);
+  sec0x13/sec0x15 byte-identical. First run
+  FAIL on raw sec0x10 compare, harness fixed
+  to normalized compare, rerun verdict ok.
+  Cand11 display behaviour differs from cand9
+  ONLY by PCD values {4096,1080} in PcdDxe DB
+  by construction. Suite file count now 69
+  (68 + cand911_pcd_diff_test.py).
