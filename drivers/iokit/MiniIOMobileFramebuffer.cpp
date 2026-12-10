@@ -682,6 +682,14 @@ private:
 
 OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
 
+/* backboardd looks up the framebuffer by provider class AppleH1CLCD, then AppleM2CLCD. */
+class AppleM2CLCD : public IOMobileFramebuffer
+{
+	OSDeclareDefaultStructors(AppleM2CLCD);
+};
+
+OSDefineMetaClassAndStructors(AppleM2CLCD, IOMobileFramebuffer);
+
 static IOMobileFramebuffer * gLightFramebuffer;      /* (backend soft) whom a new light is shown by */
 
 static void
@@ -3467,7 +3475,7 @@ MiniIOMobileFramebufferPanel(uint32_t * width, uint32_t * height)
 void
 MiniIOMobileFramebufferStart(IOService * provider)
 {
-	IOMobileFramebuffer * fb = OSTypeAlloc(IOMobileFramebuffer);
+	IOMobileFramebuffer * fb = OSTypeAlloc(AppleM2CLCD);
 
 	if (fb == NULL || !fb->init() || !fb->attach(provider)) {
 		OSSafeReleaseNULL(fb);

@@ -59,6 +59,14 @@ console_fullscreen(void)
 	}
 }
 
+/* SCREEN is defined in src/window.c (included after this part) and set from
+ * GOP in loader.c; an extern redeclaration is a different anonymous type, so
+ * alias this name onto its storage instead. */
+static struct {
+	uint64_t base;
+	uint32_t width, height, stride;
+} fb_alias __attribute__((alias("SCREEN")));
+
 static void
 console_clear(void)
 {
@@ -67,6 +75,9 @@ console_clear(void)
 	}
 	if (ST->con_out != NULL && ST->con_out->clear_screen != NULL) {
 		ST->con_out->clear_screen(ST->con_out);
+	}
+	if (fb_alias.base != 0) {
+		memset((void *)(uintptr_t)fb_alias.base, 0, (size_t)fb_alias.stride * fb_alias.height);
 	}
 }
 
