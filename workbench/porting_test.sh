@@ -121,8 +121,8 @@ refuses "what a device tree cannot say is asked for by name" "gcc-disp-ahb-cbcr"
 check "... and nothing else is wrong with what was written" \
 	sh -c "\"$B\" check 2>&1 | grep -v 'gcc-disp-ahb-cbcr, dispcc-mdss-gdscr, dispcc-mdss-ahb-cbcr in clocks { }' | grep -q . && exit 1 || exit 0"
 sed -i -e 's|// gcc-disp-ahb-cbcr = <0x\.\.\.>;|gcc-disp-ahb-cbcr = <0x33004>;|' \
-	-e 's|// dispcc-mdss-gdscr = <0x\.\.\.>;|dispcc-mdss-gdscr = <0x4000>;|' \
-	-e 's|// dispcc-mdss-ahb-cbcr = <0x\.\.\.>;|dispcc-mdss-ahb-cbcr = <0x4080>;|' "$R/arch/arm64/boot/dts/testphone/soc.dtsi"
+	-e 's|// dispcc-mdss-gdscr = <0x\.\.\.>;|dispcc-mdss-gdscr = <0x3000>;|' \
+	-e 's|// dispcc-mdss-ahb-cbcr = <0x\.\.\.>;|dispcc-mdss-ahb-cbcr = <0x3080>;|' "$R/arch/arm64/boot/dts/testphone/soc.dtsi"
 says "with those filled in, everything is consistent" "ok" "$B" check
 check "the tables are regenerated" "$B" gen
 says "the board is listed" "testphone" "$B" list
@@ -190,7 +190,7 @@ says "the kernel finds the new board's row" "name=testphone soc=sm9999 features=
 says "... with no driver of a phone on" "epss=0 touch=0 torch=0" ask testphone
 says "... its panel as the device tree has it: video mode, one byte, 2 to 255, left at 128" \
 	"backlight type=1 video=1 bytes=1 lsb=0 dsi=0x5e94000 min=2 max=255 restore=128" ask testphone
-says "... its clocks as the SoC file has them" "clocks gcc=0x1400000+0x33004 dispcc=0x5f00000 gdsc=0x4000 ahb=0x4080" ask testphone
+says "... its clocks as the SoC file has them" "clocks gcc=0x1400000+0x33004 dispcc=0x5f00000 gdsc=0x3000 ahb=0x3080" ask testphone
 says "... its two groups of cores: four and two" \
 	"cpufreq epss=0x17d91000 size=0x1000 groups=2 group_of(3)=0 group_of(4)=1 group_of(6)=-1" ask testphone
 says "a board the kernel was not told of is still unknown" "unknown" ask otherphone
