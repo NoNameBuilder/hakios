@@ -7765,3 +7765,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   9x cand9 FV vs 5x stock. Console chain intact;
   same module delta existed in device-proven
   SimpleFb FDs.
+- PCD VIDEO RESOLUTION: no override in a71.dsc /
+  MooreaPkg.dsc.inc / SiliciumPkg.dsc.inc - Mu
+  defaults PcdVideoHorizontalResolution=800,
+  Vertical=600 stand (MdeModulePkg.dec:1963).
+  Effect measured in GraphicsConsole.c:417-495:
+  CheckModeSupported(800x600) fails on the
+  single-mode 1080x2400 GOP, spec fallback
+  CheckModeSupported(800x600) fails again, then
+  code falls back to current Mode->Info
+  (1080x2400, ModeNumber=Mode->Mode) and still
+  calls SetMode(ModeNumber=0) - DisplayDxe
+  MDPSetMode(0), loop-bounded (cycles 1-33,
+  ea98a176). InitializeGraphicsConsoleTextMode
+  then sizes text modes from static table.
+  No hang path; identical PCD values shipped in
+  device-proven SimpleFb FDs.
