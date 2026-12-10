@@ -8767,3 +8767,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   FB fault), DO NOT FLASH cand11. Cand12 NOT
   flashed - explicit user go for cand12 sha
   8b1b536b... required.
+- COMMANDS.C SCREEN consumers under stride 0
+  (host re-read this cycle): oem screenshot
+  staged_len=stride*height=0, cache-clean loop
+  zero iterations, OKAY reply with empty stage
+  (kernel_live geometry override at :271-273
+  requires gs>=4*gw, unaffected); oem
+  clearscreen memset size 0 no-op; getvar
+  screen returns {4096,1080,0} cosmetic.
+  USB-command-only paths, bounded, no boot-path
+  impact. No code change.
+- FULL HOST SUITE #10 (2026-12-10, first run
+  after loader stride guard hakios 599422c3 +
+  cand12 build): OK=69 FAIL=0 verbatim (65
+  *_audit_test.py + display_candidate_diff +
+  cand78_fd_diff + simplefb_cand9_diff +
+  cand911_pcd_diff). Cand12 sha 8b1b536b...
+  unchanged, NOT flashed, awaiting explicit
+  user go. Cand11 superseded do-not-flash.
