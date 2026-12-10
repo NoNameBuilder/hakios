@@ -8634,3 +8634,28 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   all loader output via ConOut. Cand11 build
   AutoGen confirms PcdVideoHorizontal {4096U} in
   PCD DB. Zero new hang mechanism; no code change.
+- SETMODE GATE FUN_3328 semantics (host disasm
+  this cycle; NOT a lock): lazy DAL-interface
+  thunk. If global [0x44e88] null -> FUN_32e4
+  (FUN_11b88() null -> error 0x8000..|6; else
+  tail-call [obj+0x10](str@0x2a000+0xd90, 0,
+  &global) = get-or-create interface), reload;
+  still null -> return 0x8000..|6 fail-fast;
+  else tail-call [obj+8](args). Straight-line,
+  zero loops. Sibling FUN_338c slot+0x18 same
+  shape (already called on entry path @0x1a40,
+  fail-soft continue). SetMode FUN_3328 failure
+  = instant error return, no spin; DAL inputs
+  identical both chains (stock binary). If
+  SetMode(0) nevertheless fails at runtime,
+  CheckModeSupported would continue its loop -
+  residual stays runtime-only, narrowed to
+  MDP second-init.
+- GRAPHICSCONSOLE glyph Blt errors (source
+  re-read this cycle): OutputString scroll/
+  blank-line Blt (:941/:957) returns ignored;
+  DrawUnicodeWeightAtCursorN returns
+  StringToImage status once, caller advances
+  WString every iteration (recorded). Display-
+  Dxe Blt rejects DestX beyond driver slot
+  1080 once per glyph. No retry loop. Closed.
