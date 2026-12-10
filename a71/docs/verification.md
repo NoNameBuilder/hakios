@@ -10169,3 +10169,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   speed post-fill, echoed log single-layer,
   presenter fps with fb_filter=0/fb_threads=1,
   launchd panic text.
+- FB_DIRECT STATE AUDIT (2026-12-10, general
+  subagent, host-only): NO BLOCKER for cand27
+  fb_direct=1. fBackBuffer/fComposing reset
+  every show (tail restore), no stale leak
+  direct-after-composing, alloc-after-direct
+  safe (bzero full panel), no early return
+  skips restore, single presenter thread under
+  fLock, redrawForLight NULL-guarded and
+  unreachable in A71 config. Optional hardening
+  noted (head-reset fBackBuffer if fComposing),
+  not required.
