@@ -9478,3 +9478,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   30c04772 exact sha. Expected on device:
   flipStart log lines (pipe fetch check), then
   launchd past dyld cache.
+- CAND14 FLASHED (2026-12-10, user go after
+  cand14 report): device RZ8N71R3BSA TWRP.
+  Host sha256 30c04772e271096976bc6d0bbbd8318a6
+  5a68fc77500b893ed2d522961d1a30d. Pushed
+  /tmp/cand14.img, device sha identical, boot
+  67108864 B. dd bs=1048576 conv=fsync 8556544 B.
+  Read-back head sha identical 30c04772...
+  NO reboot sent. Payload a71-7: dyld-cache
+  default-path bind + kernel MDP flip/scanout.
+  Expected: flipping log lines, launchd past
+  dyld. Outcome pending user report.
