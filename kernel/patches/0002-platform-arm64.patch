@@ -2156,7 +2156,7 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 --- a/osfmk/console/video_console.c
 +++ b/osfmk/console/video_console.c
-@@ -1015,6 +1015,23 @@ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
+@@ -1015,11 +1015,29 @@ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
  		return;
  	}
  
@@ -2180,7 +2180,41 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  	if (bottom <= gc_buffer_rows) {
  		unsigned char colorcodesave = gc_color_code;
  		uint32_t column, row;
-@@ -1109,6 +1126,24 @@ gc_scroll_up(int num, unsigned int top, unsigned int bottom)
+ 		uint32_t index, jump;
+ 
++		vc_t_branch[1]++;
+ 		jump = num * gc_buffer_columns;
+ 
+ 		for (row = bottom - 1; row >= top + num; row--) {
+@@ -1102,6 +1120,27 @@ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
+ 	}
+ }
+ 
++/* hakios diagnostic: which gc_scroll_up path runs on this hardware, and what
++ * the pixel copy vs the post-copy clean cost per scrolled line, in generic
++ * timer ticks. Printed every 60 pixel scrolls; vc_t_printing keeps the
++ * print's own scrolls out of the numbers and out of recursion. Remove once
++ * the post-fill scroll cost is explained. */
++static uint64_t vc_t_copy, vc_t_clean;
++static uint32_t vc_t_count, vc_t_branch[3];
++static boolean_t vc_t_printing;
++
++static inline uint64_t
++vc_t_now(void)
++{
++	uint64_t v;
++#if defined(__arm64__)
++	__asm__ volatile ("mrs %0, cntpct_el0" : "=r" (v));
++#else
++	v = 0;
++#endif
++	return v;
++}
++
+ static void
+ gc_scroll_up(int num, unsigned int top, unsigned int bottom)
+ {
+@@ -1109,11 +1148,32 @@ gc_scroll_up(int num, unsigned int top, unsigned int bottom)
  		return;
  	}
  
@@ -2194,6 +2228,8 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 +		uint32_t base = top * gc_buffer_columns;
 +		uint32_t jump = (uint32_t)num * gc_buffer_columns;
 +
++		vc_t_branch[0]++;
++
 +		memmove(gc_buffer_attributes + base, gc_buffer_attributes + base + jump, moved);
 +		memmove(gc_buffer_characters + base, gc_buffer_characters + base + jump, moved);
 +		memmove(gc_buffer_colorcodes + base, gc_buffer_colorcodes + base + jump, moved);
@@ -2205,7 +2241,21 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  	if (bottom <= gc_buffer_rows) {
  		unsigned char colorcodesave = gc_color_code;
  		uint32_t column, row;
-@@ -1324,6 +1359,58 @@ static boolean_t vc_progress_white =
+ 		uint32_t index, jump;
+ 
++		vc_t_branch[1]++;
+ 		jump = num * gc_buffer_columns;
+ 
+ 		for (row = top; row < bottom - num; row++) {
+@@ -1188,6 +1248,7 @@ gc_scroll_up(int num, unsigned int top, unsigned int bottom)
+ 			}
+ 		}
+ 	} else {
++		vc_t_branch[2]++;
+ 		gc_ops.scroll_up(num, top, bottom);
+ 
+ 		/* Now set the freed up lines to the background colour */
+@@ -1324,6 +1385,58 @@ static boolean_t vc_progress_white =
  
  static int vc_acquire_delay = kProgressAcquireDelay;
  
@@ -2264,7 +2314,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  static void
  vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,
      unsigned int scrreg_bottom, int which)
-@@ -1373,6 +1460,8 @@ vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,
+@@ -1373,6 +1486,8 @@ vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,
  			*(row + col) = vc_color_back;
  		}
  	}
@@ -2273,7 +2323,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  }
  
  static void
-@@ -1633,6 +1722,8 @@ vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+@@ -1633,6 +1748,8 @@ vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
  		    attrs_previous);
  		break;
  	}
@@ -2282,7 +2332,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  }
  
  static void
-@@ -1729,6 +1820,8 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+@@ -1729,6 +1846,8 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
  		}
  		where = (uint32_t*)(((unsigned char*)where) + vinfo.v_rowbytes);
  	}
@@ -2291,7 +2341,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  }
  
  static void
-@@ -1748,6 +1841,11 @@ vc_scroll_down(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+@@ -1748,6 +1867,11 @@ vc_scroll_down(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
  	    - (rowline - rowscanline);
  	from = to - (linelongs * num);  /* handle multiple line scroll (Michel Pollet) */
  
@@ -2303,7 +2353,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  	i = (scrreg_bottom - scrreg_top) - num;
  
  	while (i-- > 0) {
-@@ -1763,6 +1861,9 @@ vc_scroll_down(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+@@ -1763,12 +1887,16 @@ vc_scroll_down(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
  			to -= rowline;
  		}
  	}
@@ -2313,7 +2363,14 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  }
  
  static void
-@@ -1781,6 +1882,9 @@ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ {
+ 	uint32_t *from, *to, linelongs, i, line, rowline, rowscanline;
++	uint64_t t0 = 0, t1 = 0;
+ 
+ 	if (!vinfo.v_depth) {
+ 		return;
+@@ -1781,8 +1909,14 @@ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
  	to = (uint32_t *) vinfo.v_baseaddr + (scrreg_top * linelongs);
  	from = to + (linelongs * num);  /* handle multiple line scroll (Michel Pollet) */
  
@@ -2322,18 +2379,41 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 +	 * whole region with dc civac per line costs more than the copy itself. */
  	i = (scrreg_bottom - scrreg_top) - num;
  
++	if (!vc_t_printing) {
++		t0 = vc_t_now();
++	}
  	while (i-- > 0) {
-@@ -1796,6 +1900,9 @@ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
+ 		for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
+ 			/*
+@@ -1796,6 +1930,27 @@ vc_scroll_up(int num, unsigned int scrreg_top, unsigned int scrreg_bottom)
  			to += rowline;
  		}
  	}
 +
++	if (!vc_t_printing) {
++		t1 = vc_t_now();
++	}
 +	vc_fb_cache_range((void *)((uint32_t *) vinfo.v_baseaddr + (scrreg_top * linelongs)),
 +	    (size_t) (scrreg_bottom - scrreg_top) * linelongs * sizeof(uint32_t), FALSE);
++
++	if (!vc_t_printing && t1 != 0) {
++		vc_t_copy += t1 - t0;
++		vc_t_clean += vc_t_now() - t1;
++		if (++vc_t_count >= 60) {
++			vc_t_printing = TRUE;
++			kprintf("scrolltiming: pix=%u repaint=%u else=%u copy=%llu clean=%llu cntpct/scroll\n",
++			    vc_t_branch[0], vc_t_branch[1], vc_t_branch[2],
++			    vc_t_copy / vc_t_count, vc_t_clean / vc_t_count);
++			vc_t_printing = FALSE;
++			vc_t_copy = vc_t_clean = 0;
++			vc_t_count = 0;
++			vc_t_branch[0] = vc_t_branch[1] = vc_t_branch[2] = 0;
++		}
++	}
  }
  
  static void
-@@ -1937,6 +2044,9 @@ vc_blit_rect(int x, int y, int bx,
+@@ -1937,6 +2092,9 @@ vc_blit_rect(int x, int y, int bx,
  		vc_blit_rect_30( x, y, bx, width, height, sourceWidth, sourceHeight, sourceRow, backRow, dataPtr, (unsigned int *) backBuffer, flags );
  		break;
  	}
@@ -2343,7 +2423,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  }
  
  static void
-@@ -2384,6 +2494,7 @@ vc_display_lzss_icon(uint32_t dst_x, uint32_t dst_y,
+@@ -2384,6 +2542,7 @@ vc_display_lzss_icon(uint32_t dst_x, uint32_t dst_y,
  				c = text_buf[(i + k) & (N - 1)];
  				rval = vc_decompress_lzss_next_pixel(c, &state);
  				if (rval != 0) {
@@ -2351,7 +2431,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  					return rval;
  				}
  				text_buf[r++] = c;
-@@ -2391,6 +2502,7 @@ vc_display_lzss_icon(uint32_t dst_x, uint32_t dst_y,
+@@ -2391,6 +2550,7 @@ vc_display_lzss_icon(uint32_t dst_x, uint32_t dst_y,
  			}
  		}
  	}
@@ -2359,7 +2439,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  	return 0;
  }
  
-@@ -2793,6 +2905,8 @@ vc_initialize(__unused struct vc_info * vinfo_p)
+@@ -2793,6 +2953,8 @@ vc_initialize(__unused struct vc_info * vinfo_p)
  	}
  }
  
@@ -2368,7 +2448,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  void
  initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  {
-@@ -2801,6 +2915,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2801,6 +2963,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  	boolean_t graphics_now;
  	uint32_t delay;
  
@@ -2376,7 +2456,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  	if (boot_vinfo) {
  		struct vc_info new_vinfo = vinfo;
  		boolean_t makeMapping = FALSE;
-@@ -2833,7 +2948,8 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2833,7 +2996,8 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  			}
  		}
  		new_vinfo.v_name[0]  = 0;
@@ -2386,7 +2466,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  
  		/*
  		 *  Check if we are have to map the framebuffer
-@@ -2847,6 +2963,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2847,6 +3011,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  #ifndef __LP64__
  			new_vinfo.v_physaddr |= (((uint64_t) boot_vinfo->v_baseAddrHigh) << 32);
  #endif
@@ -2394,7 +2474,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  			kprintf("initialize_screen: b=%08llX, w=%08X, h=%08X, r=%08X, d=%08X\n",                  /* (BRINGUP) */
  			    new_vinfo.v_physaddr, new_vinfo.v_width, new_vinfo.v_height, new_vinfo.v_rowbytes, new_vinfo.v_type);       /* (BRINGUP) */
  		}
-@@ -2860,15 +2977,19 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2860,15 +3025,19 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  			gc_acquired = TRUE;
  		} else {
  			if (makeMapping) {
@@ -2421,7 +2501,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  #else
  				unsigned int flags = VM_WIMG_IO;
  #endif
-@@ -2877,7 +2998,9 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2877,7 +3046,9 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  				} else {
  					newMapSize = (unsigned int) round_page(new_vinfo.v_height * new_vinfo.v_rowbytes);                      /* Remember size */
  				}
@@ -2431,7 +2511,7 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  			}
  			new_vinfo.v_baseaddr = newVideoVirt + boot_vinfo->v_offset;                     /* Set the new framebuffer address */
  		}
-@@ -2927,6 +3050,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+@@ -2927,6 +3098,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
  			gc_ops.show_cursor  = vc_reverse_cursor;
  			gc_ops.update_color = vc_update_color;
  			gc_initialize(&vinfo);
