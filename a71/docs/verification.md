@@ -10821,3 +10821,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   5d8aeb2f43f5258d7c2ca710190639da6e796ed5e83f57204442070f68b0a4da
   Payload a71-34 1ef9266f... Verify ok x2. Audit
   delegated; flash on exact-sha go after YES.
+- CAND42 FLASHED (2026-12-10): user go (cpus=8
+  approved), TWRP adb re-verified live (RZ8N71R3BSA
+  recovery a71 transport 55). Push sha, dd, sync,
+  readback sha identical 5d8aeb2f... Temp removed.
+  No reboot sent. Independent audit still running
+  at flash time (user go). Awaiting manual reboot:
+  EARLY photo of stage logs cpu 1-7 (1/2/3),
+  registered vs has-not-joined per cpu, any gic
+  timeout lines, then launchd/hang state.
