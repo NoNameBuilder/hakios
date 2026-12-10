@@ -8805,3 +8805,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   LOADER_ALIVE (:119) - staged log with START
   but no ALIVE would indict here, firmware hang
   would show neither. No code change.
+- CAND11->CAND12 PAYLOAD SINGLE-ENTRY PROOF
+  (new permanent harness cand1112_payload_diff_
+  test.py verdict ok): a71-5 (cand11) vs a71-6
+  (cand12) entry names/order identical; only
+  loader.efi differs (cd25b196... -> 66b881cf...,
+  both 94720B, START/ALIVE markers + utf16 boot
+  present in new); kernel 058e7139... / cmdline
+  c0fe5f68... / identity 10fd20f7... / ramdisk
+  c5f012f6... byte-identical. FD cand11==cand12
+  same file b6444955 (sha-verified at pack).
+  Cand12 behaviour delta vs cand11 = loader
+  stride guard only, by construction.
