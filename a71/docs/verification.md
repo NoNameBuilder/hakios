@@ -7339,3 +7339,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Stock last_kmsg proves ClockDxe entry completes on
   this hardware in stock chain; binary+tables identical
   ours. No new host-provable suspect here.
+- CPRDXE BACKEDGE CLASSIFICATION (llvm-objdump whole
+  file, 12179 insns, 134 backedges): 50 unconditional
+  joins, 23 immediate-bound loops, 58 register-bound
+  loops (counts from SMEM473 blob rows / static config
+  in identical stock binary, PE32 == stock FV), 3 with
+  no cmp in prior 8 insns = subs-counter helpers
+  (memcpy 0x8730/0x87dc subs x2,#0x40 b.hi; word-scan
+  0xa4c8 subs x14,#8 b.hs). No counterless poll backedge
+  anywhere in CPRDxe besides the already-audited entry
+  deadloops (Clock locate fail / gx_gdsc acquire fail,
+  both register-state conditions, not loops). Entry
+  timing deviation (apriori forcing) already fixed in
+  cand9; no new host-provable suspect.
