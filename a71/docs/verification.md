@@ -7382,3 +7382,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   stock/cand9, before Display 62/61 (cycle 23). All 8
   DisplayDxe runtime-located slots now have named
   common publishers apriori-before in both chains.
+- LOCATE-FAILURE SEMANTICS, DISPLAYDXE ENTRY PATH
+  (llvm-objdump): wrapper FUN_b084 = single
+  gBS OpenProtocol call via [gBS+0x48] (0xb0dc blr),
+  attrs>0x40 or nonzero status -> return 5 (0xb0e4),
+  no internal retry. Its 2 callers branch FORWARD on
+  nonzero: 0x6b50 cbnz ->0x6930 MDP-init continuation,
+  0x15c0c cbnz ->0x1580c dispatch. FUN_15664 lazy-init
+  locates (PlatformInfo 0x15744, ChipInfo 0x157ac):
+  failures print, cache stays memset-zero, dispatch
+  continues (cycle 26). FUN_2c14 (entry callee x2):
+  single LocateProtocol for GUID 0x3e120 at 0x2ca8;
+  fail -> print at 0x2c3c, return status; success ->
+  tail-call iface fn. Direct site 0x1f34: cbnz ->
+  0x1f80 forward. Conclusion: a missing/at-entry-
+  absent publisher degrades DisplayDxe init, never
+  hangs it; and cycle 23/37 prove all 8 publishers
+  apriori-before in both chains anyway. No hang-by-
+  locate mechanism exists on this path.
