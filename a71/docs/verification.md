@@ -9515,3 +9515,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   b8a3f18f exact sha. Note: pixel copy still
   moves ~10 MB/line over uncached FB; speed
   gain is device-measurable only.
+- CAND15 FLASHED (2026-12-10, user go): device
+  RZ8N71R3BSA TWRP. Host sha256 b8a3f18fef2d29
+  ccc6abf4d07eed978424c65e8075ccb562d6426591b9
+  376736. Pushed /tmp/cand15.img, device sha
+  identical, boot 67108864 B. dd bs=1048576
+  conv=fsync 8556544 B. Read-back head sha
+  identical b8a3f18f... NO reboot sent.
+  Payload a71-8: cand14 (dyld bind + MDP
+  flip naming) + kernel pixel-copy scroll
+  (xnu bcbc7ba). Outcome pending user report:
+  scroll speed after screen fills, flipping
+  log lines, launchd past dyld.
