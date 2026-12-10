@@ -9534,4 +9534,105 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   reboot report. Automation aut_260293e4...
   replaced by aut_2603716d2001mZU8ig49AqETl3
   active every 5 min Europe/Chisinau.
-- CAND15 OUTCOME (2026-12-10, logs pulled\n  read-only from TWRP): dyld fix WORKED\n  (\"the dyld shared cache at its default\n  path\" ok, 45 checks 0 failed, exec\n  /sbin/launchd). launchd/libignition then\n  failed: \"preboot: failed to get preboot\n  device: 25\" -> \"ignition failed: 25\"\n  -> initproc exited PANIC. No flipping\n  lines; MiniIO one line. Next bug = preboot\n  lookup in launchd ignition.\n- CAND16 headless built then SUPERSEDED\n  (2026-12-10): payload minus \"-v\"\n  (bb3c2960...) built+verified, NOT flashed.\n  User clarified: logs still print to screen,\n  only the dash parts go. Cand16 discarded.\n- CAND17 built (2026-12-10): -v KEPT (screen\n  logs). Dash/equals decoration stripped,\n  text kept (hakios 9b666393): loader banner\n  +---+ box gone (plain HakiOS), init\n  \"-- devices --\"/\"=== N checks ===\" headings\n  plain, loader_return \"--- ... ---\" and\n  logstore/othercore \"== ... ==\" plain.\n  Assemble snag settled: tree had xnu pixel-\n  scroll commit bcbc7ba + repo changed ->\n  refused; patch saved, assemble --update\n  --discard (1 file: loader_return), patch\n  reapplied as xnu 045527d. Kernel rebuilt\n  e2bc0923..., loader rebuilt e082e1bc...,\n  init rebuilt 6278cf86..., ramdisk17\n  f7f620fd..., payload a71-10 9b40cb86...\n  (cmdline/identity same as a71-8).\n  boot-phoenix17.img sha256\n  1e29ea0beb29d3a23b41f0207b193e57878c5a3913c6\n  bdf8b9e02c653bf153a9 (8556544 B), SimpleFb\n  FD c7a3a013... Verify: bootimg ok, payload\n  ok (--loader explicit; default board loader\n  path stale), ramdisk+init audits ok,\n  independent parse EOF/FD/payload/DTB exact,\n  cmdline still starts -v. NOT flashed:\n  awaiting explicit user go for 1e29ea0b sha.\n- CAND17 FLASHED (2026-12-10, user go): device\n  RZ8N71R3BSA TWRP. Host sha256 1e29ea0beb29\n  d3a23b41f0207b193e57878c5a3913c6bdf8b9e02c6\n  53bf153a9. Pushed /tmp/cand17.img, device\n  sha identical, boot 67108864 B. dd\n  bs=1048576 conv=fsync 8556544 B. Read-back\n  head sha identical 1e29ea0b... NO reboot\n  sent. Payload a71-10: -v kept, plain log\n  headings (hakios 9b666393), kernel\n  loader_return headings plain. Outcome\n  pending user report: screen logs without\n  dash parts, launchd preboot 25 next.\n- STALE automation text corrected again\n  (2026-12-10): fired pre-cand17 cand15\n  text. Current: cand17 1e29ea0b flashed on\n  user go (devices 60d76689), awaiting user\n  reboot report. Automation aut_2603716d...\n  replaced by aut_2604057a1001u2LpHL0i0G1TeN\n  active every 5 min Europe/Chisinau.\n
+- CAND15 OUTCOME (2026-12-10, logs pulled\n  read-only from TWRP): dyld fix WORKED\n  (\"the dyld shared cache at its default\n  path\" ok, 45 checks 0 failed, exec\n  /sbin/launchd). launchd/libignition then\n  failed: \"preboot: failed to get preboot\n  device: 25\" -> \"ignition failed: 25\"\n  -> initproc exited PANIC. No flipping\n  lines; MiniIO one line. Next bug = preboot\n  lookup in launchd ignition.\n- CAND16 headless built then SUPERSEDED\n  (2026-12-10): payload minus \"-v\"\n  (bb3c2960...) built+verified, NOT flashed.\n  User clarified: logs still print to screen,\n  only the dash parts go. Cand16 discarded.\n- CAND17 built (2026-12-10): -v KEPT (screen\n  logs). Dash/equals decoration stripped,\n  text kept (hakios 9b666393): loader banner\n  +---+ box gone (plain HakiOS), init\n  \"-- devices --\"/\"=== N checks ===\" headings\n  plain, loader_return \"--- ... ---\" and\n  logstore/othercore \"== ... ==\" plain.\n  Assemble snag settled: tree had xnu pixel-\n  scroll commit bcbc7ba + repo changed ->\n  refused; patch saved, assemble --update\n  --discard (1 file: loader_return), patch\n  reapplied as xnu 045527d. Kernel rebuilt\n  e2bc0923..., loader rebuilt e082e1bc...,\n  init rebuilt 6278cf86..., ramdisk17\n  f7f620fd..., payload a71-10 9b40cb86...\n  (cmdline/identity same as a71-8).\n  boot-phoenix17.img sha256\n  1e29ea0beb29d3a23b41f0207b193e57878c5a3913c6\n  bdf8b9e02c653bf153a9 (8556544 B), SimpleFb\n  FD c7a3a013... Verify: bootimg ok, payload\n  ok (--loader explicit; default board loader\n  path stale), ramdisk+init audits ok,\n  independent parse EOF/FD/payload/DTB exact,\n  cmdline still starts -v. NOT flashed:\n  awaiting explicit user go for 1e29ea0b sha.\n- CAND17 FLASHED (2026-12-10, user go): device\n  RZ8N71R3BSA TWRP. Host sha256 1e29ea0beb29\n  d3a23b41f0207b193e57878c5a3913c6bdf8b9e02c6\n  53bf153a9. Pushed /tmp/cand17.img, device\n  sha identical, boot 67108864 B. dd\n  bs=1048576 conv=fsync 8556544 B. Read-back\n  head sha identical 1e29ea0b... NO reboot\n  sent. Payload a71-10: -v kept, plain log\n  headings (hakios 9b666393), kernel\n  loader_return headings plain. Outcome\n  pending user report: screen logs without\n  dash parts, launchd preboot 25 next.\n- STALE automation text corrected again\n  (2026-12-10): fired pre-cand17 cand15\n  text. Current: cand17 1e29ea0b flashed on\n  user go (devices 60d76689), awaiting user\n  reboot report. Automation aut_2603716d...\n  replaced by aut_2604057a1001u2LpHL0i0G1TeN\n  active every 5 min Europe/Chisinau.\n- CAND17 LOGS PULLED (2026-12-10, read-only
+  from TWRP on user "in twrp"): staged sha
+  c6842bb8... BYTE-IDENTICAL to staged15.log,
+  panic sha f2392d46... identical to panic15:
+  cand17 had not booted yet at pull time, so
+  no cand17 outcome evidence yet. Device boot
+  partition still holds cand17 (head sha was
+  verified at flash). User display feedback
+  (from cand15-class boots): scrolling logs
+  "a bit faster" after pixel-copy scroll but
+  still far slower than the early pre-fill
+  lines; early lines fast, post-fill lines
+  slow. That asymmetry is the scroll copy
+  through uncached FB, addressed in cand18.
+- CAND15 LOG FULL TRIAGE (2026-12-10, host):
+  only fatal chain = ignition preboot ENOTTY
+  25 + secondary coredump failures (error 2,
+  /private/var/cores absent once launchd
+  died). Minor lines, each inspected:
+  * pe_arm_map_interrupt_controller failed:
+    stock PE code wants an "interrupt-
+    controller" DT node with "master" prop
+    (pe_identify_machine.c:236); loader passes
+    stock DTB, IOKit's own GIC driver handles
+    interrupts (boot timestamps/systrace run).
+    Benign on this path; fabricating the node
+    needs device-validated reg offsets, not
+    done blind. soc_phys logged 0x400000.
+  * pe_arm_init_debug failed: cpu-debug-
+    interface node only required when
+    panic_trace/stop_clocks bootargs set
+    (hwtrace.c:546-573); neither is set.
+    Benign by code inspection.
+  * devfs ufs_xbl / ufs_xbl_config EEXIST x2:
+    REAL (cosmetic + second slot unreachable).
+    Loader merges _a/_b slots under one
+    reference name (ufs_survey.c), kernel made
+    a node per table entry. Fixed in cand18
+    (hakios 000237c6): first slot's node
+    stands for both.
+  * vm_pageout pset bind WARN: __AMP__ soft
+    bind to 'E' pset type; no E pset in this
+    topology, thread runs unbound. Benign.
+  * "Unable to find vm tag for btlog": the
+    vmtaglog bootarg names no known VM tag,
+    btlog ring stays off (vm_resident.c).
+    Benign.
+  * preserved-mountpoint skips, first fsctl
+    0x40084a6a ENOTTY: expected by design
+    (stock volumes absent; dyld tolerates).
+- CAND18 built (2026-12-10): kernel-only
+  change vs cand17 (loader e082e1bc...,
+  ramdisk17 f7f620fd..., cmdline/identity
+  byte-identical to a71-10; payload a71-11
+  5a3fb66e...). Kernel 58cf019a... fixes:
+  * ignition preboot answers (hakios
+    72f02a84+353254d9+b378ddf0): APFS
+    vnop_ioctl answers fsctl 0xc1044a50
+    (devnode by role; 0x10=preboot) and new
+    sysctl vfs.generic.apfs.edt_fstab
+    returns one 236-byte entry {devnode[32],
+    "/private/preboot"@0x20, role 0x10@0xe8},
+    both from the mount at /private/preboot
+    (the ramdisk Boot volume hakios moved
+    there). Ignition should then fmount it
+    and take the EBUSY "already mounted"
+    success path.
+  * flipping silent-off root cause: none of
+    flipStart's IOLogs appeared in cand15
+    because its precondition branch returned
+    silently; initialize_screen zeroed
+    v_physaddr on every pass, so any later
+    non-remapping pass forgot the firmware
+    FB physical address the pipe check needs.
+    Fixed (xnu, settled hakios 5ad823e2):
+    v_physaddr preserved across passes, and
+    the off branch now logs every value
+    (hakios ab9e8532).
+  * console scroll speed (same settlement):
+    FB is DRAM; mapped inner-write-back
+    instead of write-combine device memory
+    (io_map + PMAP_MAP_BD_WRITEBACK 0x5 in
+    both pmap copies, early and late paths).
+    Every vc writer cleans its range
+    (dc cvac + dsb sy: paint char/cell,
+    reverse cursor, clear, blit rect, lzss
+    icon); scrolls clean-and-invalidate
+    before reading, clean after. Early-boot
+    line speed should now match post-fill.
+  * ufs a/b duplicate nodes (above).
+  Settlement: kernel/export.sh folded the
+  tree-local console/vm work into
+  0002-platform-arm64.patch (hakios 5ad823e2);
+  next assemble applies it from the series.
+  boot-phoenix18.img sha256
+  43aa2bc4f2d12fd2e62a3b596173140080659f4c2c8
+  05aca66c3a408746ffa57 (8558592 B), SimpleFb
+  FD c7a3a013... Verify: bootimg ok, payload
+  ok (--loader explicit), independent parse
+  all entries EXACT. NOT flashed: awaiting
+  explicit user go for 43aa2bc4 exact sha.
+  Device currently in TWRP holding cand17.
