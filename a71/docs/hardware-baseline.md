@@ -149,6 +149,28 @@ is the only claim the port needs. Linux supports that: `CONFIG_SCSI_UFS_QCOM=y`,
 no stream-match table, so no SID can be attributed to UFS from it either way;
 the USB3 controller, by contrast, does name one.)
 
+### WLAN (WCN3990)
+
+| Item | Value | Source |
+| --- | --- | --- |
+| Chip | WCN3990 (`qca,wcn3990`) | `live.dts:856-857`, `sm7150.dtsi:2300-2302` |
+| Bus | SNOC platform bus, reg `0x18800000` | `live.dts:4979` |
+| IOMMU | SID `0x240`, `smmu-s1-bypass` | `live.dts:4981,4983` |
+| MSA placeholder | `0x100000` | `live.dts:4984` |
+| MSA region | `wlan_msa_region@97500000`, size `0x180000` | `live.dts:17807` |
+| Regulators | `vdd-0.8-cx-mx` 800000, `vdd-1.8-xo` 1800000, `vdd-1.3-rfa` 1304000, `vdd-3.3-ch0` 3312000 | `ath10k snoc.c:54-57` |
+| Blobs | `wlanmdsp.mbn`, `bdwlan.bin`; host-absent | `proprietary-files.txt:18` |
+
+### GPU (Adreno 618)
+
+| Item | Value | Source |
+| --- | --- | --- |
+| Chipid | `0x6010800` | `stock-dtb:17081` |
+| Regs / IRQ | regs in node; IRQ SPI `0x12c` | `stock-dtb:17076`, `stock-dtb:17078` |
+| Region | `gpu_region@97715000`, removed-dma-pool | `stock-dtb:17832-17835` |
+| KGSL SMMU | `0x5040000`; `gfx3d_user` CB `0x1c5`, gpu-offset `0x48000` | `stock-dtb:17518-17534` |
+| Zap blob | `a630_zap.mbn` vs `a615_zap.mbn` conflict: **UNKNOWN** (**pending**) | conflicting listings |
+
 ### The UFS driver
 
 The phoenix (SM8250) `UFSDxe` cannot be used on this phone. The 2026-12-03 test
@@ -347,7 +369,8 @@ Kernel flipping/scanout pipe (measured 2026-12-10 from the stock DTB's
 `0x2000` = CTL0 `0xae02000` (display-pref "primary"), `qcom,sde-sspp-off[0]`
 `0x5000` = VIG0 `0xae05000` (xin-id 0, hence CTL_FLUSH bit 0),
 `qcom,sde-intf-off` types "dp","dsi","dsi","dp" so the first DSI interface is
-index 1 at `0x6b800` = `0xae6b800`. The firmware framebuffer reservation is
+index 1 at `0x6b800` = `0xae6b800`. DSI controller 0 (DSIM0) is `0xae94000` (`stock-dtb:8873-8878`).
+The firmware framebuffer reservation is
 `cont_splash_region@9c000000` size `0x1700000` (board `screen.flip-region`).
 These name the pipe XBL's DisplayDxe session left fetching the framebuffer at
 `0x9C000000`; the kernel's flip start verifies that address before trusting
