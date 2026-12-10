@@ -8909,3 +8909,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   returns. With PcdPlatformBootTimeOut=0 direct
   boot, countdown loop does not iterate.
   No hang mechanism. No code change.
+- BEFORECONSOLE callees scanned (host, this
+  cycle): DispatchDeferredImages (BmMisc.c:
+  515-645) outer Index<HandleCount from
+  LocateHandleBuffer; inner for(;;ImageIndex++)
+  breaks on GetImageInfo error (spec: no image
+  at index -> error, DeferredImageLoad.h).
+  DeferredImageLoad GUID 15853D7C-... raw hits
+  cand12 FV=2, proven SimpleFb FV=2 identical;
+  per-file: BdsDxe F80697E9 x1 + 6D33944A x1
+  only - delta drivers 0 hits, no publisher
+  delta. RegisterDefaultBootOptions = exactly
+  4 RegisterFvBootOption calls, no loop
+  (MsBootOptionsLib.c:478-488). No hang
+  mechanism. Probes deleted after recording.
