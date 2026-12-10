@@ -10510,3 +10510,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   sha go from TWRP (device still hung on
   cand32). On-disk sm7150 dpu catalog search
   delegated for intf flush bit measured source.
+- SMP AUDIT (2026-12-10, explore subagent, host-only):
+  hang inside first secondary registration: SMC
+  CPU_ON phys 0x600 never returns, or secondary
+  wedges shared console before the 5s timeout
+  print. Pure no-arrival cannot freeze (bounded
+  poll+printf psci_smp.c:287-316). Loader admits
+  cores on AFFINITY_INFO off OR not-supported
+  (-1 blind admit, run.c:650). Cand33 cpus=2
+  decisive next; diagnostic pre-SMC screen-
+  printf candidate delegated (separates SMC
+  hang vs console wedge in one boot).
