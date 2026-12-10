@@ -10695,3 +10695,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Payload a71-32 ef2f4218... Verify ok x2.
   Device in TWRP (adb live RZ8N71R3BSA recovery).
   Audit delegated; flash on exact-sha go after YES.
+- CAND40 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand38 + kernel-only
+  swap (0697d37c...). Front/DTB/entries identical
+  except kernel. New strings stage/timeout 1x each,
+  AFFINITY_INFO 1x each. Harness ok x2. Ready for
+  flash on user exact-sha go.
