@@ -122,6 +122,7 @@ static OSArray *        gBridgedKeys;
 static MiniIOSurface *  gSurfaceTable[MINISURF_TABLE_SIZE];     /* index = surface number; [0] unused */
 static uint32_t         gSurfaceNext = 1;
 extern "C" uint64_t     hakios_gpu_trim_all(void);     /* (BoardGPU.cpp) */
+extern "C" bool         hakios_gpu_ready(void);        /* (adreno.c; declared in board/input.h, not seen from here) */
 static uint32_t         gSurfaceCount;
 static uint64_t         gSurfaceBytes;
 static uint32_t         gSurfaceUnheld;         /* surfaces around client memory that could not be made (said a few times) */
@@ -247,7 +248,11 @@ MiniIOSurfaceClearKept(void)
 		gSurfaceKept[i].busy = true;
 		IOLockUnlock(gSurfaceKeptLock);
 		bzero(memory->getBytesNoCopy(), memory->getCapacity());
-		surfaceMemoryWriteBack(memory->getBytesNoCopy(), memory->getCapacity());
+		/* The write-back exists only for GPU coherence (see surfaceMemoryWriteBack): with
+		 * no GPU up, the CPU-written surface needs no sweep. The bzero stays either way. */
+		if (hakios_gpu_ready()) {
+			surfaceMemoryWriteBack(memory->getBytesNoCopy(), memory->getCapacity());
+		}
 		IOLockLock(gSurfaceKeptLock);
 		gSurfaceKept[i].busy = false;
 		gSurfaceKept[i].clear = true;
