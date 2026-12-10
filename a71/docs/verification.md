@@ -8611,3 +8611,26 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   FULL HOST SUITE #8: OK=68 FAIL=0 verbatim.
   NOT flashed - explicit user go for cand11 sha
   a8d4b927... required. Cand10 do-not-flash.
+- CAND11 CONSUMER RE-READ under shifted external
+  mode {4096,1080} (host, this cycle):
+  PcdPostBackgroundColoringSkipCount actual = 0
+  (SiliciumPkg.dsc.inc:105 [PcdsDynamicExDefault]
+  overrides MsGraphicsPkg.dec default 1) -> first
+  DisplayBootGraphic VideoFill NOT skipped; but
+  full-rect fill Width=4096 rejected instantly by
+  DisplayDxe Blt bounds [ctx+0x38]=1080 slot
+  (single bounded Blt, error return). Either GOP
+  (DisplayDxe or ConSplitter devnull) bounded.
+  GraphicsConsole Start tail (:470-596) re-read:
+  after CheckModeSupported break, ModeNumber==
+  Mode->Mode==0 -> second SetMode unreachable
+  (matters: DisplayDxe SetMode gate [ctx]==1 &&
+  [ctx+0x30]==0 would fail a re-SetMode);
+  InitializeGraphicsConsoleTextMode(4096,1080)
+  -> 512x56 bounded. Loader GOP SCREEN fields
+  (loader.c:97-100 width/height/ppl read shifted
+  {4096,1080,0}) are read-only: grep shows zero
+  FB writes in console.c, one cosmetic print;
+  all loader output via ConOut. Cand11 build
+  AutoGen confirms PcdVideoHorizontal {4096U} in
+  PCD DB. Zero new hang mechanism; no code change.
