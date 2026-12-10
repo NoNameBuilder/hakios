@@ -7644,3 +7644,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Series complete: I2CDxe + TLMMDxe + PmicDxe
   (all DisplayDxe synchronous-call publishers)
   census-clean.
+- SPMIDXE WHOLE-FILE BACKEDGE CENSUS (6434 insns, 71
+  backedges): 26 cmp-imm, 14 cmp-reg, 2 test-and,
+  2 subs-counter. All 27 no-counter-near are plain
+  `b` joins - ZERO conditional backedges without
+  cmp/test/subs within 14 insns (close-backward
+  b.hs @0x1b34/@0x3b7c carry counters in window).
+  No counterless poll in SPMIDxe; PmicDxe SPMI
+  transfers underneath cannot deadwait here.
+  Publisher downstream series now: I2C, TLMM,
+  PMIC, SPMI census-clean.
