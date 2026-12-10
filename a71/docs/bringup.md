@@ -4,7 +4,12 @@ Date: 2026-12-11.
 
 Scope: host-only status. Device experiments stopped by user order; the phone
 is resting. Nothing here is device-proven beyond the cand60 boot residue
-class. Cand64-cand66 below are host images only; none was flashed.
+class. Cand64-cand66 below are host images only; none was flashed. Cand65
+PASS and cand66 VERIFIED PASS are host verification only; the boot
+partition still carries cand60.
+Git heads at writing: hakios `common` ahead 6 (`403394e4`), devices
+`devices` ahead 17 (`21a3a238`), xnu `hakios` branch `ed4ee3b`; pushes
+blocked on credentials.
 Hardware values come from `docs/hardware-baseline.md`; **UNKNOWN** means the
 audits found no reliable value. Test results cite host logs in
 `/home/signalss/a71/tmp/` only where they exist.
@@ -35,11 +40,17 @@ audits found no reliable value. Test results cite host logs in
   predates that change).
 - HakiOS loader UFS gate: `hakios/arch/arm64/boot/src/ufs_block.c`,
   `logstore.c` write gate `hc_list_is_uefis()`.
+- Loader mirror: `hakios-devices/arch/arm64/boot/src` is now fully
+  identical to `hakios/arch/arm64/boot/src` (`diff -rq` empty; commits
+  through `add09acc`, incl. safety batch `667d7c6`, othercore `775c331`,
+  run/base `4b4f9c7`).
 
 ### Host-proven
-- `tmp/harness-hc/harness.py`: 16 combos x 2 semantics (cand60 vs cand63
-  gate), `RESULT: ALL PASS` A1-A6. DBR>=1 latches cand60 stuck/write-off;
-  cand63 writes only when BA/RSR read back UEFI, fail-closed on BA corrupt.
+- `tmp/harness-hc/harness2.py` (v2, exact cand64 take-back code):
+  `RESULT: ALL PASS` A1-A7 (16 combos known=1 + 1 known=0). Oracle:
+  `gate == early-return or BA-sticks`; the pre-loop gate makes the retry
+  loop unreachable when BA sticks. (v1 `harness.py` A1-A6 superseded.)
+  Hardware-only objections below are unchanged.
 - `tmp/hakios-check/make-check.log`: lint, links (51 docs), boards check,
   kconfig and gen_headers passed; then FAILED at `docs-check`
   (`Documentation/boot-args.md` stale, `make docs` needed), Error 1.
@@ -79,14 +90,24 @@ Re-run `verify.py fw` / `payload` / `map` on the current tree and refresh
   `DisplayDxe.efi` sha256 `d4c6d9b0...dde6` (baseline: Display).
 - `board.dts`: `display-scan` feature, `backlight {}` (dcs, command, 1..0x1a9,
   2 bytes MSB-first), `screen { flip-region = <0x1700000> }`.
+- Panel DCS table extracted host-only to `tmp/paneldcs/s6e3fa9_init.inc`:
+  TX-ON 15 cmds / 158 B (`dsi_hs_mode`), TX-OFF 2 cmds / 18 B
+  (`dsi_lp_mode`). Sleep-out row encodes a 10 ms delay vs its source
+  comment 120 ms; the discrepancy is preserved, not resolved. Source is
+  GPLv2-only (`ss_dsi_panel_S6E3FA9_AMB667UM06.c:17-19`); the extraction
+  stays in `tmp/`, not imported into a shipped tree.
 
 ### Host-proven
 - Candidate with `USE_CUSTOM_DISPLAY_DRIVER = 1` built 2026-12-09, not
   flashed (baseline: Display).
 - Generic `backlight_test: 10164 checks, 0 failed` in
   `tmp/hakios-check/make-test.log` (generic driver, not A71 panel proof).
+- `tmp/paneldcs/verify_s6e3fa9_init.py`: `RESULT: MATCH` vs DTSI +
+  stock overlay, byte-for-byte. `tmp/paneldcs/panel_state_harness.py`:
+  `RESULT: PASS` (22 pass/warn, 0 fail; sleep-out 10-vs-120 WARN),
+  host-only panel state machine over fake supplies/GPIO.
 - `verify.py panel` passed historically against the live tree; that tree is
-  lost (baseline: Display). No A71 panel host log in `tmp/` cited here.
+  lost (baseline: Display).
 
 ### Blocked on
 - lab/ibb min **UNKNOWN**; cmd-mode auto-refresh / GOP op1 flush skip
@@ -109,7 +130,8 @@ and diff it host-side against the hand XML; keep lab/ibb min **UNKNOWN**.
 ### Implemented
 - `hakios/drivers/board/sec_ts.c`, feature `touch-sec-ts`, listed in
   `board.dts` (`touch-i2c {}` mirrors the baseline values; driver active
-  only with `touchscreen=1`). Reads touches, uploads no firmware.
+  only with `touchscreen=1`). Polling-only: reads touches, never uploads
+  firmware, so it works iff the resident flash firmware is valid.
 
 ### Host-proven
 - `tmp/touchtest/`: `touch_sec_ts_test` 12 scenarios listed in `build.log`,
@@ -137,9 +159,13 @@ host-side proves the physical chip.
 - Generic `hakios/drivers/board/adreno.c` (+ `adreno_profile.h`); boot-args
   `gpu=`, `adreno=N`, `adreno_keep=1` etc. documented in HakiOS
   `Documentation/boot-args.md`. No `gpu` feature listed in A71 `board.dts`.
+- Adreno 618 fail-closed profile gate: chip `0x06010800` gets no profile
+  (NULL), committed in both repos (hakios `b96c549`, devices `69609be`).
 
 ### Host-proven
 - `tmp/adrenotest/build.log`: `PASS=12 FAIL=0` (12 scenarios, sanitizers).
+- `board_test` `gpu_a618_rejected` scenario passes in both trees
+  (hakios `403394e4` suite 11/11; devices suite 12/12, see WiFi).
 
 ### Blocked on
 - Blobs absent on host: `a630_gmu.bin`, `a630_sqe.fw`, `a630_zap.mbn`
@@ -159,11 +185,19 @@ After `extract-files.py` exists, header-check the zap blob on host
 
 ### Implemented
 - Generic `hakios/drivers/board/wifi.c` and `wlfw.c` (QMI WLFW) present in
-  HakiOS. No WiFi feature/node for A71 in `board.dts`/`soc.dtsi`.
+  HakiOS. A71 `board.dts` carries only a commented `wifi {}`: the schema
+  has no key for the SNOC reg/SID/regulator voltages and there is no
+  `wifi-wcn3990` feature listed for A71. Schema extension is landing
+  in the working tree: `board.h` has gained `HAKIOS_HAS_WIFI_WCN3990`
+  (`1u << 24`), `radio_model` 2 and MSA fields; the A71 `wifi {}` block
+  and feature list are not yet live.
 
 ### Host-proven
-- No A71-specific WiFi host test log in `tmp/` is cited. Generic QMI suite
-  results in `tmp/hakios-check/make-test.log` are not A71 proof.
+- Devices `workbench/board_test.c` `a71_wifi_profile` scenario asserts
+  the A71 row is known, its features are its own, its commented
+  `wifi {}` is not parsed, and no Wi-Fi driver is claimed (suite 12/12).
+  Generic QMI suite results in `tmp/hakios-check/make-test.log` are not
+  A71 proof.
 
 ### Blocked on
 - Blobs absent on host: `wlanmdsp.mbn`, `bdwlan.bin` (baseline WLAN;
@@ -179,8 +213,10 @@ Write `scripts/extract-files.py` (pending, list in
 - Firmware blobs not on host (`/vendor/firmware_mnt/image` on device only);
   `scripts/extract-files.py` pending. Affects GPU, WiFi, ADSP/CDSP/modem.
 - Panel lab/ibb min **UNKNOWN** (malformed in decompile).
-- Guard second-branch fix is host-side in kernel
-  `ab7021db5b0f...1bda73`, packed into cand66 host image; no device proof.
+- Guard: both Enhanced-V2 restrictions now exempted host-side (xnu
+  `ed4ee3b` extends the task-control exemption to the OOL array count
+  check); kernel relinked `ab7021db5b0f...1bda73`, packed into cand66
+  host image, VERIFIED PASS; no device proof.
 - Slack gate hardware-only objections: BA-write-while-running (S1) and
   doorbell masking (S2) above.
 - `make check` currently blocked host-side by stale generated
@@ -195,8 +231,8 @@ No claim any image past cand60 was flashed.
 | --- | --- | --- |
 | cand60 | `a3414431a26b` | On boot partition; base for cand64+ (residue class only). |
 | cand64 | `0d1cea51801c` | Loader swap only (`loader.efi`), from cand60. |
-| cand65 | `6f956eb0e54a` | Guard kernel v1 (`525af282dd72...`) + drop `ipc_legacy=1`. |
-| cand66 | `0a45056daf56` | Guard2 kernel (`ab7021db5b0f...`) only, from cand65. |
+| cand65 | `6f956eb0e54a` | Guard kernel v1 (`525af282dd72...`) + drop `ipc_legacy=1`; PASS (host). |
+| cand66 | `0a45056daf56` | Guard2 kernel (`ab7021db...`, both guard exemptions), from cand65; VERIFIED PASS (host-only, not flashed). |
 
 ## Sources
 
@@ -206,4 +242,6 @@ No claim any image past cand60 was flashed.
 `proprietary-files.txt`, `tmp/harness-hc/harness.py`,
 `tmp/touchtest/build.log`, `tmp/adrenotest/build.log`,
 `tmp/hakios-check/make-check.log`, `tmp/hakios-check/make-test.log`,
-`tmp/mk64.py` / `mk65.py` / `mk66.py`.
+`tmp/mk64.py` / `mk65.py` / `mk66.py`, `tmp/harness-hc/harness2.py`,
+`tmp/paneldcs/s6e3fa9_init.inc` / `verify_s6e3fa9_init.py` /
+`panel_state_harness.py`.
