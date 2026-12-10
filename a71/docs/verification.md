@@ -8991,3 +8991,23 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   GOP), so combo coords come from 800x600 fake mode,
   not DisplayDxe shifted Info. Either branch: one
   bounded clipped print or none. No code change.
+- HAKISHIM fresh full read (612 lines, devices ==
+  uefi checkout copy diff identical; last source
+  change f8c8ede0): mkboot path =
+  PayloadFromShim magic+size check (:560-567) ->
+  FindPayloadEntry advance >=24/iter, Length
+  bounds-checked break (:288-298) -> StartLoaderMapped:
+  header/sectiontable fits validated (:366-381),
+  section copies Index<NumberOfSections each
+  bounds-checked (:409-427), reloc while advances
+  SizeOfBlock>=8 validated <=remaining (:457-491),
+  inner At<Count. Volume fallback bounded too:
+  FindHakiosVolume Index<Count (:112); ReadPayload
+  read loop breaks on error/Chunk==0, Off strictly
+  grows to Size (:214-228). Trace: 224-char line,
+  SerialPortWrite first (:81) then ConOut Print
+  (source-closed bounded path) - sec_log marker
+  survives even if print stalled. Entry direct call
+  (:500-501), FreePages after return (:509) allows
+  menu retry at fixed 0xC0000000. No hang mechanism
+  on shim path. No code change.
