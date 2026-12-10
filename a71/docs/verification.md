@@ -9291,3 +9291,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (:2834-2835). Zero rows/columns from :2785-2786
   are plain divisions by nonzero constants.
   No code change.
+- CAND12 RE-ATTESTATION + SUITE #13 (2026-12-10):
+  sha256 unchanged: img 8b1b536b532836a507ed891bb
+  d1e7722b48d9cac2bfcd58d169232aba6d12425, FD
+  b64449551fac...496ed7c, payload a71-6
+  d446fdde...fedba. verify.py fd (--fd) verdict
+  ok, bootimg (--image/--fd/--dtb) verdict ok,
+  payload (--payload) verdict ok. FULL HOST
+  SUITE #13: OK=71 FAIL=0 verbatim (66
+  *_audit_test.py incl new cand12_bootimg +
+  5 diff harnesses). Both repos clean. Cand12
+  NOT flashed, awaiting explicit user go.
