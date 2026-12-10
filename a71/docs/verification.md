@@ -8135,3 +8135,27 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Runtime node bytes remain device-only
   observable; mechanism class identical to
   proven SimpleFb boots.
+- LOADER GOP LOCATE ORDER measured in source
+  (hakios loader.c:93-111, read this cycle):
+  BS->locate_protocol(GOP GUID) returns FIRST
+  GOP handle in DB order; fail/null mode/null
+  info/fb_base==0 -> GOP=NULL, loader continues
+  headless (no hang). DisplayDxe creates its GOP
+  handle at DXE apriori entry (idx61 cand9)
+  via InstallMultipleProtocolInterfaces on a
+  fresh handle; ConSplitter's PixelBltOnly devnull
+  GOP (800x600, FrameBufferBase=0,
+  ConSplitter.c:784-812) is created only when
+  ConSplitter binds at BDS connect time, i.e.
+  later in handle order. Same ordering held in
+  device-proven SimpleFb boots (SimpleFbDxe GOP
+  handle at apriori too), where loader picked
+  the real framebuffer. LOADER_START flush
+  (loader.c:84) precedes console_banner and
+  the GOP locate, LOADER_ALIVE flush @119-120
+  follows it: any cand9 boot reaching the
+  loader leaves staged-log evidence regardless
+  of screen visibility. If LocateProtocol ever
+  returned the ConSplitter GOP first, fb_base==0
+  fallback makes loader headless-but-alive, not
+  hung - distinguishable on next log pull.
