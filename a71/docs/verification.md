@@ -8966,3 +8966,28 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   verdict ok, both re-run this cycle; cand11 FD ==
   cand12 FD same file). All above byte-identical to
   device-proven boots. No code change.
+- KEYCALLBACK + BOOTMANAGER tail traced host-side
+  (this cycle): KeyCallback.c full read (139 lines):
+  KeyNotify straight-line flag set (:24-30);
+  SetupKeypad loop Index<KeypadCount from
+  LocateHandleBuffer, errors return (:44-57);
+  Register/UnregisterKeyNotify straight-line.
+  AfterConsole (BootManager.c:103-131):
+  DisplayBootGraphic error -> DEBUG only;
+  RegisterKeyCallback error does not abort (gates
+  only XPos/YPos); DeviceBootManagerAfterConsole
+  returns NULL dead (:257-262 devices).
+  PriorityBoot (:150-175): flag FALSE -> return;
+  menu option only after Volume-Up notify, so
+  direct boot never enters BootManagerMenuApp.
+  DeviceBootManager remaining hooks all no-op/NULL
+  (devices :257-307): AfterConsole, OnDemandConIn,
+  ProcessBootCompletion, PriorityBoot=SUCCESS,
+  UnableToBoot, BdsEntry empty.
+  CORRECTION to earlier XPos/YPos note: PostGopSetup
+  (:75) HandleProtocol on ConsoleOutHandle resolves
+  ConSplitter virtual GOP (installed on VirtualHandle
+  ConSplitter.c:3107-3113 when exactly one physical
+  GOP), so combo coords come from 800x600 fake mode,
+  not DisplayDxe shifted Info. Either branch: one
+  bounded clipped print or none. No code change.
