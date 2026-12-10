@@ -109,6 +109,7 @@ static int hc_list_is_uefis(void);
 static int hc_log_skips;                /* logs not written this run (said twice at most) */
 static void hc_print_state(const char *when);
 static void hc_take_back(const char *when);
+static void console_clear(void);        /* console.c (before this part in loader.c; stubbed in the host test) */
 
 /* Echo the returned kernel log on the console: the only copy a reader of the
  * screen gets when the log could not (or had nowhere to) be written. */

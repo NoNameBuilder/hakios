@@ -83,6 +83,12 @@ hc_take_back(const char *when)
 {
 }
 
+/* console.c's screen clear: nothing to clear here (what was said is kept in `said`) */
+static void
+console_clear(void)
+{
+}
+
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
@@ -277,7 +283,7 @@ the_log_goes_into_logdump(void)
 	CHECK(only_logdump_written(), "only logdump: %u %u, %u past its end", parts[0].writes, parts[2].writes, parts[LOGDUMP].past_end);
 	CHECK(parts[LOGDUMP].flushes == parts[LOGDUMP].writes, "each write flushed: %u of %u", parts[LOGDUMP].flushes,
 	    parts[LOGDUMP].writes);
-	CHECK(holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "== KERNEL LOG ==") && holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "XNULOADER run"),
+	CHECK(holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "KERNEL LOG:") && holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "XNULOADER run"),
 	    "the loader's log and the kernel's");
 	CHECK(strstr(said, "read back the same") != NULL, "and that is said: %s", said);
 	CHECK(handles_given == 0, "the handles' list is given back");
@@ -293,7 +299,7 @@ no_logdump(void)
 	write_logs(klog, 1000);
 	CHECK(parts[0].writes == 0 && parts[LOGDUMP].writes == 0 && parts[2].writes == 0, "nothing written: %u %u %u", parts[0].writes,
 	    parts[LOGDUMP].writes, parts[2].writes);
-	CHECK(strstr(said, "== KERNEL LOG ==") != NULL, "the kernel's log on the console instead");
+	CHECK(strstr(said, "KERNEL LOG:") != NULL, "the kernel's log on the console instead");
 }
 
 /* a logdump smaller than the log: nothing written past its end -- and a medium that gives no block size is not divided by */
@@ -425,9 +431,10 @@ only_through_uefis_list(void)
 	CHECK(strstr(said, "NOT WRITTEN") != NULL, "and that is said: %s", said);
 }
 
-/* Samsung names it "logfs" on this board: found when no "logdump" partition exists */
+/* Samsung names it "logfs" on this board: never written by fallback name (logstore.c: only the build-time
+ * name is written; a board that wants "logfs" passes -DLOG_PARTITION='u"logfs"' -- the A71 must never write it) */
 static void
-logfs_named_partition(void)
+logfs_not_written(void)
 {
 	phone();
 	memset(parts[LOGDUMP].info.name, 0, sizeof(parts[LOGDUMP].info.name));   /* (no "logdump" on this phone) */
@@ -437,9 +444,9 @@ logfs_named_partition(void)
 	}
 	kernel_said();
 	write_logs(klog, 1000);
-	CHECK(parts[2].writes >= 1 && parts[2].past_end == 0, "logfs written, inside it: %u writes, %u past its end",
-	    parts[2].writes, parts[2].past_end);
-	CHECK(parts[LOGDUMP].writes == 0, "and logdump, which is not on this phone, not touched: %u", parts[LOGDUMP].writes);
+	CHECK(parts[0].writes == 0 && parts[LOGDUMP].writes == 0 && parts[2].writes == 0,
+	    "nothing written: logfs is no fallback name: %u %u %u", parts[0].writes, parts[LOGDUMP].writes, parts[2].writes);
+	CHECK(strstr(said, "KERNEL LOG:") != NULL, "the kernel's log on the console instead");
 }
 
 int
@@ -451,7 +458,7 @@ main(int argc, char **argv)
 		{ "only_through_uefis_list", only_through_uefis_list }, { "the_end_is_written", the_end_is_written },
 		{ "only_gpt_partitions", only_gpt_partitions }, { "failures_are_not_the_same", failures_are_not_the_same },
 		{ "blocks_bigger_than_the_buffer", blocks_bigger_than_the_buffer },
-		{ "logfs_named_partition", logfs_named_partition },
+		{ "logfs_not_written", logfs_not_written },
 	};
 
 	if (argc < 2) {
