@@ -9235,3 +9235,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   no deref; only its log line overclaims.
   Neither path hangs or faults under cand12
   zeroed video. No code change.
+- FB publish-on-failure path checked (host, this
+  cycle): MiniIOMobileFramebufferStart
+  (:3363-3378) - start() false -> detach+release,
+  publishDisplayNode/publishAccelerator skipped.
+  Cand12 start() returns at first check (:818,
+  before locks/threads alloc), so detach is
+  trivial, no thread running, nothing leaked on
+  this path. Downstream waits are userland-only
+  and timeout-bounded per in-code comments:
+  IOMobileFramebuffer.framework counts
+  display-subsystem children (:3126-3128) and
+  CoreAnimation waits ~30s for IOAcceleratorES
+  then uses software renderer (:3163-3168).
+  Kernel/init have no such wait (init.c prior
+  cycle). Worst case under cand12: slower first
+  graphics in userland, no boot block. No code
+  change.
