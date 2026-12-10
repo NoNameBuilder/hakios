@@ -6,7 +6,12 @@
     Cryptexes/OS, Cryptexes/App).
   container 1 (small image, mounted on /hakios by stage0): the real init,
     child/var_store test binaries, com.hakios.demo launchd job and
-    /etc/rc (hands pid 1 to Darwin's launchd after flash_root).
+    /etc/rc (hands pid 1 to Darwin's launchd after flash_root). With
+    --darwin-jobs-dir / --darwin-xpc-dir it also carries the proven stock
+    DARWIN_JOBS LaunchDaemons and xpc/launchd.plist+extensions.plist from
+    the Darwin os image: init's flash_root binds this LaunchDaemons/ and
+    xpc/ over the Darwin volume's, so without them no stock job (backboardd
+    included) can ever spawn.
 
 The A71 loader publishes no /dev/md1 (no resident-image channel), so the
 small image rides as container 1 of the payload ramdisk itself and stage0
@@ -34,6 +39,13 @@ p.add_argument('--var-store', required=True, help='static var_store binary (smal
 p.add_argument('--var-skel', required=True,
                help='/private/var template for init (small image /etc/var.skel); '
                     'hakios darwin/tools/mkvarskel.py output over the iOS 16.5 rootfs listing')
+p.add_argument('--darwin-jobs-dir', default=None,
+               help='dir with the stock Darwin LaunchDaemons plists (com.apple.<label>.plist, '
+                    'extracted from the os image); the DARWIN_JOBS set below is copied into '
+                    'the small image beside com.hakios.demo')
+p.add_argument('--darwin-xpc-dir', default=None,
+               help='dir with launchd.plist and extensions.plist from the os image '
+                    'System/Library/xpc/; copied into the small image xpc/')
 p.add_argument('--hakios-root', default=None,
                help='HakiOS checkout (default: ../../../hakios next to this script\'s tree)')
 p.add_argument('--out', default='ramdisk-userdata.apfs', help='combined ramdisk output path')
@@ -48,6 +60,24 @@ rc = os.path.join(hakios, 'userland/userland/rc.launchd')
 for f in (mkapfs, demo, rc, a.var_skel):
     if not os.path.isfile(f):
         sys.exit(f'not found: {f} (pass --hakios-root / --var-skel)')
+
+# The proven stock Darwin launchd jobs (hakios userland/build.sh DARWIN_JOBS, wifid aside),
+# as labels; the plist file for a label is <label>.plist in the os image's LaunchDaemons/.
+DARWIN_JOBS = [
+    'com.apple.notifyd', 'com.apple.cfprefsd.xpc.daemon', 'com.apple.cfprefsd.xpc.daemon.system',
+    'com.apple.logd', 'com.apple.syslogd', 'com.apple.distnoted.xpc.daemon', 'com.apple.diagnosticd',
+    'com.apple.fseventsd', 'com.apple.containermanagerd', 'com.apple.containermanagerd.system',
+    'com.apple.runningboardd', 'com.apple.backboardd', 'com.apple.mobile.usermanagerd',
+    'com.apple.mobilegestalt.xpc', 'com.apple.lsd', 'com.apple.powerd', 'com.apple.analyticsd',
+    'com.apple.logd_helper', 'com.apple.iconservices.iconservicesagent', 'com.apple.pluginkit.pkd',
+    'com.apple.SpringBoard',
+]
+for d, names in ((a.darwin_jobs_dir, [x + '.plist' for x in DARWIN_JOBS]),
+                 (a.darwin_xpc_dir, ['launchd.plist', 'extensions.plist'])):
+    if d:
+        for f in names:
+            if not os.path.isfile(os.path.join(d, f)):
+                sys.exit(f'not found: {os.path.join(d, f)} (pass --darwin-jobs-dir/--darwin-xpc-dir)')
 
 work = a.workdir or os.path.join(os.path.dirname(os.path.abspath(a.out)), 'userdata-trees')
 boot_tree = os.path.join(work, 'boottree')
@@ -72,6 +102,13 @@ shutil.copy(a.init, os.path.join(small_tree, 'sbin/init'))
 shutil.copy(a.child, os.path.join(small_tree, 'bin/child'))
 shutil.copy(a.var_store, os.path.join(small_tree, 'bin/var_store'))
 shutil.copy(demo, os.path.join(small_tree, 'LaunchDaemons/com.hakios.demo.plist'))
+if a.darwin_jobs_dir:
+    for label in DARWIN_JOBS:
+        shutil.copy(os.path.join(a.darwin_jobs_dir, label + '.plist'),
+                    os.path.join(small_tree, 'LaunchDaemons', label + '.plist'))
+if a.darwin_xpc_dir:
+    for f in ('launchd.plist', 'extensions.plist'):
+        shutil.copy(os.path.join(a.darwin_xpc_dir, f), os.path.join(small_tree, 'xpc', f))
 shutil.copy(rc, os.path.join(small_tree, 'etc/rc'))
 open(os.path.join(small_tree, 'etc/rc.jobs'), 'w').write(
     "# flash root, seen from user space: what is mounted where\n"
