@@ -8874,3 +8874,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   all ok. Earlier FAILs were cwd-relative path
   artifacts only (run from wrong dir), not
   image defects. No code change.
+- DEVICEBOOTMANAGERLIB fresh full read (host,
+  this cycle): linked instance in cand11/12
+  build proven by BdsDxe static_library_files.
+  lst:50 = a71Pkg/Library/DeviceBootManagerLib
+  (devices canonical). Loops all bounded:
+  FV handle scan Index<Count (:87, Count from
+  LocateHandleBuffer), identical-option scan
+  Index<OrderSize/2 && !Found (:177), free
+  Boot#### scan Number<0xFFFF with break on
+  first missing (:190-197, normally immediate),
+  BootOrder copy Index<OrderSize/2 (:221).
+  BeforeConsole registers HakiShim first then
+  returns NULL consoles (:240-253). No hang
+  mechanism; same source as device-proven
+  SimpleFb boots. No code change.
