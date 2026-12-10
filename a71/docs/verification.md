@@ -10426,3 +10426,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   flush bit (55) unmeasured: off if GDSC gate
   passed, else no clock: off), presenter fps
   line, launchd panic text.
+- CAND32 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only, post-flash): YES = cand31
+  + kernel-only slice A. Front/DTB/entries
+  identical except kernel c65ff20e. Strings
+  proof: unmeasured x1 in cand32 kernel, x0 in
+  cand31 control. Assembled adreno.c == hakios
+  canonical (38d185ac). Harness ok rerun.
+  Next: intf flush-bit measurement prep audit
+  delegated (display_probe ctl read check).
