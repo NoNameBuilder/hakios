@@ -7561,3 +7561,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (consumers also carry the GUID); a stricter
   install-side proof would need per-driver install
   analysis. No candidate change.
+- DXE STACK SIZE ELIMINATED: ours
+  gArmPlatformTokenSpaceGuid.PcdCPUCorePrimaryStackSize
+  = 0x40000 (256 KiB, a71.dsc:74) vs ArmPlatformPkg.dec
+  generic default 0x10000 (64 KiB) - ours is 4x
+  LARGER than generic default, no shrink vs stock
+  class. DisplayDxe max single frame measured over
+  whole .text (llvm-objdump): 0x750 (1872 B); next
+  0x690/0x490. Even pathological 20-deep nesting of
+  max frames < 40 KiB, far under 256 KiB. No stack
+  overflow path in DisplayDxe entry/SetMode/PLL
+  subtrees under ours. (Stock secret stack size
+  unknowable host-side; ours >= every plausible
+  stock value, and SimpleFb-era FD with same Pcd
+  booted on device.)
