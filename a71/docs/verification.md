@@ -7965,3 +7965,26 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   ours), CPR fuse match (closed by identical
   XBL SMEM473 writer, cycle 8b837eb1), panel
   lcd_id selection at runtime.
+- POST-DISPLAY APRIORI DIFF stock vs cand9
+  (measured): stock idx63-72 = GpiDxe 569EA0DE,
+  GpioExp C709A5A6, dead 88ABF42E (no module file,
+  known), HashDxe 3ADF8DDA, CipherDxe 5F0937CD,
+  RngDxe B0D3689E, SimpleTextInOutSerial 857A8741,
+  ConPlatformDxe 51CCF399, ConSplitterDxe
+  408EDCEC, GraphicsConsoleDxe CCCB0C28. Cand9
+  idx62-70 = LimitsDxe F09AD92E, HashDxe same,
+  CipherDxe same, RngDxe same, DDRInfoDxe
+  7DB0793A, SimpleTextInOutSerial 6696936D (EDK2
+  variant GUID), ConPlatformDxe same,
+  ConSplitterDxe same, GraphicsConsoleDxe same.
+  Cand9 apriori GUIDs with no module file: NONE.
+  Console tail (ConPlatform/ConSplitter/
+  GraphicsConsole) GUID-identical and same
+  relative order both FVs. Absent cand9:
+  GpioExp (SamsungDxe stock-only; none of
+  DisplayDxe's 8 located protocol slots is its
+  protocol per slot sweep cycle 19e9dcda, and
+  SimpleFb-proven FDs boot without it) and dead
+  88ABF42E (nothing to add). Post-Display
+  sequence carries no unaccounted entry that
+  could hang before BDS/HakiShim.
