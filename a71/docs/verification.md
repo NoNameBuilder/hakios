@@ -10794,3 +10794,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   reboot: AFFINITY_INFO/CPU_ON returned, stage
   1/2/3 lines, cpu 1 registered or has-not-joined
   or fault line, last screen line.
+- CAND41 OUTCOME (2026-12-10, user report): boot
+  passed kernel SMP stage into userspace: last
+  screen lines from launchd + darwin bootstrapper
+  + boot args, then HANG. No freeze at psci stage
+  1 (cand40 failure gone). Still unconfirmed from
+  report: cpu1 registered vs has-not-joined
+  (both paths continue boot). Exact launchd lines
+  + stage/registered lines requested from user.
