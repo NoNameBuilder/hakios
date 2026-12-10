@@ -10054,3 +10054,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   bypassing kprintf_lock; guard branch[0..2]
   increments with !vc_t_printing. Fix delegated;
   cand26 rebuild to follow.
+
+- SCANOUT REACHABILITY AUDIT (2026-12-10,
+  general subagent, host-only): scanout
+  UNREACHABLE on A71, 0% of frames. Double-
+  locked: flipStart early-out (no scanout-pipe/
+  ctl0 in board.dts, generator zeroes display
+  table, flip_region dropped) so fFlipCount==0
+  forever and MiniIOSurfaceSetScanout never
+  called; plus gScanoutWidth stays 0 so no
+  surface ever gets scanoutPhys. Cand25 delta
+  fully interpretable: fb_filter/fb_threads
+  apply to every WS frame. fbClean runs every
+  frame on A71 (scanned always NULL). Watch-log
+  strings: flipping off line (pipe 0x0 ctl 0x0
+  region 0x0) expected; scanout pieces/flips
+  lines must be absent. Compose-path audit
+  delegated next.
