@@ -10493,3 +10493,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   FIRST (measured-source rule), FB formula replaced,
   >31 guard kept. Cand33 cpus=2 isolation build
   delegated (cand30 base, no slice A kernel).
+- CAND33 built (2026-12-10, preparation): cand30
+  + cpus=1->cpus=2 single char. Tests ONE
+  secondary: physical core6 only (loader order
+  7,6,...; kernel cap reserves boot slot).
+  Payload a71-25 sha 2edf8675... only cmdline
+  changed (17af3177...). boot-phoenix33.img
+  sha256 b0f1ccd6599c868f92e18c2bf16a57e8a915
+  72de888dfe46d49178ec000c9053. Verify ok x2.
+  NOT flashed: device still hung on cand32,
+  TWRP rescue first, then go on exact sha.
