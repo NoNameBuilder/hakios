@@ -10802,3 +10802,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   report: cpu1 registered vs has-not-joined
   (both paths continue boot). Exact launchd lines
   + stage/registered lines requested from user.
+- CAND41 OUTCOME 2 (2026-12-10, user clarified):
+  psci/stage/cpu1 lines do NOT appear at hang
+  time - scrolled off (se duce dupa). Joined vs
+  has-not-joined indistinguishable from this boot.
+  Host suspect for secondary never reaching
+  stage 3: unbounded GICD_CTLR RWP spin
+  (gic_v3_irq.c:571, left untouched cand40) in
+  secondary PE_init_cpu/gic_v3_irq_cpu_init.
+  CAND42 design: bound GICD spin (mirror GICR
+  bound) + cpus=8 on cand41 loader/kernel base.
+  Readout: photo EARLY at registration lines.
