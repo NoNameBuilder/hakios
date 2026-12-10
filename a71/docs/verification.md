@@ -9445,3 +9445,36 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (e.g. /System symlink to cryptex System in
   init before exec) - investigate ramdisk layout
   + init flash_root. NO flash without new go.
+- CAND14 built (2026-12-10): Phoenix-mix per
+  user. Firmware = proven SimpleFb FD c7a3a013
+  (byte-exact from boot-dyldenv, as cand13).
+  Kernel now names the XBL MDP scanout pipe
+  (stock-DTB mdss_mdp offsets: intf1
+  0xae6b800, vig0 0xae05000 flush bit 0, ctl0
+  0xae02000) + screen flip-region 0x1700000
+  (cont_splash_region) + display-scan feature:
+  MiniIOMobileFramebuffer flipping/scanout then
+  shows frames through the hardware pipe/scaler
+  XBL left fetching 0x9C000000 instead of
+  software-scaling 2048x2732 surface into panel
+  memory (fail-soft: pipe-fetch check logs off).
+  Board table verified in gen_headers output +
+  kernel binary. Init: synthetic
+  /System/Library/Caches/com.apple.dyld + bind
+  of cryptex cache dir before launchd exec
+  (hakios 7621a5c3) - fixes cand13 launchd
+  death (pid1 dyld ignores env). Kernel rebuilt
+  d6a5b10a..., ramdisk14 168795de... (new init
+  c26dc12d...), payload a71-7 40203762...
+  (only kernel+ramdisk swapped vs a71-6,
+  loader/cmdline/identity byte-identical
+  asserted). boot-phoenix14.img sha256
+  30c04772e271096976bc6d0bbbd8318a65a68fc77500b
+  893ed2d522961d1a30d (8556544 B).
+  verify.py bootimg ok, payload ok; independent
+  parse EOF/FD/payload/DTB byte-exact;
+  ramdisk+init audit harnesses verdict ok.
+  NOT flashed: needs explicit user go for
+  30c04772 exact sha. Expected on device:
+  flipStart log lines (pipe fetch check), then
+  launchd past dyld cache.

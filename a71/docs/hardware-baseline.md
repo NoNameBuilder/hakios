@@ -342,6 +342,17 @@ not a latch. Whether cmd-mode auto-refresh (MDP commit kickoff in
 proven host-side; first device bootlog is the evidence (`FUN_e908` prints
 `found supported panel` or `choose last panel`).
 
+Kernel flipping/scanout pipe (measured 2026-12-10 from the stock DTB's
+`qcom,mdss_mdp@ae00000` node, reg base `0xae00000`): `qcom,sde-ctl-off[0]`
+`0x2000` = CTL0 `0xae02000` (display-pref "primary"), `qcom,sde-sspp-off[0]`
+`0x5000` = VIG0 `0xae05000` (xin-id 0, hence CTL_FLUSH bit 0),
+`qcom,sde-intf-off` types "dp","dsi","dsi","dp" so the first DSI interface is
+index 1 at `0x6b800` = `0xae6b800`. The firmware framebuffer reservation is
+`cont_splash_region@9c000000` size `0x1700000` (board `screen.flip-region`).
+These name the pipe XBL's DisplayDxe session left fetching the framebuffer at
+`0x9C000000`; the kernel's flip start verifies that address before trusting
+the pipe and falls back to copying into the firmware buffer if it differs.
+
 DT handoff uses the existing BootShim/Sec glue (entry-argument HOB
 `DAEE82E6-8090-4E72-BFB9-78C13CD4E359` is produced by our Sec patch; the stock
 DisplayDxe binary does not contain that GUID). `FUN_c12c` edits the received

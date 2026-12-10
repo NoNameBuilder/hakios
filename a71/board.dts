@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts";
+	features = "touch-sec-ts", "display-scan";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -68,6 +68,15 @@
 	rtc {
 		peripheral = <0x060>;
 		name = "the PM6150's RTC";
+	};
+
+	// Frames shown by address (flipping) instead of copied into the firmware's framebuffer:
+	// flip-region is the firmware framebuffer reservation's size (the stock tree's
+	// cont_splash_region@9c000000, 0x1700000 bytes), room for the pipe's buffers under
+	// 4 GB the kernel takes itself. No status-bar shift: this panel's hole is centred.
+	screen {
+		statusbar-leading-shift = <0>;
+		flip-region = <0x1700000>;
 	};
 
 	// Our UEFI's GOP framebuffer (sec_log: FrameBufferBase:0x9C000000). The loader tells boards apart by it.
