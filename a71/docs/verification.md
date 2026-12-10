@@ -10342,3 +10342,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   patch DisplayDxe mode copy, (b) kernel-side
   GDSC-on + VIG0 fetch programming on SimpleFb
   path. Do not flash boot-phoenix28.img.
+- CAND29 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand26 + ramdisk
+  only. Boot container byte-identical; small
+  container all files same except demo plist
+  (/dev/null x2). Harness payload/bootimg ok
+  rerun. Ready for user go on e46959bc.
