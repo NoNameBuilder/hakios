@@ -8174,3 +8174,59 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   in BeforeConsole (identical BdsDxe binary,
   89/90 PE32 identity cycle b5f0412c) therefore
   faces the same module set as proven boots.
+- GRAPHICSCONSOLE START/SETMODE/OUTPUTSTRING audit closed
+  (GraphicsConsole.c read whole this cycle, Mu_Basecore):
+  GraphicsConsoleControllerDriverStart (:367-596):
+  OpenProtocol GOP BY_DRIVER fail -> Error cleanup
+  return (no retry). Resolution pick: PcdVideo
+  800x600 default (d3ec48ec) -> CheckModeSupported
+  (:697+) loops ModeNumber < MaxMode (=1 on A71,
+  78b5a84a) calling QueryMode (straight-line,
+  9dc9f547); fail -> retry 800x600 once -> fail ->
+  current Mode->Info copy (ModeNumber=Mode->Mode);
+  one GOP SetMode(ModeNumber) if mismatch/error,
+  fail -> Error return. No loop beyond MaxMode.
+  InitializeGraphicsConsoleTextMode (:212-350):
+  MaxColumns=HRes/8, MaxRows=VRes/19 (1080x2400 ->
+  135x126); dedup loops Index<Count (5 static
+  modes) x ValidIndex<ValidCount, both finite;
+  full-screen mode appended at Count-1. PreferMode
+  scan Index<MaxMode (:535) finite, break optional.
+  ConOutSetMode (:1201-1336): ModeNumber>=MaxMode
+  -> EFI_UNSUPPORTED instant; same-mode ->
+  ClearScreen once; else one LineBuffer alloc
+  (null -> EFI_OUT_OF_RESOURCES return), one GOP
+  SetMode(GopModeNumber) if mismatch else one
+  Blt VideoFill (skipped first time via mClearScreen
+  MU_CHANGE, :1296) - Blt bounds-checked (45be4c03).
+  OutputString (:905): while(*WString) with
+  WString++ / WString+=Count every branch incl
+  WIDE/NARROW attribute cases (:981-989); inner
+  glyph loop bounded by MaxColumn; scroll Blt
+  args = Width/Height from ModeData row constants.
+  Zero counterless waits in Start/SetMode/
+  OutputString path. Same GraphicsConsoleDxe
+  binary in device-proven SimpleFb FD (89/90 PE32
+  identity, b5f0412c).
+- GRAPHICSCONSOLE TESTSTRING LATENT BUG found,
+  ELIMINATED as cand9 cause: ConOutTestString
+  (:1101-1127) `continue` on WIDE_CHAR 0xFFF1 /
+  NARROW_CHAR 0xFFF0 (:1106) skips Count++ ->
+  infinite loop IF called with such a char.
+  Reachability measured: only caller in searched
+  Mu/Silicium tree outside console drivers is
+  NONE; ConSplitterTextOutTestString
+  (ConSplitter.c:4523) is sole forwarder, loops
+  Index<CurrentNumberOfConsoles; internal
+  SpaceStr={NARROW_CHAR,' ',0} (:96) goes to
+  OutputString (WString++ correct), never
+  TestString. Direct-boot path (timeout=0,
+  HakiShim first) reaches loader without any
+  TestString call found; identical binary booted
+  device-proven in SimpleFb FDs. Stock Mu driver
+  left unchanged per stock-only rule; fix only
+  if a caller ever appears (BdsDxe menu path,
+  out of direct-boot scope).
+- Cand9 sha256 re-measured unchanged:
+  844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84dc2954161b95b399.
+  No tree changes this cycle except verification.md.
