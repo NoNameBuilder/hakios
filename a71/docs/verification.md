@@ -10412,3 +10412,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   ccd2395be4d4b1f61e2 (8558592 B). Verify ok.
   NOT flashed: expected flipping line = flush
   bit (55) unmeasured off if GDSC gate passes.
+- CAND32 FLASHED (2026-12-10): user go, exact sha
+  5025a53d... TWRP adb serial RZ8N71R3BSA
+  (model a71, boot /dev/block/sda21): pushed
+  /tmp/boot-a71.img device sha matched, dd
+  bs=1M + sync, readback sha identical
+  5025a53d..., temp removed. NO reboot sent.
+  Independent audit still running at flash.
+  Awaiting user manual reboot outcome: SMP
+  boot (cpus=8) first - hang/panic there =
+  SMP issue, fallback cand29/30. Then check:
+  scrolltiming lines, flipping: line (expect
+  flush bit (55) unmeasured: off if GDSC gate
+  passed, else no clock: off), presenter fps
+  line, launchd panic text.
