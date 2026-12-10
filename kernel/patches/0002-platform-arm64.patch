@@ -2439,6 +2439,31 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  		}
  	}
  
+diff --git a/osfmk/console/video_scroll.c b/osfmk/console/video_scroll.c
+--- a/osfmk/console/video_scroll.c
++++ b/osfmk/console/video_scroll.c
+@@ -32,7 +32,13 @@
+ void
+ video_scroll_up(void * start, void * end, void * dest)
+ {
+-	bcopy(start, dest, ((char *)end - (char *)start) << 2);
++	/* Byte counts, not longs: the callers pass end one scanline (in longs)
++	 * past start, and (char *)end - (char *)start is already that scanline
++	 * in bytes. The << 2 here in the stock file copies four scanlines per
++	 * call: the overlapping rewrites land on the same bytes, so the picture
++	 * stays right, but every scrolled line moves 41 MB instead of 10 MB on
++	 * a 1080x2400 panel. */
++	bcopy(start, dest, (char *)end - (char *)start);
+ }
+ 
+ void
+@@ -40,5 +46,5 @@ video_scroll_down(void * start,      /* HIGH addr */
+     void * end,                      /* LOW addr */
+     void * dest)                     /* HIGH addr */
+ {
+-	bcopy(end, dest, ((char *)start - (char *)end) << 2);
++	bcopy(end, dest, (char *)start - (char *)end);	/* see video_scroll_up */
+ }
 diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
 --- a/osfmk/prng/prng_random.c
 +++ b/osfmk/prng/prng_random.c
