@@ -100,12 +100,21 @@
   # are 0 (SiliciumPkg.dsc.inc default) and loops ModeIndex < GOP MaxMode.
   # Stock DisplayDxe leaves MaxMode == 0xFFFFFFFF (its only MaxMode store,
   # entry stur -1 @0x18e4), so that branch spins ~4B QueryMode calls and
-  # hangs DXE before BDS. Pinning the panel's single mode (1080x2400,
-  # DT-info idx22) takes the CheckModeSupported branch, which matches
-  # QueryMode(0) and breaks via SetMode(0) on the first iteration.
+  # hangs DXE before BDS. Pinning takes the CheckModeSupported branch,
+  # which breaks only on an exact QueryMode match (else it also loops to
+  # MaxMode). The values must equal what DisplayDxe QueryMode(0) reports,
+  # NOT the panel's native 1080x2400: the driver's internal mode entry is
+  # {+0x58: 4096 stride field, +0x5c: width, +0x60: height, +0x64: PF=1,
+  # +0x68: masks, +0x78: PPL} (populate FUN_1ad4; SetMode FB size and Blt
+  # bounds/PPL read the +0x5c/+0x60/+0x78 slots), but QueryMode and the
+  # SetMode Info copy both memcpy from entry+0x58, so external consumers
+  # see HRes=4096, VRes=width(1080), PixelFormat=height(2400). For this
+  # panel (embedded XML HorizontalActive 1080 / VerticalActive 2400, no
+  # rotation: 1080*2400 < table[0] 4096*2160) QueryMode(0) = {4096,1080}.
+  # Pin exactly that: match at mode 0 -> SetMode(0) -> break iteration 0.
   #
-  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|1080
-  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution|2400
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|4096
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution|1080
 
 [LibraryClasses]
   #

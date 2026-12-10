@@ -8566,3 +8566,48 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Blt VideoFill full rect (bounds-checked
   45be4c03) + FlushCursor 8x19 bounded. Done.
 - SERIALPORTLIB instance in cand9 FD PROVEN from\n  build tree (this cycle): Build FD sha256\n  a2fec53de853737cfa4c6dc0b907d979cbdd0c654e30f\n  aec05bc54ba075db116 == cand9 staging FD, so\n  Build/a71Pkg tree IS the cand9 build.\n  static_library_files.lst of GraphicsConsoleDxe,\n  ConSplitterDxe, BdsDxe each contain\n  SecLogSerialPortLib.lib; FrameBufferSerial-\n  PortLib has ZERO files under Build/a71Pkg.\n  Mechanism: a71.dsc:111 [LibraryClasses]\n  SecLogSerialPortLib comes AFTER !include\n  MooreaPkg.dsc.inc (:35) -> QcomPkg ->\n  SiliciumPkg DEBUG FrameBuffer mapping; later\n  DSC statement wins. DEBUG prints in cand9 go\n  to SecLog RAM ring 0xA1600000 (bounded for\n  loop), never PL011 polls, never FrameBuffer\n  SerialPortWrite (whole-FB cache flush per\n  call :266-285 would also be bounded, moot).\n  Prior PL011 elimination (a4fd66d7) stands,\n  now build-output-proven.\n- DISPLAYDXE DEVICEPATH static, well-formed\n  (entry disasm + file bytes this cycle;\n  CORRECTS 4fd64dd4 runtime-node reading):\n  InstallMultipleProtocolInterfaces @0x1934\n  (gBS+0x148) installs 5 protocols: (x1 GUID\n  @0x3e130 = DevicePath 09576E91, x2 =\n  static DP @0x3e2a0), (x3 = stack GOP GUID\n  copy buf x29-0x48, x4 = GOP iface @0x3e2b8),\n  (@0x3e0e0 7BFA4293, @0x3e2d8), (@0x3e0f0\n  F352021D, @0x3e300), (@0x3e100 DisplayUtils\n  C0DD69AC, @0x3fcc0), NULL. Static DP bytes:\n  01 04 14 00 | GOP GUID 9042A9DE (16B) |\n  7f ff 04 00 = HW_VENDOR_DP Type1 SubType4\n  Length 20 + End node. DP walks (ConOut var\n  reconnect, ConPlatform, ConnectDevicePath)\n  terminate by construction. x29-0x48 buf =\n  stack copy of GOP GUID (dwords from\n  0x2a650) + qword C0C0C0C0 pad, passed as\n  GUID pointer value only. Zero new cause;\n  DP suspect closed.\n- WATCHDOG arm points measured (grep this cycle):\n  zero SetWatchdogTimer calls in Silicium\n  BootManagerLib/DeviceBootManagerLib and in\n  BdsDxe sources. Only arms: UefiBootManagerLib\n  BmBoot.c:2185 / BmLoadOption.c:1555 /\n  BmMisc.c:601 set 5*60s immediately before\n  StartImage(boot option), cleared on return\n  (:2224/:1569). DXE dispatch + console connect\n  run unarmed; loader clears right after\n  LOADER_START flush. DisplayDxe entry waits\n  bounded (PLL <=150, GDSC <=250 polls) - no\n  watchdog expiry path pre-loader. Closed.\n- ROOT CAUSE FOUND (host-proven chain, this cycle):\n  DisplayDxe entry stores MaxMode=0xFFFFFFFF -\n  the ONLY store to Mode+0 (0x44c88) in the file\n  (ctx-alias probe v2, fixed stur regex): entry\n  @0x18e4 stur x20(-1),[x4,#-0x2c] where x4=\n  ctx+0x34. No other store to 0x44c88 exists;\n  SetMode FUN_1d64 stores Mode/Info/SizeOfInfo/\n  FBBase/FBSize but never MaxMode. QueryMode is\n  read-only. Consumers loop on MaxMode:\n  ConSplitter first-GOP path allocs\n  36*MaxMode bytes -> NULL -> OUT_OF_RESOURCES\n  fast return (ConSplitter.c:2714). Graphics-\n  Console Start with PCD res 0 (SiliciumPkg\n  .dsc.inc:108-109 [PcdsDynamicDefault]|0)\n  takes branch1: for ModeIndex<MaxMode(4B)\n  QueryMode, NO break on error (Graphics-\n  Console.c:432-447) -> ~4B iterations hang in\n  DXE dispatch before BDS/loader (black,\n  staged log unchanged). Stock works because\n  Qcom DSC presumably pins PCD res to panel\n  native: branch2 CheckModeSupported(1080x2400)\n  QueryMode(0) matches table {1080,2400} ->\n  SetMode(0) -> break iteration 0 (:713-743).\n- FIX (devices a71.dsc): added [PcdsDynamic-\n  Default] PcdVideoHorizontalResolution|1080,\n  Vertical|2400 after Moorea include (Silicium\n  0 overridden, same-type). Reinstall identical.\n  fdbuild.sh EXIT=0 (62s). Cand10 FD\n  7eff27443fcc495399c339bfbe6556e305de269d2688e\n  901da9ea5304e90750a; PcdDxe AutoGen.c token\n  values {1080U}/{2400U}; FV probe: cand10\n  PcdDxe sec0x19 (220B, cand9 212B) contains\n  1080/2400 pair exactly once, cand9 zero;\n  PcdDxe PE32 normalized identical cand9==cand10\n  (delta = PCD database section only).\n  boot-displaydxe10.img sha256\n  f57f838b31e2a8a1bbbab7e48d466f0fa29104d39a5e87\n  2f9f78db456baf8224 (8654848B, payload a71-5\n  unchanged + stock DTB): verify.py fd verdict\n  ok, verify.py bootimg verdict ok (rerun).\n  NOT flashed - explicit user go required.\n"}
+- CORRECTION to 59265ae4 cand10 pin (host disasm this cycle):
+  DisplayDxe internal mode entry layout (populate
+  FUN_1ad4): +0x58=4096 stride field, +0x5c=width,
+  +0x60=height, +0x64=PixelFormat 1, +0x68.. masks,
+  +0x78=PixelsPerScanLine. SetMode FB-size ldp
+  [x22+0x5c] and Blt bounds [ctx+0x38]/[ctx+0x3c]
+  (=copy+4/+8) + PPL [ctx+0x54] all read the
+  +0x5c/+0x60/+0x78 slots, proving the layout.
+  BUT QueryMode (@0x1d00 add x1,+0x58) and the
+  SetMode Info copy (@0x1f84 add x21,+0x58;
+  @0x2010 memcpy 36B -> ctx+0x34) both copy from
+  entry+0x58, so external consumers see the struct
+  shifted by one dword: HRes=4096, VRes=width,
+  PixelFormat=height. Embedded XML (PanelName
+  AMB667UM06 @0x382b7): HorizontalActive 1080,
+  VerticalActive 2400; rotation none (fmt global
+  [0x2a5c8]=0, only ldr ref @0x1b60; table[0]
+  4096x2160, 1080*2400 < 4096*2160). Therefore
+  QueryMode(0) externally = {4096,1080,...}.
+  Cand10 PCD pin {1080,2400} NEVER matches ->
+  CheckModeSupported still loops ~4B -> cand10
+  would hang identically. CAND10 SUPERSEDED,
+  DO NOT FLASH.
+- FIX v2 (devices a71.dsc): PcdVideoHorizontal-
+  Resolution|4096, PcdVideoVerticalResolution|1080
+  (driver-reported mode; match mode0 -> SetMode(0)
+  -> break iteration 0; SetMode gates pass on
+  zeroed ctx state/refcount). Reinstall identical.
+  fdbuild.sh EXIT=0 (80s). Cand11 FD
+  b64449551fac914e960e451048467ddc56a09f2c7067f6
+  7de5e738876496ed7c; boot-displaydxe11.img
+  sha256 a8d4b9272101da51aa3f64cbd417c03f5b648c4
+  6373505b48c5eebc243239017 (8654848B, payload
+  a71-5 + stock DTB): verify.py fd verdict ok,
+  verify.py bootimg verdict ok. New permanent
+  harness pcd_maxmode_audit_test.py verdict ok
+  (DSC pin present; cand11 DB sec0x19 (4096,1080)
+  x1, cand9/cand10 x0; cand10 (1080,2400) x1
+  documented superseded; PcdDxe PE32 normalized
+  identical cand9==cand11). Targeted harnesses
+  ok: displaydxe/mkboot/stock_fv/simplefb_cand9/
+  cand78_fd_diff/display_candidate_diff.
+  FULL HOST SUITE #8: OK=68 FAIL=0 verbatim.
+  NOT flashed - explicit user go for cand11 sha
+  a8d4b927... required. Cand10 do-not-flash.
