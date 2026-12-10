@@ -7815,3 +7815,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   65, map descriptors 71, sanctioned Kernel-window
   additions DRAM Above Payload / Removed Region
   0x86200000 listed as before). No drift.
+- PRE-DISPLAY APRIORI BINARIES SET (measured):
+  stock pre-Display (idx<62) Binaries entries: 30
+  (EnvDxe1 Smem9 DAL10 HWIO11 ChipInfo12
+  PlatformInfo13 HALIOMMU14 ULog15 CmdDb16 Npa17
+  Rpmh18 Pdc19 Clock20 ShmBridge21 Tz22 Sdcc27
+  UFS28 Tz30 TLMM33 SPMI34 Pmic36 I2C49 Adc50
+  UsbPwrCtrl51 QcomCharger52 ChargerEx53
+  UsbfnDwc3 54 UsbConfig55 Buttons56 Tsens57).
+  Cand9 pre-Display (idx<61): same 30 (indices
+  shifted by ours-only generic entries) PLUS
+  Vib45, GpiDxe46, UsbMsd56, UsbDevice57.
+  Stock-only pre-Display: NONE. All 4 insertions
+  device-proven at identical indices in SimpleFb
+  FDs (efa0a11e). No pre-Display entry in cand9
+  lacks a stock or device-proven counterpart -
+  hang-before-DisplayDxe hypothesis has no
+  unaccounted entry.
