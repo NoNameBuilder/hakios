@@ -314,6 +314,26 @@ Panel `S6E3FA9_AMB667UM06_FHD`, 1080x2400, from
 `lcd_id=0xC14400`. The bootloader tree marks it `dsi_cmd_mode`, so the panel
 latches a frame and needs a DSI commit to show a new one.
 
+#### Panel supplies
+
+Panel node `ss_dsi_panel_S6E3FA9_AMB667UM06_FHD` in the `qcom,dsi-display`
+container. OVL = `sm7150-sec-a71-eur-overlay-r07.dts`, STK = `stock-dtb.dts`.
+
+| Item | Value | Source |
+| --- | --- | --- |
+| Panel vendor/model | SDC / AMB667UM06 | OVL:7272-7274,7322-7323 |
+| Mode / lanes | `dsi_cmd_mode`, 4 lanes (lane 0-3, `lane_map_0123`) | OVL:7298,7306-7310 |
+| Reset / TE | TLMM 11 ACTIVE_HIGH / TLMM 10 | OVL:7418-7419 |
+| Backlight | `bl_ctrl_dcs`, min 1, max `0x1a9`, default `0xff` | OVL:7292-7296 |
+| `vddio-supply` | `pm6150_l13`, 1696000-1904000 uV (1.696-1.904 V) | OVL:2451,8207; STK:12662-12666 |
+| `lab-supply` | `lcdb_ldo_vreg` (`lcdb_ldo`); min **UNKNOWN** (malformed in decompile), max `0x5b8d80` (6000000 uV) | OVL:2453,8208; STK:4556-4561 |
+| `ibb-supply` | `lcdb_ncp_vreg` (`lcdb_ncp`); min **UNKNOWN** (malformed in decompile), max `0x5b8d80` (6000000 uV) | OVL:2454,8209; STK:4564-4569 |
+| `vdda-3p3-supply` `<0x21>` | `pm6150_l18`, 2800000-3000000 uV (2.80-3.00 V) | OVL:2452,6739-6746 |
+| `vddi-supply` `<0x24>` | `fixed_reg_octa_vddi`, gpio 69 | OVL:2456,7756-7763 |
+| `vddr-supply` `<0x25>` | `fixed_reg_octa_vddr`, gpio 64 | OVL:2457,7773-7780 |
+| Panel-local supplies | `vddi`/`vddr` only; min/max voltage, enable/disable load, pre-off/post-on sleep all 0 | OVL:7451-7475 |
+| Display list | `qcom,dsi-display-list = <0x22 0x23>`; `0x22` = this panel phandle | OVL:2440,2455,7422 |
+
 `USE_CUSTOM_DISPLAY_DRIVER = 0` selects `SimpleFbDxe`, which only maps the
 `Display Reserved` region (`0x9C000000`+`0x1800000`) and exposes GOP; it never
 touches DSI. That is why a payload that reaches DXE still shows a black screen:
