@@ -9168,3 +9168,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   ProgressInit on consoleMapping!=0, hibernate-
   preview path only, not boot. No other consumer
   in osfmk/iokit. No code change.
+- INIT pid1 console dependence checked (host, this
+  cycle): init.c main (:2484) opens /dev/console,
+  dup2 to 0/1/2 unchecked (failure = prints lost,
+  execution continues), no fb/video open anywhere
+  (grep hits are comments only); sequence
+  flash_root -> tests -> rc/launchd has no display
+  gate. Kernel side either-path safe: serial ops
+  if serial enabled, else VC ops where gc_putchar
+  (video_console.c:502) clamps gc_x/gc_y for zero
+  columns/rows (:538-552) and paint/scroll entry
+  points return on v_depth==0 (:1335,1618,1706,
+  1739,1773,1804,1914). Per-char bounded, output
+  discarded, no hang. No code change.
