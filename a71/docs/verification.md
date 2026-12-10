@@ -10594,3 +10594,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cand37 diagnostic - AFFINITY_INFO + VERSION
   screen prints before CPU_ON (off-state of core6
   + kernel SMC conduit sanity in one boot).
+- CAND37 built (2026-12-10, preparation): cand34
+  payload (cpus=2) + kernel 300c0acd... (AFFINITY_INFO
+  screen probe before CPU_ON, entry/context printed;
+  slice B source also in this kernel). Only kernel
+  entry changed vs cand34. Image boot-phoenix37.img
+  sha256 904852360b86766ee9f05c0437e3d001ea9906b88a819c7c95ca175fc108af38
+  Payload a71-29 a82e2b59... Verify ok x2. NOT
+  flashed: device frozen on cand34 screen; needs
+  manual TWRP + exact-sha go. Audit delegated.
+  Note: xnu tree auto-committed affinity edit in
+  overlay commit e6859d2 at build; repo copy
+  committed hakios (see log).
