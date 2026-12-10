@@ -7781,3 +7781,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   then sizes text modes from static table.
   No hang path; identical PCD values shipped in
   device-proven SimpleFb FDs.
+- FULL HOST SUITE RE-RUN #4 (after cycles 49-68):
+  65 ok / 0 fail verbatim (64 *_audit_test.py incl.
+  stock_fv_audit_test.py with DEPEX-satisfiability
+  checks added cycle 53, plus
+  display_candidate_diff_test.py and
+  cand78_fd_diff_test.py). Cand9 sha256 unchanged
+  844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84d
+  dc2954161b95b399. No tree changes this cycle
+  except verification.md.
