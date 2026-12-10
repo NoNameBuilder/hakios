@@ -9011,3 +9011,22 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (:500-501), FreePages after return (:509) allows
   menu retry at fixed 0xC0000000. No hang mechanism
   on shim path. No code change.
+- BOOTSHIM fresh full read (BootShim.S 152 lines):
+  FD copy loop exact FD_SIZE/16 iterations
+  (subs/b.ne :28-32); payload size word bounds-
+  checked >64MiB or ==8 skips copy (:46-49, mkboot
+  asserts field at pack), copy+tail loops decrease
+  size to 0 (:52-65); sec_log marker NUL-terminated
+  fixed string, idx>=0x1F0000 wraps to 0 (:78-88);
+  cache-clean loops step ctr_el0 line size (16..128)
+  to end bound (:115-134); br FD_BASE (:141), x0
+  never written (entry arg preserved). Binary sha
+  33465060... unchanged since proven boots.
+- LOADER early order re-verified (loader.c:84-120):
+  LOADER_START seeded + flush_log BEFORE watchdog-off
+  and console_banner; GOP locate short-circuits on
+  error (no deref), platform match loop bounded by
+  table count; LOADER_ALIVE+flush after platform
+  line. Staged-log separation intact: no START =
+  firmware/BDS hang, START-no-ALIVE = loader console
+  path, ALIVE = kernel-visible boot. No code change.
