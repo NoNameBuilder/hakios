@@ -10257,3 +10257,24 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   regenerated ramdisk with this fix, combined
   with fb_direct test decision after cand26
   outcome + flipStart gate verdict.
+- FLIPSTART GATE RECONCILED (2026-12-10, general
+  subagent, host-only): Audit B right. Built
+  table (hakios/build/boards/board_table.h:22,
+  sha 7ee0d58f all copies) has intf 0xae6b800
+  pipe 0xae05000 ctl0 0xae02000 region
+  0x1700000. Gate1 fb_flip/table PASS (default
+  fb_flip=1, no token in cand26 cmdline). Gate3
+  count=2 PASS. First possible fires: gate2
+  clock (GDSC mdss read-only check adreno.c:
+  4356-4358, never powered on) then gate5
+  fetch-verify SSPP_SRC0_ADDR==v_physaddr -
+  both device-only, depend on XBL DisplayDxe
+  leftover state surviving SimpleFb FD (zero
+  MDP/DSI/clock access) + loader. Custom-display
+  FDs exist on disk: uefi Build b6444955
+  (DisplayDxe+CPR, ==cand11/12), tmp displaydxe
+  0e7d27eb/3fa55a2b/db92cd71. Decisive evidence:
+  first flipping: line in boot echo (off operands
+  / no clock / fetches-not-framebuffer / success
+  frames shown through pipe). FD-swap cand28
+  build delegated (host only, no flash).
