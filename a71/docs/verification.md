@@ -10622,3 +10622,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   outcome: AFFINITY_INFO returned value (0=on,
   1=off, 2=on-pending, neg=error) or freeze line,
   then CPU_ON entry/context line + returned.
+- CAND37 OUTCOME (2026-12-10, user report):
+  AFFINITY_INFO returned 1 = PSCI_AFFINITY_OFF.
+  Core6 IS off (loader admit correct) and kernel
+  SMC conduit works (AFFINITY_INFO SMC returned).
+  Hang isolated to CPU_ON call itself: entry/
+  trampoline suspect. Next: cand38 direct kernel
+  entry test (skip loader trampoline, CPU_ON to
+  LowResetVectorBase ctx 0), prepared host-side.
