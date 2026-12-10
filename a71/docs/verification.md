@@ -10726,3 +10726,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   the two facts to explain host-side. User directive:
   solve multi-cpu WITHOUT more flashes first;
   host source analysis only until a proven fix.
+- STALE AUTOMATION PAUSED (2026-12-10, user directive):
+  hakios-display-work-reminder-5min (aut_260883d8...,
+  every 5 min) was the source of the repeated stale
+  CAND19 state injections. Paused via automation.pause;
+  status=paused, settings kept, resumable. No longer
+  injects. Other projects automations untouched.
