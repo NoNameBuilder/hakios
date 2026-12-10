@@ -24,12 +24,32 @@ console_attribute(uint64_t attribute)
 	}
 }
 
+/* SCREEN is defined in src/window.c (included after this part) and set from
+ * GOP in loader.c; an extern redeclaration is a different anonymous type, so
+ * alias this name onto its storage instead. */
+static struct {
+	uint64_t base;
+	uint32_t width, height, stride;
+} fb_alias __attribute__((alias("SCREEN")));
+
 static void
-console_banner(void)
+console_clear(void)
 {
+	if (screen_quiet) {
+		return;	/* (USB mode: the screen is left to the kernel, as put_char leaves it) */
+	}
 	if (ST->con_out != NULL && ST->con_out->clear_screen != NULL) {
 		ST->con_out->clear_screen(ST->con_out);
 	}
+	if (fb_alias.base != 0) {
+		memset((void *)(uintptr_t)fb_alias.base, 0, (size_t)fb_alias.stride * fb_alias.height);
+	}
+}
+
+static void
+console_banner(void)
+{
+	console_clear();
 	console_attribute(EFI_TEXT_ATTRIBUTE(EFI_TEXT_LIGHTCYAN, EFI_TEXT_BLACK));
 	print("+--------------------------------------------------+\n");
 	console_attribute(EFI_TEXT_ATTRIBUTE(EFI_TEXT_YELLOW, EFI_TEXT_BLACK));
