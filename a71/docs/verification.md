@@ -10435,3 +10435,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   canonical (38d185ac). Harness ok rerun.
   Next: intf flush-bit measurement prep audit
   delegated (display_probe ctl read check).
+- CAND32 USER REPORT (2026-12-10): STUCK at boot
+  on screen line: GenericARMCPU: cpu 0 (phys id
+  0x700) registered. First cpus=8 boot ever;
+  all cpus=1 boots reached userspace. Hang is
+  at secondary-CPU bring-up, long before
+  display/GDSC/fb code runs - slice A exoner-
+  ated by position, cpus=8 implicated. Recovery
+  path: user power-cycles to TWRP manually,
+  flash cand30 (cpus=1, 2d8b3141...) on exact-
+  sha go. SMP bring-up audit queued after
+  running subagents finish.
