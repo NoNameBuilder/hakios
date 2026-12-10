@@ -7860,3 +7860,22 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   SdccDxe (27), UFSDxe (28) stock/cand9 cannot
   deadwait in own code; PE32 identical stock,
   UFS device-proven in SimpleFb boots.
+- ADCDXE CENSUS (6804 insns, 68 backedges): 22
+  cmp-imm, 15 cmp-reg, 3 subs-counter, 1 test-and;
+  25 plain-b joins - ZERO conditional without
+  counter. BUTTONSDXE CENSUS (6272 insns, 53
+  backedges): 18 cmp-imm, 11 cmp-reg, 1
+  subs-counter, 1 test-and; 17 plain-b joins -
+  ZERO conditional without counter (held-key
+  boot-manager poll lives in BdsDxe MenuApp,
+  not ButtonsDxe entry; documented residual).
+  TSENSDXE CENSUS (4329 insns, 36 backedges): 13
+  cmp-imm, 7 cmp-reg, 1 test-and; 15 plain-b
+  joins - ZERO conditional without counter.
+  GPIDXE CENSUS (11649 insns, 120 backedges): 39
+  cmp-imm, 16 cmp-reg, 2 subs-counter, 3 test-and;
+  56 plain-b joins - ZERO conditional without
+  counter. Sole apriori-order inversion driver
+  (stock idx63 after Display vs cand9 idx46)
+  cannot deadwait in own code at either slot;
+  PE32 identical stock all four.
