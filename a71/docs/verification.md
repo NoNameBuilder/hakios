@@ -10013,3 +10013,22 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   test on top of cand24). Supersedes cand24
   if user prefers presenter test combined
   with scroll timing in one boot.
+
+- CAND25 FB_FILTER AUDIT (2026-12-10, general
+  subagent, host-only): NO BLOCKER, test as-is.
+  Nearest math in bounds for 1125x2436 ->
+  1080x2400 (last src col 1123, row 2434;
+  trunc=floor both axes, strides not confused,
+  blendRow NULL-safe in nearest). fb_filter
+  scope = drawRows only (no other consumer;YUV
+  path has own nearest). fb_threads=1: zero
+  helpers spawned, all fHelperLock sleeps
+  unreachable, no deadlock path. Visual risk:
+  aliasing only (skip every ~24th col/~67th
+  row), colours intact, no tearing structure.
+  Caveat: scanout whole-screen frames bypass
+  drawLayer (show 2427-2436) and both tunables
+  (hardware QSEED bilinear) - if boot log shows
+  scanout active, cand25 delta may be invisible
+  on those frames by design. Scanout
+  reachability audit delegated next.
