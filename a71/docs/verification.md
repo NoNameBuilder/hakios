@@ -9329,3 +9329,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   permanent, no fallback-restore flash either
   unless user explicitly lifts it. Host-side
   work only until then.
+- CAND12 FLASHED (2026-12-10, explicit user go
+  "flash it"): device RZ8N71R3BSA (A71) in TWRP
+  recovery, USB 04e8:6860. Host sha256 8b1b536b...
+  matches expected. Pushed to /tmp/cand12.img,
+  device-side sha256sum identical 8b1b536b...
+  boot = /dev/block/by-name/boot -> sda21,
+  67108864 B >= 8654848 B. dd bs=1048576
+  conv=fsync copied 8654848 B. Read-back head
+  (bs=8654848 count=1) sha256 = 8b1b536b...
+  identical. NO reboot sent by assistant; manual
+  reboot by user only. Per recorded user
+  condition: if cand12 fails to boot, permanent
+  ban on assistant flashing/testing this A71.
+  Outcome pending user report.
