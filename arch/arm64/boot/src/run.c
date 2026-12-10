@@ -253,7 +253,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		ba->video.v_rowBytes = SCREEN.stride;
 		ba->video.v_width = SCREEN.width;
 		ba->video.v_height = SCREEN.height;
-		ba->video.v_depth = 32;
+		/*
+		 * The kernel's text console uses the firmware's 8x16 font at v_scale;
+		 * at 1x a 1080-wide panel holds ~135 columns of unreadable text. Draw
+		 * at 3x on a phone (45x50 characters), as an iPhone's 3x panel does;
+		 * QEMU's smaller screen gets 2x. The high byte is the scale, as iBoot
+		 * packs it (pexpert/pexpert/arm64/boot.h).
+		 */
+		unsigned console_scale = SCREEN.width >= 1000 ? 3 : 2;
+		ba->video.v_depth = 32 | ((console_scale - 1) << 16);
 	}
 	/*
 	 * No "-v" by default: on the phone the verbose console is a text
