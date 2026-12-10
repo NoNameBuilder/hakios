@@ -8277,3 +8277,25 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   per-console ReadKeyStroke scan Index<
   CurrentNumberOfConsoles. Input-path only, same
   binary proven in SimpleFb FDs. Zero new cause.
+- GRAPHICSOUTPUTDXE absent all chains: file GUID
+  20830080-CC28-4169-9836-7F42B8D0C8C9 byte count =
+  0 in cand9 FD, 0 in stock xbl-fvmain.bin, 0 in
+  proven SimpleFb boot-dyldenv.img (measured this
+  cycle). Not in a71Pkg DXE.inc/APRIORI.inc.
+  ConSplitter PixelBltOnly devnull GOP is its own
+  internal creation (784-812, prior cycles), not
+  this driver. Eliminated.
+- SERIAL console loops closed: SimpleTextInOut.c
+  OutputString/TestString for(*String; String++)
+  progress loops (:532/:584); UnicodeToAscii
+  while(*Source) advances Source every iter
+  (:461, surrogate extra ++). SerialDxe SerialRead
+  (SerialIo.c:492-510): inner poll TimeOut<Timeout
+  (default 1000000us template :187) +=10 per
+  gBS->Stall(10), breaks to EFI_TIMEOUT; outer
+  Count<BufferSize increments per byte. SerialWrite
+  single SerialPortWrite call, no poll loop.
+  PL011/Uart lib not in DXE.inc (only
+  SimpleTextInOutSerial.inf at DXE.inc:16); serial
+  path identical binary class to proven FDs.
+  Zero new cause.
