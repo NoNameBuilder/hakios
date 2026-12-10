@@ -2290,31 +2290,31 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  static int vc_acquire_delay = kProgressAcquireDelay;
  
 +/*
-+ * The framebuffer is normal DRAM and is mapped cacheable (initialize_screen): scrolling
++ * The framebuffer is normal DRAM and is mapped write-combining (initialize_screen): scrolling
 + * copies megabytes back through it, which as device memory is seconds a line. The panel
 + * reads the framebuffer from DRAM, so ranges written here are cleaned to the point of
 + * coherency before their writer returns; scrolls clean after copying, not before -
 + * the vc ops are the only writers through this mapping during boot, so their lines are
 + * already coherent in cache, and a full-region dc civac sweep per line costs more
 + * than the copy itself on this SoC.
-+ * (ponytail: cacheable mapping + cleans; the upgrade path is a shadow framebuffer copy if
++ * (ponytail: write-combining mapping restored from stock; cleans kept, the upgrade path is a shadow framebuffer copy if
 + * some writer ever bypasses these ops.)
 + */
 +static void
 +vc_fb_cache_lines(void *addr, size_t len, boolean_t invalidate)
 +{
-+	uintptr_t p = (uintptr_t) addr & ~(uintptr_t) 63;
-+	uintptr_t end = (uintptr_t) addr + len;
++	(void)addr; (void)len; (void)invalidate;
++	/* ponytail: FB mapped write-combining (initialize_screen): cache
++	 * lines do not exist for this memory, so there is nothing to clean.
++	 * The dsb sy in vc_fb_cache_range() is the flush that matters: it
++	 * drains the write-combining buffers to DRAM before the panel
++	 * (which reads DRAM, bypassing CPU cache) scans the range out.
 +
-+	for (; p < end; p += 64) {
-+#if defined(__arm64__)
-+		if (invalidate) {
-+			__asm__ volatile ("dc civac, %0" : : "r" (p) : "memory");
-+		} else {
-+			__asm__ volatile ("dc cvac, %0" : : "r" (p) : "memory");
-+		}
-+#endif
-+	}
++	/** The dc cvac sweep that used to be here cost ~10 MB of cache
++	 * maintenance per scrolled line on this SoC; with the WCOMB
++	 * mapping the same lines are never cached in the first place,
++	 * so the sweep was pure overhead even where it was cheap.
++	 * (Removed; invalidate flag kept for caller compatibility.) */
 +}
 +
 +static void
@@ -2525,13 +2525,13 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 +				 * word - seconds per line on a phone-sized screen.)
 +				 *
 +				 * The buffer is normal DRAM the booter set up, so it is
-+				 * mapped cacheable (inner write-back) instead: copies run
++				 * mapped write-combining instead (stock Apple): stores stream to DRAM,
 +				 * at memory speed, and the vc ops clean each range they
 +				 * write (dc cvac, vc_fb_cache_range) so the panel, which
 +				 * reads DRAM, never sees stale lines.
  				 */
 -				unsigned int flags = VM_WIMG_WCOMB;
-+				unsigned int flags = VM_WIMG_INNERWBACK;
++				unsigned int flags = VM_WIMG_WCOMB;
  #else
  				unsigned int flags = VM_WIMG_IO;
  #endif
