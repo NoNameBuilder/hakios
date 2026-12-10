@@ -9723,3 +9723,48 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Payload a71-12: kernel-only vs cand18.
   Outcome pending user manual reboot: kernel
   post-fill scroll speed, launchd panic text.
+- CAND19 USER PHOTO (2026-12-10,
+  photo_2026-12-10_17-18-50.jpg): two text layers
+  on screen. Bright text (kernel console) fast;
+  dark doubled text updates ~1 fps, offset from
+  the bright layer. Post-mortem (host source):
+  MiniIOMobileFramebuffer::show writes frames to
+  fBase = vinfo.v_baseaddr, the same cacheable
+  inner-write-back DRAM mapping the kernel text
+  console uses (initialize_screen), but never
+  cleans caches after its writes (toPanel memcpy,
+  drawRows direct stores). The panel reads DRAM,
+  so driver frames reach it only as dirty lines
+  evict: slow smearing driver surface over the
+  text console's already-cleaned bright text.
+  Kernel console cleans per char (dc cvac), hence
+  bright/fast. No clean call existed anywhere in
+  the driver file.
+- CAND20 built (2026-12-10): driver-only vs
+  cand19 (loader e082e1bc..., ramdisk17,
+  cmdline/identity same; payload a71-13
+  287b21c6...). Kernel 3f082078... EXIT=0
+  (nice/-j2): MiniIOMobileFramebuffer gains
+  fbClean() (dc cvac sweep + dsb sy, fb_clean
+  tunable default on) called at the end of
+  show() after copyBackBuffer() whenever the
+  frame went to the boot framebuffer (not
+  scanned out, not flipping's write-combine
+  buffers). ponytail: whole-frame sweep per
+  swap; written-row tracking only if profiling
+  shows the cost. Host disassembly verified:
+  dc cvac loop (+0x40, cmp/b.hs) inside
+  IOMobileFramebuffer::show. Repack:
+  tmp/work/repack20.py from a71-12 payload
+  (kernel swapped, other entries byte-identical
+  asserted) + boot_image_with on boot-phoenix19
+  (front shim+SimpleFb FD and stock DTB
+  byte-identical asserted on reparse).
+  boot-phoenix20.img sha256
+  7d6dc6afa7b9c001dd3357622bcc089973ac636601d56
+  d0fe226f5d27cafda8f (8556544 B). Independent
+  payload parse ALL EXACT. NOT flashed:
+  awaiting explicit user go for 7d6dc6af exact
+  sha. Expected: driver-presented text at full
+  speed, no ghosting; kernel-vs-driver race
+  gone once the driver owns the screen.
