@@ -7590,3 +7590,29 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (DSI PLL 150x100us class, GDSC 250) - orders below
   any MSM watchdog window. Watchdog reset would
   also reboot visibly, not black-hang.
+- I2C IN DISPLAYDXE (llvm-objdump): all 4 refs to I2C
+  GUID slot 0x3e210 are LocateProtocol helpers
+  (@0x28774/@0x28940/@0x28ac0/@0x2a48c; BS+0x140 =
+  LocateProtocol). FUN_2870c (called from entry
+  range @0x16e00, gated on [x19+0x5d8]!=0): guards
+  null ctx / [x19+0x28]==0 / count>=9 -> print ret2;
+  locate fail -> print ret4; per-transfer FUN_2a460
+  nonzero -> print ret5; loop w21 vs [x19+0x20]
+  count b.lo bounded. Caller @0x16e04: nonzero ->
+  print, fallthrough to epilogue return - fail-soft.
+  FUN_2a460 does its own LocateProtocol then
+  tail-calls iface[+8] synchronously - no event
+  wait, no retry loop in DisplayDxe. Zero backedges
+  in 0x2870c-0x287a4 and 0x2a460-0x2a4e0 spans.
+- I2CDXE WHOLE-FILE BACKEDGE CENSUS (6067 insns, 67
+  backedges): 23 cmp-imm, 8 cmp-reg, 3 test-and;
+  remaining 33 = set-error-code stubs jumping to
+  shared epilogues (incl. @0x3cd0 tbz join =
+  one-way exit, not a poll), subs-counter memcpy
+  (@0x37d0 subs x10,#0x10), allocator free-list
+  pointer walks (@0x4268+), and alloc retry
+  @0x1da0 (FUN_1b10 ok -> FUN_30a0 alloc; alloc
+  fail -> error 7 exit; max 2 iterations). No
+  counterless hardware poll in I2CDxe either - the
+  synchronous transfer DisplayDxe tail-calls
+  cannot deadwait in its own code.
