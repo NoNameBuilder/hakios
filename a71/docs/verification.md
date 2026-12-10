@@ -9112,3 +9112,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   break-on-error and fallback 800x600 (:470-486)
   would spin toward MaxMode - unreachable while
   host-proof holds. No code change (stock driver).
+- FULL HOST SUITE #12 (2026-12-10): OK=70 FAIL=0
+  verbatim (65 *_audit_test.py + display_
+  candidate_diff + cand78_fd_diff +
+  simplefb_cand9_diff + cand911_pcd_diff +
+  cand1112_payload_diff). Docs-only cycles since
+  suite #11; zero code/image changes. Cand12 sha
+  8b1b536b... unchanged, NOT flashed, awaiting
+  explicit user go.
