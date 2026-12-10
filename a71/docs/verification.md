@@ -8261,3 +8261,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   not in pre-loader display output path; same
   binary device-proven in SimpleFb FDs. Zero
   new cause in Terminal path.
+- CONSPLITTER loops closed (ConSplitter.c while census
+  this cycle): all TextOut mode/map whiles bounded
+  Index/Mode < MaxMode or CurrentMaxMode (:2233,
+  :2308, :2378, :2447, :2602); nested same-device
+  scans bounded ConOutNumOfConsoles x
+  StdErrNumOfConsoles (:2545-2547); grow loops
+  (:3033) exit on GrowBuffer error return, count
+  strictly grows per iter; remove scan Index>=0
+  counting down (:3152); count-down Index-- != 0
+  (:3870). while(TRUE) in TextInPrivateReadKeyStroke
+  (:3350): DequeueKey removes one queued key per
+  iteration, breaks on EFI_ERROR (empty) - finite
+  queue, returns EFI_NOT_READY after bounded
+  per-console ReadKeyStroke scan Index<
+  CurrentNumberOfConsoles. Input-path only, same
+  binary proven in SimpleFb FDs. Zero new cause.
