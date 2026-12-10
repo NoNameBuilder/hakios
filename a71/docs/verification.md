@@ -8299,3 +8299,22 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   SimpleTextInOutSerial.inf at DXE.inc:16); serial
   path identical binary class to proven FDs.
   Zero new cause.
+- HII DATABASE Font.c loop census (3023 lines read
+  via grep census + spot reads this cycle): glyph
+  list walks Link!=head (:119/:1224), package walks
+  bounded NumberOfNarrow/WideGlyphs (:213/:237),
+  cell blits Ypos<Height x Xpos<Width (:324) and
+  RowHeight/RowWidth-bounded (:415-439). Font-block
+  walk while(*BlockPtr!=GIBT_END) (:709): every case
+  advances BlockPtr by sizeof(block)/EXT lengths;
+  DUPLICATE match resets to GlyphBlock (:745) by
+  design (seek CharValue-th glyph; CharCurrent
+  recounts) - terminates at END or match return on
+  well-formed package; package bytes static in FD,
+  identical proven-FD class. String loops all
+  advance StringPtr/StringIn per iter (:1830,
+  :1855 bounded StrLength, :1930 bounded MaxRowNum,
+  :1954 bounded Image->Width, :2974 StringIn++).
+  Index runs StartIndex..EndIndex forward/reverse
+  finite (:2044/:2152/:2216). Zero counterless
+  poll. Same HiiDatabase binary in proven FD.
