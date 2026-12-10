@@ -20,6 +20,7 @@ STARTS(hakios_scmi_perf_init)
 STARTS(hakios_input_init) STARTS(hakios_cpufreq_init) STARTS(hakios_virtio_input_init) STARTS(hakios_fts_init)
 STARTS(hakios_ft5x06_init)
 STARTS(hakios_goodix_init) STARTS(hakios_prof_start) STARTS(hakios_buttons_init) STARTS(hakios_rtc_init) STARTS(hakios_battery_init)
+STARTS(hakios_sec_ts_init)
 STARTS(hakios_ufs_init) STARTS(hakios_net_init) STARTS(hakios_adreno_init) STARTS(hakios_backlight_init)
 STARTS(hakios_thermal_init) STARTS(hakios_wifi_init) STARTS(hakios_adsp_init) STARTS(hakios_mpss_init) STARTS(hakios_audio_init)
 STARTS(hakios_virtio_sound_init) STARTS(hakios_speaker_init) STARTS(hakios_haptic_init) STARTS(hakios_imu_init) STARTS(hakios_torch_init)
@@ -94,12 +95,23 @@ touch_driver_kept(void)
 	CHECK(strstr(started, "hakios_fts_init") != NULL && !logged("touch:"), "started, nothing said: %s / %s", started, log_text);
 }
 
+/* ... and the Samsung SEC controller's driver is started on the board that lists it (a71) */
+static void
+touch_sec_driver_kept(void)
+{
+	board = "a71";                          /* (its touch controller is a Samsung SEC Y771) */
+	boot_args = "touchscreen=1";
+	hakios_drivers_init();
+	CHECK(strstr(started, "hakios_sec_ts_init") != NULL && !logged("touch:"), "started, nothing said: %s / %s", started, log_text);
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "off_is_not_started", off_is_not_started }, { "touch_driver_left_out", touch_driver_left_out },
 		{ "touch_i2c_driver_left_out", touch_i2c_driver_left_out }, { "touch_driver_kept", touch_driver_kept },
+		{ "touch_sec_driver_kept", touch_sec_driver_kept },
 	};
 
 	if (argc < 2) {
