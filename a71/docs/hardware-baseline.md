@@ -326,8 +326,8 @@ container. OVL = `sm7150-sec-a71-eur-overlay-r07.dts`, STK = `stock-dtb.dts`.
 | Reset / TE | TLMM 11 ACTIVE_HIGH / TLMM 10 | OVL:7418-7419 |
 | Backlight | `bl_ctrl_dcs`, min 1, max `0x1a9`, default `0xff` | OVL:7292-7296 |
 | `vddio-supply` | `pm6150_l13`, 1696000-1904000 uV (1.696-1.904 V) | OVL:2451,8207; STK:12662-12666 |
-| `lab-supply` | `lcdb_ldo_vreg` (`lcdb_ldo`); min **UNKNOWN** (malformed in decompile), max `0x5b8d80` (6000000 uV) | OVL:2453,8208; STK:4556-4561 |
-| `ibb-supply` | `lcdb_ncp_vreg` (`lcdb_ncp`); min **UNKNOWN** (malformed in decompile), max `0x5b8d80` (6000000 uV) | OVL:2454,8209; STK:4564-4569 |
+| `lab-supply` | `lcdb_ldo_vreg` (`lcdb_ldo`); min 4000000 uV (4.000 V; decompile min malformed, superseded), max `0x5b8d80` (6000000 uV) | OVL:2453,8208; STK:4556-4561; `pm6150l.dtsi:185-190` (linux-android), `qpnp-lcdb-regulator.c:1083-1084` |
+| `ibb-supply` | `lcdb_ncp_vreg` (`lcdb_ncp`); min 4000000 uV (4.000 V; decompile min malformed, superseded), max `0x5b8d80` (6000000 uV) | OVL:2454,8209; STK:4564-4569; `pm6150l.dtsi:192-197` (linux-android), `qpnp-lcdb-regulator.c:1083-1084` |
 | `vdda-3p3-supply` `<0x21>` | `pm6150_l18`, 2800000-3000000 uV (2.80-3.00 V) | OVL:2452,6739-6746 |
 | `vddi-supply` `<0x24>` | `fixed_reg_octa_vddi`, gpio 69 | OVL:2456,7756-7763 |
 | `vddr-supply` `<0x25>` | `fixed_reg_octa_vddr`, gpio 64 | OVL:2457,7773-7780 |
