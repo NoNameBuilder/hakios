@@ -10071,3 +10071,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   region 0x0) expected; scanout pieces/flips
   lines must be absent. Compose-path audit
   delegated next.
+- COMPOSE DIRECT-DST AUDIT (2026-12-10, general
+  subagent, host-only): obstacle (a) stale
+  device-memory readback assumption (FB:516-519)
+  obsolete on A71 cacheable INNERWBACK fBase;
+  (b) tearing residual bounded by scan pacing
+  (fScanLate/lead counters are the proof);
+  (c) fbClean ordering none; (d) fb_double/soft-
+  light inactive on A71. 1-layer frames already
+  direct today; >=2-layer compose+copy costs
+  20.74 MB/frame extra (~39% of presenter
+  traffic). Proposed gated experiment:
+  fb_direct=1 skips compose only when whole &&
+  !fDiff (persistent-buffer path untouched).
+  Proof signals: panel scan boot line present,
+  tl late counter baseline, 5s us/frame drop.
+  Implementation delegated (default off).
