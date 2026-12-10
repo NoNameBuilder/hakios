@@ -10186,3 +10186,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   identical, kernel/loader/identity/ramdisk
   identical. Harness payload ok, bootimg ok
   rerun. Ready when user asks.
+- SCROLLTIMING READOUT GUIDE (2026-12-10, general
+  subagent, host-only): CNTPCT raw 19.2 MHz
+  (ms = ticks/19200; advertised 24 MHz is iOS
+  compat fake, vc_t_now reads raw cntpct).
+  Healthy total copy+clean 192k-576k ticks
+  (10-30 ms); ~1 s/line = 19.2M ticks summed.
+  >=80% share = copy-bound or clean-bound;
+  T<=30 ms with slow wall = neither, cost
+  outside timers (paint/producer/lock).
+  Clean line pix=60 repaint=0 else=0; repaint>0
+  flags fallback; zero lines + slow = repaint
+  likely exclusive. Timers bracket inside
+  vc_scroll_up only, producer gaps excluded.
+  Presenter 5s line: us-each vs fps/gave-up/
+  late-self distinguishes driver-bound from
+  WM-render-bound; threads=1 may raise us-each
+  yet raise fps (contention relief).
