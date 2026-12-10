@@ -10357,3 +10357,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   payload ok, bootimg ok. NOT flashed: combined
   safe test (console routing + fb_direct +
   timing) for user go on 2d8b3141 exact sha.
+- CAND30 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand29 + cmdline
+  only (fb_direct=1). Front/DTB/other entries
+  identical. Harness payload/bootimg ok rerun.
+  Multi-core test next: cand31 = cand30 with
+  cpus=1->cpus=8 single char (loader more_cores,
+  kernel topology honors cpus=N; software render
+  serialized on 1 core is main userspace cost).
