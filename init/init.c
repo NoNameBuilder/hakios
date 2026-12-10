@@ -315,6 +315,15 @@ flash_root(const char *dev)
 	 */
 	mount_cryptex("OS", ",c=1", devpath);
 	mount_cryptex("App", ",c=2", devpath);
+	/*
+	 * The shared cache at the path dyld looks by default: pid 1's dyld ignores DYLD_SHARED_CACHE_DIR
+	 * (seen on the phone: launchd died with no dyld cache at /System/Library/Caches/com.apple.dyld/),
+	 * and that directory is not on this volume -- it is in the OS cryptex. A synthetic directory
+	 * (the volume is read only) with the cryptex's cache directory bound on it.
+	 */
+	check(synthetic_dir("/System/Library/Caches/com.apple.dyld") &&
+	    bind_dir("/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+	        "/System/Library/Caches/com.apple.dyld"), "the dyld shared cache at its default path");
 	check(bind_dir("/private/preboot/hakios", "/hakios"), "this image back on /hakios");
 	flash_root_mode = 1;
 }
