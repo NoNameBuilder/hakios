@@ -9407,3 +9407,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   aut_260293e4b001wsM0YECvPlzB1n active every
   5 min Europe/Chisinau with Phoenix/cand13
   state. Host-side only, device untouched.
+- CAND13 FLASHED (2026-12-10, user go "..go"
+  after Phoenix directive; ban lifted by user
+  for this Phoenix-path image only): device
+  RZ8N71R3BSA recovery/TWRP a71. Host sha256
+  f190ee5c7f0de777970e06c0cf4cbea707194c176503
+  196510977c7bec1edac9. Pushed /tmp/cand13.img,
+  device sha identical. boot sda21 67108864 B
+  >= 8556544 B. dd bs=1048576 conv=fsync copied
+  8556544 B. Read-back head sha256 identical
+  f190ee5c... NO reboot sent; manual reboot by
+  user. SimpleFbDxe display path (Phoenix
+  config), payload a71-6 with dyld fix. Outcome
+  pending user report; failure reinstates ban.
