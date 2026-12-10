@@ -10768,3 +10768,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   kernel_pac_setup run.c:137), (3) poll loop
   busy-wait on mach_absolute_time, no
   delay_for_interval/thread_block. cpus=2 first.
+- CAND41 built (2026-12-10, prep): cand40 payload
+  (cpus=2) + loader 40d31457... (nested PSCI_VERSION
+  SMC removed from secondary_cpu_entry; disasm
+  verified no smc/hvc in trampoline) + kernel
+  fb533f3c... (loader-entry restored, poll loop
+  busy-wait no delay_for_interval). Only loader+
+  kernel entries changed. Image sha256
+  09c2d239ef1bc8d97e51b09cceac9f2e2bc980a60b1955a81136d617e73f7313
+  Payload a71-33 157b31e8... Verify ok x2. Audit
+  delegated; flash on exact-sha go after YES.
