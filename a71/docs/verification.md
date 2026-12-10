@@ -8817,3 +8817,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   same file b6444955 (sha-verified at pack).
   Cand12 behaviour delta vs cand11 = loader
   stride guard only, by construction.
+- KERNEL NO-VIDEO fallback (cand12 stride-0
+  path) traced host-side this cycle:
+  initialize_screen no-FB branch
+  (video_console.c:2858-2864) sets depth 0 +
+  switch_to_serial_console (serial_general.c:
+  114-126 straight-line flag set, no I/O/loop;
+  serial=3 payload arg enables it, SimpleFb
+  proven). vc_paint_char (:1619) and
+  vc_blit_rect (:1914) both return immediately
+  on v_depth==0 - zero FB writes. gc_initialize
+  vc_initialize (:2785-2787) rows/cols 0 from
+  zeroed dims, no loop. MiniIOMobileFramebuffer
+  ::start (MiniIOMobileFramebuffer.cpp:818-822)
+  v_baseaddr==0 -> log + return false at once.
+  arm_vm_init FB reserve adds round_page(0).
+  No kernel hang/fault mechanism on cand12
+  no-video path. No code change.
