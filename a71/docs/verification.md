@@ -8548,3 +8548,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   locate after banner: fail/null/fb==0 -> GOP=NULL
   headless continue (87762b6d). No loader-side
   unbounded loop before LOADER_ALIVE flush.
+- PL011 UART polls ELIMINATED by reachability:
+  PL011UartLib.c has counterless polls (init
+  TXFE wait :225, write TX_FULL wait :441) BUT
+  library unbound in a71 build: a71.dsc:111
+  SerialPortLib|SecLogSerialPortLib (SiliciumPkg
+  .dsc.inc:162/165 FrameBuffer/Null fallbacks);
+  zero PL011UartLib mappings in a71.dsc/.fdf/
+  SiliciumPkg.dsc.inc (grep this cycle). Actual
+  SerialPortWrite = SecLogSerialPortLib.c:74
+  for(At<NumberOfBytes) RAM ring at 0xA1600000,
+  magic-gated, index re-read per call, wrap to 0.
+  DEBUG/SerialDxe output path in cand9 = SecLog
+  only. PL011 code not linked into FD drivers
+  via SerialPortLib class. Zero new cause.
+- GRAPHICSCONSOLE ClearScreen re-read: one GOP
+  Blt VideoFill full rect (bounds-checked
+  45be4c03) + FlushCursor 8x19 bounded. Done.
