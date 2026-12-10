@@ -17,7 +17,7 @@ UEFI = {'fd_base': 0x9FD00000, 'fd_size': 0x1000}
 SHIM = struct.pack('<IIQQQQQQ4sI', 0x14000010, 0, UEFI['fd_base'], UEFI['fd_size'], 0, 0, 0, 0, b'ARMd', 0) + b'code'
 IMAGE = bytes(range(256)) * 16
 DTB = b'\xd0\x0d\xfe\xed' + b'tree' * 8
-PAYLOAD = b'XNUP' + b'\x01' * 60
+PAYLOAD = b'XNUP' + struct.pack('<I', 60) + b'\x01' * 60
 
 
 def fields(image):
@@ -69,7 +69,7 @@ class Image(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'not an XNUP'):
             mkboot.pack(SHIM, IMAGE, DTB, b'ELF!', UEFI)
         with self.assertRaisesRegex(SystemExit, 'over USB'):
-            mkboot.pack(SHIM, IMAGE, DTB, b'XNUP' + bytes(mkboot.PAYLOAD_MAX), UEFI)
+            mkboot.pack(SHIM, IMAGE, DTB, b'XNUP' + struct.pack('<I', mkboot.PAYLOAD_MAX) + bytes(mkboot.PAYLOAD_MAX), UEFI)
 
     def test_only_the_versions_made_here(self):
         with self.assertRaisesRegex(SystemExit, 'header version 3'):
