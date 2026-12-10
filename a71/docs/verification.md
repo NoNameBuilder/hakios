@@ -9768,3 +9768,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   sha. Expected: driver-presented text at full
   speed, no ghosting; kernel-vs-driver race
   gone once the driver owns the screen.
+- CAND20 FLASHED (2026-12-10, user go): device
+  RZ8N71R3BSA TWRP. Host sha256 re-verified
+  7d6dc6afa7b9c001dd3357622bcc089973ac636601d56
+  d0fe226f5d27cafda8f (8556544 B). by-name/
+  boot -> sda21 67108864 B. Pushed
+  /tmp/cand20.img, device sha256 identical.
+  dd bs=1048576 conv=fsync 8556544 B,
+  DD_EXIT=0, sync. Read-back head (8556544 B)
+  sha256 identical 7d6dc6af... NO reboot sent.
+  Payload a71-13: driver-only vs cand19
+  (fb_clean sweep in show()). Outcome pending
+  user manual reboot: driver text speed, no
+  ghosting, launchd panic text.
