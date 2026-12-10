@@ -10392,3 +10392,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   FLASH until emulation/loader-print resolves. B patch
   premise flawed; pin {4096,1080} suspect instead.
   Implementation slice A delegated (no build/commit).
+- CAND31 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand30 + 1 byte
+  (cpus 1->8). Payload diff count 1, front/DTB/
+  other entries identical. Harness payload/
+  bootimg ok rerun. Ready for user go on
+  0bed858f exact sha (SMP untested flag stands).
+  GOP dispute resolution delegated: host
+  emulation/disasm of DisplayDxe populate+
+  QueryMode vs shifted-mode claim.
