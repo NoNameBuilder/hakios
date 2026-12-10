@@ -10701,3 +10701,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   except kernel. New strings stage/timeout 1x each,
   AFFINITY_INFO 1x each. Harness ok x2. Ready for
   flash on user exact-sha go.
+- CAND40 FLASHED (2026-12-10): user go, TWRP adb
+  re-verified (RZ8N71R3BSA recovery a71). Push sha,
+  dd, sync, readback sha identical 105d40a6...
+  Temp removed. No reboot sent. Awaiting user
+  manual reboot: psci stage lines, gic wake
+  timeout?, cpu1 registered/not-joined, last line.
