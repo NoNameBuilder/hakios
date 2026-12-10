@@ -65,7 +65,7 @@ for f in (mkapfs, demo, rc, a.var_skel):
 # as labels; the plist file for a label is <label>.plist in the os image's LaunchDaemons/.
 DARWIN_JOBS = [
     'com.apple.notifyd', 'com.apple.cfprefsd.xpc.daemon', 'com.apple.cfprefsd.xpc.daemon.system',
-    'com.apple.logd', 'com.apple.syslogd', 'com.apple.distnoted.xpc.daemon', 'com.apple.diagnosticd',
+    'com.apple.logd', 'com.apple.distnoted.xpc.daemon', 'com.apple.diagnosticd',
     'com.apple.fseventsd', 'com.apple.containermanagerd', 'com.apple.containermanagerd.system',
     'com.apple.runningboardd', 'com.apple.backboardd', 'com.apple.mobile.usermanagerd',
     'com.apple.mobilegestalt.xpc', 'com.apple.lsd', 'com.apple.powerd', 'com.apple.analyticsd',
@@ -103,9 +103,24 @@ shutil.copy(a.child, os.path.join(small_tree, 'bin/child'))
 shutil.copy(a.var_store, os.path.join(small_tree, 'bin/var_store'))
 shutil.copy(demo, os.path.join(small_tree, 'LaunchDaemons/com.hakios.demo.plist'))
 if a.darwin_jobs_dir:
+    # Stock plists carry no StandardOut/ErrorPath: jobs inherit launchd's fds
+    # (= /dev/console) and flood the text console, duplicating kernel lines
+    # (device-reported 2026-12-10). Send stdout+stderr to /dev/null like
+    # mkjobs.py does -- except backboardd, whose stderr is the first-frame
+    # diagnostic trail (headless/opened-by lines) until a frame is proven.
+    import plistlib
     for label in DARWIN_JOBS:
-        shutil.copy(os.path.join(a.darwin_jobs_dir, label + '.plist'),
-                    os.path.join(small_tree, 'LaunchDaemons', label + '.plist'))
+        src = os.path.join(a.darwin_jobs_dir, label + '.plist')
+        dst = os.path.join(small_tree, 'LaunchDaemons', label + '.plist')
+        if label == 'com.apple.backboardd':
+            shutil.copy(src, dst)
+        else:
+            with open(src, 'rb') as f:
+                pl = plistlib.load(f)
+            pl['StandardOutPath'] = '/dev/null'
+            pl['StandardErrorPath'] = '/dev/null'
+            with open(dst, 'wb') as f:
+                plistlib.dump(pl, f, fmt=plistlib.FMT_BINARY)
 if a.darwin_xpc_dir:
     for f in ('launchd.plist', 'extensions.plist'):
         shutil.copy(os.path.join(a.darwin_xpc_dir, f), os.path.join(small_tree, 'xpc', f))
