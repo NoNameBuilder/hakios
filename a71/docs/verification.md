@@ -7807,3 +7807,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   .fd --dtb cand9-uefi/device-tree.dtb verdict: ok
   (8654848 B; DTB 388050 B verbatim 451e5946f841fab9;
   ramdisk placeholder 5 B mkboot). Image unchanged.
+- VERIFY.PY SWEEP (fresh this cycle): fw verdict ok
+  (listed 74, disabled 1, FD 3145728 B); config
+  verdict ok (30 shared keys compared, info:
+  EnableUfsIOC/UfsSmmuConfigForOtherBootDev ours-
+  only as before); map verdict ok (xbl descriptors
+  65, map descriptors 71, sanctioned Kernel-window
+  additions DRAM Above Payload / Removed Region
+  0x86200000 listed as before). No drift.
