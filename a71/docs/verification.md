@@ -7798,3 +7798,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   backups, boot-displaydxe*.img candidates,
   xbl-fvmain.bin, device-pull evidence, harnesses.
   tmp/work total 974M (payload backups dominate).
+- FRESH SPOT VERIFY cand9 (correct invocations):
+  verify.py fd --fd cand9-uefi/SILICIUM_UEFI.fd
+  verdict: ok (3145728 B, sha256 a2fec53de853737c
+  fa4c6dc0b907d979cbdd0c654e30faec05bc54ba075db116
+  re-confirmed). verify.py bootimg --image
+  boot-displaydxe9.img --fd cand9-uefi/SILICIUM_UEFI
+  .fd --dtb cand9-uefi/device-tree.dtb verdict: ok
+  (8654848 B; DTB 388050 B verbatim 451e5946f841fab9;
+  ramdisk placeholder 5 B mkboot). Image unchanged.
