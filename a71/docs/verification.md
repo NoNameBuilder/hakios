@@ -9128,3 +9128,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   hakios-display automation active (list-verified).
   Note: multi-line execute code strings hit a
   parser escape error; single-line code works.
+- CAND12 BOOTIMG independent re-parse (new permanent
+  harness cand12_bootimg_audit_test.py verdict ok,
+  does not reuse verify.py): v1 header page 2048,
+  kernel_addr 0x10008000, file 8654848 page-exact;
+  gzip stream EOF clean, DTB after gzip byte-equal
+  stock a71-stock-dtb.dtb (388050B, D00DFEED);
+  blob = BootShim.bin exact (464B 33465060...) +
+  cand12 FD exact (3145728B b6444955...) + a71-6
+  payload exact (d446fdde..., XNUP size field ok)
+  + 8B zero 16-align tail; header id sha1 recomputes;
+  dummy ramdisk page + zero padding exact to EOF.
+  Joins *_audit_test.py glob (suite becomes 71).
+  EXPECTED boot-chain byte equality, not new proof
+  of runtime behaviour. No code change.
