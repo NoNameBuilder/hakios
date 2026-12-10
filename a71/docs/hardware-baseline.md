@@ -227,7 +227,7 @@ one (`sm7150-sec-a71-eur-overlay-r07.dts`).
 | Bus | `qupv3_se7_i2c`, GENI base `0xA84000` |
 | I2C address | `0x48` |
 | SDA / SCL | TLMM gpio 6 / gpio 7 (`qupv3_se7_i2c_active`, function `qup11`) |
-| Interrupt | TLMM gpio 9 (`sec,irq_gpio`) |
+| Interrupt | TLMM gpio 9 (`sec,irq_gpio`), level-low not edge (`sec,irq_type` = `0x2008`: `IRQF_TRIGGER_LOW` `0x08` + `IRQF_ONESHOT` `0x2000`; vendor reads it at `sec_ts.c:2222`, fallback `IRQF_TRIGGER_LOW \| IRQF_ONESHOT` at `:2224`, passes `irq_type` to `request_threaded_irq` at `:2896`), TLMM parent SPI 208 (`pinctrl@3400000`, `interrupts = <0 208 0>` in `sdmmagpie-pinctrl.dtsi:18`) |
 | AVDD enable | TLMM gpio 56 (`tsp_ldo_avdd`, 3.3 V, active high) |
 | DVDD | PM6150 GPIO 4 (`sec,dvdd_gpio`; SPMI slave 0, peripheral `0xC4`) |
 | Reset | none |
