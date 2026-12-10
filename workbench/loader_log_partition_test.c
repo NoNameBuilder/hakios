@@ -83,6 +83,12 @@ hc_take_back(const char *when)
 {
 }
 
+/* console.c's screen clear: nothing to clear here (what was said is kept in `said`) */
+static void
+console_clear(void)
+{
+}
+
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
@@ -270,11 +276,14 @@ the_log_goes_into_logdump(void)
 	phone();
 	kernel_said();
 	write_logs(klog, 100 * 1024);
-	CHECK(parts[LOGDUMP].writes == 1 && parts[LOGDUMP].lba == 0 && parts[LOGDUMP].size % 4096 == 0, "one write from block 0: %u at %llu",
-	    parts[LOGDUMP].writes, (unsigned long long)parts[LOGDUMP].lba);
+	CHECK(parts[LOGDUMP].writes >= 1 && parts[LOGDUMP].lba == 0 && parts[LOGDUMP].size % 4096 == 0,
+	    "the log written from block 0: %u writes, the last at %llu", parts[LOGDUMP].writes, (unsigned long long)parts[LOGDUMP].lba);
+	CHECK(parts[LOGDUMP].bytes[KERNEL_LOG_OFFSET] == 'a', "the kernel log kept at its offset first: %#x",
+	    parts[LOGDUMP].bytes[KERNEL_LOG_OFFSET]);
 	CHECK(only_logdump_written(), "only logdump: %u %u, %u past its end", parts[0].writes, parts[2].writes, parts[LOGDUMP].past_end);
-	CHECK(parts[LOGDUMP].flushes == 1, "flushed: %u", parts[LOGDUMP].flushes);
-	CHECK(holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "== KERNEL LOG ==") && holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "XNULOADER run"),
+	CHECK(parts[LOGDUMP].flushes == parts[LOGDUMP].writes, "each write flushed: %u of %u", parts[LOGDUMP].flushes,
+	    parts[LOGDUMP].writes);
+	CHECK(holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "KERNEL LOG:") && holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size, "XNULOADER run"),
 	    "the loader's log and the kernel's");
 	CHECK(strstr(said, "read back the same") != NULL, "and that is said: %s", said);
 	CHECK(handles_given == 0, "the handles' list is given back");
@@ -290,7 +299,7 @@ no_logdump(void)
 	write_logs(klog, 1000);
 	CHECK(parts[0].writes == 0 && parts[LOGDUMP].writes == 0 && parts[2].writes == 0, "nothing written: %u %u %u", parts[0].writes,
 	    parts[LOGDUMP].writes, parts[2].writes);
-	CHECK(strstr(said, "== KERNEL LOG ==") != NULL, "the kernel's log on the console instead");
+	CHECK(strstr(said, "KERNEL LOG:") != NULL, "the kernel's log on the console instead");
 }
 
 /* a logdump smaller than the log: nothing written past its end -- and a medium that gives no block size is not divided by */
@@ -326,6 +335,24 @@ larger_than_the_partition(void)
 	parts[LOGDUMP].media.last_block = (1ULL << 52) + (1ULL << 40);
 	write_logs(NULL, 0);
 	CHECK(parts[LOGDUMP].writes == 0 && strstr(said, "NOT WRITTEN") != NULL, "a partition of more than 2^64 bytes: %s", said);
+}
+
+/* a medium whose blocks are bigger than the log's staging buffer: nothing is written with a length past the buffer,
+ * and a panic-log offset that is not a block boundary is said, not dropped in silence */
+static void
+blocks_bigger_than_the_buffer(void)
+{
+	phone();
+	parts[LOGDUMP].media.block_size = 4u << 20;
+	parts[LOGDUMP].media.last_block = 1;
+	write_logs(NULL, 0);
+	CHECK(parts[LOGDUMP].writes == 0 && strstr(said, "NOT WRITTEN") != NULL, "4 MiB blocks: %s", said);
+	phone();
+	parts[LOGDUMP].media.block_size = 3u << 20;
+	parts[LOGDUMP].media.last_block = 1;
+	kernel_said();
+	write_logs(klog, 1000);
+	CHECK(parts[LOGDUMP].writes == 0 && strstr(said, "panic log is not written") != NULL, "3 MiB blocks: %s", said);
 }
 
 /*
@@ -391,15 +418,35 @@ flush_that_fails(void)
 	CHECK(parts[LOGDUMP].reads == 0, "and nothing read back from the cache: %u reads", parts[LOGDUMP].reads);
 }
 
-/* the kernel's own transfer list in the controller: nothing is written (and that is said) */
+/* the kernel's own transfer list in the controller: nothing is written (and that is said) -- not the log, and not the
+ * panic log at its fixed offset either, which used to be written before this check */
 static void
 only_through_uefis_list(void)
 {
 	phone();
 	kernels_list_in = true;
-	write_logs(NULL, 0);
+	kernel_said();
+	write_logs(klog, 1000);
 	CHECK(parts[0].writes == 0 && parts[LOGDUMP].writes == 0 && parts[2].writes == 0, "nothing written");
 	CHECK(strstr(said, "NOT WRITTEN") != NULL, "and that is said: %s", said);
+}
+
+/* Samsung names it "logfs" on this board: never written by fallback name (logstore.c: only the build-time
+ * name is written; a board that wants "logfs" passes -DLOG_PARTITION='u"logfs"' -- the A71 must never write it) */
+static void
+logfs_not_written(void)
+{
+	phone();
+	memset(parts[LOGDUMP].info.name, 0, sizeof(parts[LOGDUMP].info.name));   /* (no "logdump" on this phone) */
+	memset(parts[2].info.name, 0, sizeof(parts[2].info.name));              /* ("modem" becomes "logfs") */
+	for (unsigned k = 0; "logfs"[k] != 0; k++) {
+		parts[2].info.name[k] = (char16)"logfs"[k];
+	}
+	kernel_said();
+	write_logs(klog, 1000);
+	CHECK(parts[0].writes == 0 && parts[LOGDUMP].writes == 0 && parts[2].writes == 0,
+	    "nothing written: logfs is no fallback name: %u %u %u", parts[0].writes, parts[LOGDUMP].writes, parts[2].writes);
+	CHECK(strstr(said, "KERNEL LOG:") != NULL, "the kernel's log on the console instead");
 }
 
 int
@@ -410,6 +457,8 @@ main(int argc, char **argv)
 		{ "larger_than_the_partition", larger_than_the_partition }, { "flush_that_fails", flush_that_fails },
 		{ "only_through_uefis_list", only_through_uefis_list }, { "the_end_is_written", the_end_is_written },
 		{ "only_gpt_partitions", only_gpt_partitions }, { "failures_are_not_the_same", failures_are_not_the_same },
+		{ "blocks_bigger_than_the_buffer", blocks_bigger_than_the_buffer },
+		{ "logfs_not_written", logfs_not_written },
 	};
 
 	if (argc < 2) {
