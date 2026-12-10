@@ -13,6 +13,10 @@ dsu_find(efi_block_io **userdata_out)
 		return 0;
 	}
 	bs = meta->media->block_size;
+	if (bs == 0 || data->media->block_size == 0) {
+		print("dsu: a partition reports block size %d: not believed\n", bs);
+		return 0;
+	}
 	meta_bytes = (meta->media->last_block + 1) * bs;
 	for (uint64_t at = 0; at < meta_bytes; at += chunk - 64 * 1024) {
 		uint64_t n = meta_bytes - at < chunk ? meta_bytes - at : chunk;
@@ -54,8 +58,25 @@ dsu_read(efi_block_io *data, uint64_t offset, uint64_t n, uint8_t *dest)
 {
 	uint64_t bs = data->media->block_size, image_at = 0;
 
-	if (offset > dsu_bytes || n > dsu_bytes - offset || offset % bs || n % bs) {
+	if (bs == 0 || offset > dsu_bytes || n > dsu_bytes - offset || offset % bs || n % bs) {
 		return 0x8000000000000002ULL;   /* EFI_INVALID_PARAMETER */
+	}
+	/*
+	 * Every piece begins and ends on a block, looked at before anything is read (as dsu_write does):
+	 * an extent ending mid-block would cut a piece the firmware is asked for in non-whole blocks.
+	 */
+	{
+		uint64_t image_at = 0;
+
+		for (unsigned x = 0; x < dsu_extents && image_at < offset + n; x++) {
+			uint64_t len = dsu_extent[x].count * 512, start = dsu_extent[x].sector * 512;
+			uint64_t from = offset > image_at ? offset : image_at, to = offset + n < image_at + len ? offset + n : image_at + len;
+
+			if (from < to && ((start + (from - image_at)) % bs || (start + (to - image_at)) % bs)) {
+				return 0x8000000000000002ULL;
+			}
+			image_at += len;
+		}
 	}
 	for (unsigned x = 0; x < dsu_extents && n > 0; x++) {
 		uint64_t len = dsu_extent[x].count * 512;

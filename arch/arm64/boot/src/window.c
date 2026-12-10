@@ -74,6 +74,9 @@ choose_window(const struct payload_info *pi)
 	}
 	for (uint64_t off = 0; off < map_size; off += desc_size) {
 		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
+		if (desc_size == 0) {
+			break;
+		}
 		if (d->type != EfiConventionalMemory) {
 			continue;
 		}
@@ -100,6 +103,9 @@ choose_window(const struct payload_info *pi)
 	if (pi->forced_base != 0 && (pi->forced_base & (BASE_ALIGN - 1)) != 0) {
 		/* (the kernel maps its memory in blocks of that size from its base: a base between two is none it can take) */
 		print("physbase %x is not a multiple of %x: not taken\n", pi->forced_base, (uint64_t)BASE_ALIGN);
+	} else if (pi->forced_base != 0 && (pi->forced_base + MAX_MEM_SIZE < pi->forced_base ||
+	    (pi->forced_base < pay_hi && pi->forced_base + MAX_MEM_SIZE > pay_lo))) {
+		print("physbase %x: its window would overlap the payload at %x: not taken\n", pi->forced_base, (uint64_t)pay_lo);
 	} else if (pi->forced_base != 0) {
 		best_base = pi->forced_base;
 		best_size = MAX_MEM_SIZE;

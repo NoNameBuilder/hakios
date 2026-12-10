@@ -155,6 +155,10 @@ ufs_check_gpt(efi_block_io *bio, uint64_t unit)
 		return;
 	}
 	read = (bytes + bs - 1) / bs * bs;
+	if (read > sizeof(ufs_buffer)) {	/* the round-up past bytes must still fit the buffer */
+		print("ufs: unit %d: a table read of %d bytes does not fit the buffer\n", unit, read);
+		return;
+	}
 	if (EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, entries_lba, read, ufs_buffer))) {
 		print("ufs: unit %d: the GPT table could not be read\n", unit);
 		return;

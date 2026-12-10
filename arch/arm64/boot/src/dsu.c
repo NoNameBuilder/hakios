@@ -82,6 +82,23 @@ dsu_command(char *cmd)
 	}
 	log_len = 0;
 	dest = (uint8_t *)(win_base + RESIDENT_RD_OFFSET);
+	resident_rd_size = 0;	/* (a load that fails below leaves no image claimed resident) */
+	{
+		/* every extent this load reads begins and ends on a block, before anything is read:
+		 * a piece cut at an extent's end must be whole blocks for the firmware */
+		uint64_t bs = data->media->block_size, image_at = 0, roundup = (want + bs - 1) / bs * bs;
+
+		for (unsigned x = 0; x < dsu_extents && image_at < want; x++) {
+			uint64_t len = dsu_extent[x].count * 512, start = dsu_extent[x].sector * 512;
+			uint64_t to = roundup < image_at + len ? roundup : image_at + len;
+
+			if ((start % bs) || ((start + (to - image_at)) % bs)) {
+				fb_reply("FAIL", "extent not block aligned");
+				return;
+			}
+			image_at += len;
+		}
+	}
 	t0 = READ_SYSREG(CNTVCT_EL0);
 	for (unsigned x = 0; x < dsu_extents && got < want; x++) {
 		uint64_t bs = data->media->block_size, start = dsu_extent[x].sector * 512, left = dsu_extent[x].count * 512;
@@ -95,6 +112,9 @@ dsu_command(char *cmd)
 
 			if (want - got < n) {
 				n = (want - got + bs - 1) / bs * bs;
+				if (n > left) {
+					n = left;   /* (the round-up must not pass the extent's end: left -= n below) */
+				}
 			}
 			if (EFI_ERROR(data->read_blocks(data, data->media->media_id, start / bs, n, dest + got))) {
 				print("dsu: read failed at sector %x\n", start / 512);
