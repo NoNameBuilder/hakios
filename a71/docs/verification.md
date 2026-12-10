@@ -7280,3 +7280,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   mkboot, + display_candidate_diff_test.py +
   cand78_fd_diff_test.py). Zero code changes since cand9;
   no regression.
+- DISPLAYDXE ENTRY BACKEDGE CENSUS (llvm-objdump,
+  0x156c-0x1ad4): exactly 4 backward branches. 0x1850
+  b.ne ->0x17dc is the only true loop (display counter
+  cmp #2 at 0x184c). 0x1a50/0x1ab4/0x1acc target 0x1a04 =
+  shared epilogue (stack-canary check cbnz ->0x1ad0 fail
+  handler, else restore + ret at 0x1a30); 0x1a48 zeroes
+  status x20 and flag [x19+0x1e8] before joining it.
+  Not loops. Entry control flow is bounded by
+  construction; callee bounds audited in prior rounds.
