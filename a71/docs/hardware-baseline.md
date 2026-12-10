@@ -334,6 +334,21 @@ container. OVL = `sm7150-sec-a71-eur-overlay-r07.dts`, STK = `stock-dtb.dts`.
 | Panel-local supplies | `vddi`/`vddr` only; min/max voltage, enable/disable load, pre-off/post-on sleep all 0 | OVL:7451-7475 |
 | Display list | `qcom,dsi-display-list = <0x22 0x23>`; `0x22` = this panel phandle | OVL:2440,2455,7422 |
 
+Stock vote for the S6E panel is **UNKNOWN**, and the stock path does not vote
+`vddio`/`lab`/`ibb`/`vdda` at all: the panel child `qcom,panel-supply-entries`
+(which `dsi_pwr.c:305-308` prefers over the container phandle) lists `vddi`/`vddr`
+only, both min/max `<0x0>` (OVL:7451-7475, row above), so those four rails must
+stay firmware-left-on. The mechanism is `dsi_pwr.c:51-63` parse
+`qcom,supply-min/max-voltage`, `dsi_pwr.c:196-198`
+`regulator_set_voltage(min,max)`, called from `dsi_panel.c:623`;
+`CONFIG_DISPLAY_SAMSUNG=y` with `CONFIG_DISPLAY_SAMSUNG_LEGO` unset
+(`a71_defconfig:3350,3384`, linux-android) means no `ss_panel_power_ctrl`
+(`dsi_panel.c:634-637`). Pool panels prove the mechanism with votes `vddio`
+1800-1904 mV, `lab`/`ibb` 4600-6000 mV (`sdmmagpie-sde-display.dtsi:42-64`),
+`vdda-3p3` 3000-3000 mV (`:98-100`). Candidate `supply-mv = <1800 4600 4600
+3000>` is those pool mins, **not proven for S6E**; `board.dts` keeps `<0 0 0 0>`
+until device readback.
+
 `USE_CUSTOM_DISPLAY_DRIVER = 0` selects `SimpleFbDxe`, which only maps the
 `Display Reserved` region (`0x9C000000`+`0x1800000`) and exposes GOP; it never
 touches DSI. That is why a payload that reaches DXE still shows a black screen:
