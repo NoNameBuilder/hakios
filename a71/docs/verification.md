@@ -8533,3 +8533,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Sole remaining unknown = runtime double-init
   interaction (8d3d2fbe). No further host-provable
   suspect known; further cycles only re-verify.
+- LOADER CONSOLE path re-read fresh (console.c +
+  loader.c:79-140 this cycle): LOADER_START seeded
+  to log_buf + flush_log BEFORE console_banner/GOP
+  locate - staged-log evidence guaranteed if loader
+  reached. console_fullscreen loops m<=max_mode
+  (ConOut splitter MaxMode from GraphicsConsole
+  table <=3: 80x25/80x50/fullscreen), QueryMode
+  fail -> continue, one SetMode(best) - audited
+  bounded chain ConSplitter->GraphicsConsole->
+  DisplayDxe SetMode. put_char: log append capped
+  sizeof(log_buf)-1, one ConOut OutputString per
+  char (GraphicsConsole per-call bounded). GOP
+  locate after banner: fail/null/fb==0 -> GOP=NULL
+  headless continue (87762b6d). No loader-side
+  unbounded loop before LOADER_ALIVE flush.
