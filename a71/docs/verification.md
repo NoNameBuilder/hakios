@@ -8659,3 +8659,31 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   WString every iteration (recorded). Display-
   Dxe Blt rejects DestX beyond driver slot
   1080 once per glyph. No retry loop. Closed.
+- SETMODE(0) EXIT ENUMERATION (host disasm this
+  cycle, full 0x1d64-0x2098): only THREE error
+  exits to epilogue 0x2060 - (1) This==NULL,
+  (2) ModeIndex!=0, (3) FUN_3328 fail. State
+  gate @0x1dec ([ctx]==1 && [ctx+0x30]==0) and
+  refcount gate @0x1df8 (>1) branch to 0x2060
+  with x0 still 0 = SUCCESS return, body
+  skipped (terminates CheckModeSupported loop
+  either way). Panel-callback failures
+  (@0x1f80 w8=1) and per-display FUN_7160
+  failures only set log code/recorded arrays;
+  fall through @0x2000 memcpy+stores -> @0x205c
+  x0=0 SUCCESS. Entry strb audit: only store
+  @0x18f8 [x4,#0x184] = ctx+0x1b8; [ctx] byte
+  stays BSS 0 -> state gate passes anyway.
+  FUN_3328 chain: FUN_11b88 locates protocol
+  GUID 92400C09-EC03-927C-2C34-40A9210009CB
+  (FUN_4fac wrapper, returns [iface+0x18]);
+  GUID byte census: exactly 1 hit in every
+  Qcom Binaries driver in BOTH cand11 FV (32
+  files) and stock FVMAIN (51 files) -
+  publisher EnvDxe 90A49AFD (apriori early,
+  present cand11). Gate (3) passes barring
+  runtime. CONCLUSION: SetMode(0) SUCCESS is
+  host-provable modulo bounded MDP hardware
+  ops (rounds 1-33); cand11 GraphicsConsole
+  loop terminates at iteration 0 by
+  construction on every reachable path.
