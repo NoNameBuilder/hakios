@@ -7747,3 +7747,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   remaining 29 Binaries drivers off-tree per
   cycle 65 - none called synchronously during
   DisplayDxe entry by publishers/entry audits.
+- CONSOLE/FONT STACK INVENTORY stock vs cand9:
+  stock SimpleTextInOutSerial 857A8741 (ap69),
+  ConSplitterDxe 408EDCEC (71), GraphicsConsoleDxe
+  CCCB0C28 (72), FontDxe ED15FFD5 (47), QcomBds
+  5A50AA81 (48). Cand9 SimpleTextInOutSerial
+  6696936D (67), ConSplitterDxe same GUID (69),
+  GraphicsConsoleDxe same GUID (70), BdsDxe
+  6D33944A (44) - NO FontDxe module. ELIMINATED:
+  Mu GraphicsConsole Supported() requires
+  HiiDatabase+HiiFont (GraphicsConsole.c:774),
+  and Mu HiiDatabaseDxe installs HiiFont itself
+  (HiiDatabaseEntry.c:212) - ours ships it
+  (DXE.inc:25, APRIORI.inc:59); stock merely
+  splits FontDxe as separate module publishing
+  the same protocol. HiiFont GUID bytes present
+  9x cand9 FV vs 5x stock. Console chain intact;
+  same module delta existed in device-proven
+  SimpleFb FDs.
