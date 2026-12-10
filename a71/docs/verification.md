@@ -10143,3 +10143,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cand25 kernel), fb_threads/fb_filter x1.
   Harness payload ok, bootimg ok (rerun).
   Ready for user go on e218f0a3 exact sha.
+- CAND27 built (2026-12-10, preparation only):
+  cand26 + cmdline fb_direct=1 appended (229 B
+  incl NUL). Repack tmp/work/repack27.py from
+  a71-19 payload (cmdline only swapped, others
+  asserted identical) + boot_image_with on
+  boot-phoenix26 (front/DTB asserted identical).
+  boot-phoenix27.img sha256
+  fffbf48ac41512b3cb700b143ab1a1e9a63ad9ecbbfa
+  a8514d6d42145e3552a7 (8558592 B). Payload
+  a71-20 sha 10959931... Verify payload ok,
+  bootimg ok. NOT flashed: test only after
+  cand26 outcome, awaiting explicit user go
+  for fffbf48a exact sha at that time.
