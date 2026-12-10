@@ -271,11 +271,13 @@ psci_smp_start_cpu(int cpu)
 		    phys_id, psci_smp_loader_entry ? psci_smp_loader_entry : entry, entry);
 		loader_log_line(line);
 	}
+	printf("psci: CPU_ON cpu %d (MPIDR 0x%x) -> firmware\n", cpu, phys_id);
 	if (psci_smp_loader_entry != 0) {
 		status = psci_call(PSCI_CPU_ON, phys_id, psci_smp_loader_entry, entry);
 	} else {
 		status = psci_call(PSCI_CPU_ON, phys_id, entry, 0);
 	}
+	printf("psci: CPU_ON cpu %d (MPIDR 0x%x) returned %lld\n", cpu, phys_id, status);
 	if (status != 0) {
 		os_atomic_andnot(&psci_smp_started, 1u << cpu, relaxed);
 		os_atomic_store(&psci_smp_cpu_stage[cpu], 0, release);
