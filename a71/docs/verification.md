@@ -9120,3 +9120,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   suite #11; zero code/image changes. Cand12 sha
   8b1b536b... unchanged, NOT flashed, awaiting
   explicit user go.
+- AUTOMATION refreshed (host, this cycle): old
+  aut_25f7e568a001hmE0gJGdi1VYIl (suite #10 text)
+  replaced by aut_25fe395160014hZU37IR0SLu7O active
+  every 5 min Europe/Chisinau with suite #12 /
+  devices 1d43130c state. Exactly one
+  hakios-display automation active (list-verified).
+  Note: multi-line execute code strings hit a
+  parser escape error; single-line code works.
