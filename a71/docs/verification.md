@@ -9047,3 +9047,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   stock_fv_audit_test.py verdict: ok (FFS section
   multisets identical 68 common, DEPEX satisfiable
   both FVs). No images changed. No code change.
+- TERMINAL + SERIAL output traced host-side (this
+  cycle): TerminalConOutOutputString loops per char
+  of caller string (TerminalConOut.c:219), each char
+  one SerialIo->Write, error -> OutputError return
+  (:268-275). SerialWrite = single SerialPortWrite,
+  short count -> EFI_TIMEOUT (SerialIo.c:449-463),
+  no retry/poll. Linked SerialPortLib =
+  SecLogSerialPortLib (a71Pkg, devices canonical,
+  135 lines full read): SerialPortWrite copies
+  At<NumberOfBytes into sec_log ring with capacity
+  wrap (:74-80), returns count always; Poll=FALSE,
+  Read=0. SerialRead poll TimeOut<Timeout with
+  Stall(10) increments, breaks on timeout
+  (SerialIo.c:492-510). No hardware-UART wait
+  anywhere on print path; identical proven binary.
+  No code change.
