@@ -10303,3 +10303,10 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   100ba02a exact sha. Risk: different firmware
   display path than proven SimpleFb - test only
   after cand26 outcome read.
+- CAND28 INDEPENDENT FD AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand26 shim+payload
+  +DTB identical, FD swap only (same 3145728 B,
+  shim ARMd fd_base/size valid unchanged). Header
+  kernel_size/id differ only (gzip-driven). Harness
+  bootimg ok with DisplayDxe FD, 4 mismatches with
+  SimpleFb; verify.py fd ok on chosen FD.
