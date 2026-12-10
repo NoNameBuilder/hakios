@@ -10376,3 +10376,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cpus=8 comment :1156-1159. FLAG: SMP on A71
   untested on device (no cpus>=2 boot recorded).
   Verify payload/bootimg ok. NOT flashed:
+- SCANOUT PATH DESIGN (2026-12-10, general subagent,
+  host-only): Rank A kernel-side > B DisplayDxe > C loader.
+  A1 GDSC-on measured: dispcc 0xaf00000 (stock DTB),
+  GDSCR 0xaf03000 (ClockDxe table mdss_core_gdsc, cross-
+  validated cx/gx offsets); on-seq clear bit0 + poll bit31
+  (ClockDxe ops vtable, camera.c:804-822 precedent).
+  Insert adreno.c:4356-4358 replace fail-if-off.
+  A2 fetch-write FB:1056-1066: keep pre-read log, write
+  SRC0_ADDR=v_physaddr, re-read verify. Guard: fIntfIndex
+  computed 55 UB shift FB:1051 - add >31 off-guard until
+  CTL_INTF_FLUSH bit measured (display_probe ctl read).
+  FLAG dispute: shifted-GOP claim vs EFI ABI re-derivation
+  (Version dword omitted earlier) - cand28 stays DO NOT
+  FLASH until emulation/loader-print resolves. B patch
+  premise flawed; pin {4096,1080} suspect instead.
+  Implementation slice A delegated (no build/commit).
