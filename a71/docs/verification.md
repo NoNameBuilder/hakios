@@ -8246,3 +8246,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   binary in device-proven SimpleFb FD. Console
   text path Start->SetMode->OutputString->Glyph->
   Blt now fully bounded host-side.
+- TERMINALDXE console loops closed (read this cycle):
+  TerminalConOutOutputString for(*WString; WString++)
+  increments in for-step so WIDE/NARROW continue
+  (:219-226) safe - contrast GraphicsConsole
+  TestString bug df3e59ab. AnsiTestString same
+  for-step shape (Ansi.c:61) safe. UnicodeToPcAnsi
+  table scan terminates at Unicode==0 sentinel
+  (:915). AnsiRawDataToUnicode while(!RawEmpty &&
+  !UnicodeFull) (Ansi.c:31): each iteration pops
+  one raw FIFO byte (progress per iteration),
+  input-path only (SimpleTextInOutSerial in
+  DXE.inc:16), fires on terminal input events,
+  not in pre-loader display output path; same
+  binary device-proven in SimpleFb FDs. Zero
+  new cause in Terminal path.
