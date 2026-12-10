@@ -7919,3 +7919,27 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   in own code. With cycles 74-77, every named
   pre-Display Binaries apriori driver now has a
   clean whole-file backedge census.
+- LIMITSDXE CENSUS (8304 insns, 75 backedges): 27
+  cmp-imm, 12 cmp-reg, 2 subs-counter, 1 test-and;
+  29 plain-b joins - ZERO conditional without
+  counter. DDRINFODXE CENSUS (6796 insns, 60
+  backedges): 20 cmp-imm, 11 cmp-reg, 1
+  subs-counter, 2 test-and; 24 plain-b joins -
+  ZERO conditional without counter. Both ours-only
+  apriori at device-proven slots (Limits 62,
+  DDRInfo 66 in SimpleFb FDs and cand9).
+  PILDXE CENSUS (20789 insns, 250 backedges): 75
+  cmp-imm, 43 cmp-reg, 35 subs-counter, 4
+  test-and; 2 probe suspects resolved false
+  positives: 0xd088 preceded by subs w4,w1,w7
+  (register counter, probe counted only imm
+  form), 0xd3a8 preceded by cmn w3,#1 (probe
+  missed cmn) in inflate loop advancing input
+  [x14],#1. CIPHERDXE CENSUS (9417 insns, 130
+  backedges): 47 cmp-imm, 22 cmp-reg, 7
+  subs-counter, 3 test-and; 4 probe suspects all
+  AES block loops with subs w1,#1 @0x5b50 /
+  subs x2,#0x10 @0x5e68,0x5ee4 / subs x2,#0x30
+  @0x5fcc just outside 14-insn window. No
+  counterless poll in any of the four; PIL/Cipher
+  off DisplayDxe entry tree regardless.
