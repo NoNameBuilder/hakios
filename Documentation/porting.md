@@ -202,6 +202,17 @@ feature named after the part and the wiring it expects (`touch-goodix`, `haptic-
   it and reads its touches, and `ft5x06_steps=N` stops the bring-up after its Nth step. The driver uploads no
   firmware: a chip with its own flash runs after a reset, one without (the display-and-touch chips, FT8719 and
   the like) does not. It has been run against a model only, not on a phone.
+- If its touch controller is **a Samsung SEC Y771** (a `sec,sec_ts` node: what Samsung phones of that
+  generation use, the Galaxy A71 among them): list `touch-sec-ts` and fill in `touch-i2c { }` -- the
+  bus's two pins, the address (0x48 on the A71), the interrupt, how many fingers (10) and the largest
+  coordinates (4096 x 4096). `dvdd` names the PMIC GPIO that feeds the chip, as SPMI slave shifted
+  left 8 and or'd with the GPIO's peripheral (`0x00c4` for the A71's PM6150 GPIO 4), and
+  `analog-enable` is the TLMM pin that switches AVDD on (gpio 56 on the A71). There is no reset pin:
+  the chip's power-on reset starts it when DVDD comes up. Start with `touchscreen=-1`, which reads
+  the chip's identity and changes nothing; then `touchscreen=1`, which raises DVDD and AVDD, sends
+  its sense-on command and reads its event stack. The driver uploads no firmware: the chip's own
+  flash holds it, so a chip in boot mode (0x10) is reported and not used. It has been run against a
+  model only, not on a phone.
 - If it has **the same part on other pins or another bus** and the driver has them in its code, the driver needs those made data. Move
   the constants into the board file and `board/board.h`, as the buttons' driver has its peripherals
   in `buttons { }`, the flashlight's in `torch { }`, the vibration motor's pins in `haptic { }` and the

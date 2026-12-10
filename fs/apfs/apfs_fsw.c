@@ -1043,7 +1043,8 @@ stream_fill(struct apfs_wvol *v, struct stream *s, uint64_t lblk, uint64_t want,
 	}
 	if (h.phys != 0) {
 		*phys = h.phys + (lblk * bs - h.logical) / bs;
-		*got = MIN(want, (h.logical + h.length) / bs - lblk);
+		/* (an extent ending inside this block still covers the block: a run of 0 would spin callers advancing by it) */
+		*got = MIN(want, MAX(1, (h.logical + h.length) / bs - lblk));
 		return 0;
 	}
 	hs = h.logical / bs;
@@ -1270,7 +1271,8 @@ apfs_fs_map(struct apfs_wvol *v, uint64_t id, uint64_t lblk, uint64_t want, bool
 			return err;
 		}
 		*pblk = e.phys == 0 ? 0 : e.phys + (lblk * bs - e.logical) / bs;
-		*run = MIN(want, (e.logical + e.length) / bs - lblk);
+		/* (an extent ending inside this block still covers the block: a run of 0 would spin callers advancing by it) */
+		*run = MIN(want, MAX(1, (e.logical + e.length) / bs - lblk));
 		return 0;
 	}
 	op_begin(v);

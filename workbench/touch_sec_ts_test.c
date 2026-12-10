@@ -1,0 +1,671 @@
+/*
+ * The driver of a Samsung SEC Y771 touch controller on I2C (drivers/board/sec_ts.c), run as it is
+ * against a model of the SoC's pins with the chip on two of them (i2c_device_model.h), its DVDD on a
+ * PMIC GPIO (stubbed through board/spmi.h) and its AVDD switch on a pin. The model is the chip's
+ * event stack as the vendor kernel's driver reads it, not the chip: it holds the driver to what the
+ * driver was written for.
+ *
+ * What is tested: nothing without the boot argument; a look (touchscreen=-1) reads the identity and
+ * powers and writes nothing; the bring-up's order (DVDD's five registers, then AVDD, then the chip);
+ * one finger down, moved and lifted with its exact positions; several fingers; an empty stack; an
+ * event that is not one and an overflow, both cleared; the two bus pins the other way round; a chip
+ * that stops answering; the run's end (hakios_sec_ts_quiesce()); and that the event stack is read
+ * only when the interrupt line is low, with a late assertion delivered within a tick and a stuck-high
+ * line still delivered by the 80 ms fallback.
+ *
+ *   touch_sec_ts_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ */
+#include <unistd.h>
+
+#include "fakekernel.h"
+
+/* the chip is on these pins of the model: the normal test phone's, and the reversed one answers here too */
+#define I2C_DEVICE_SDA          42
+#define I2C_DEVICE_SCL          43
+#define I2C_DEVICE_ADDRESS      0x48
+#include "i2c_device_model.h"
+
+extern char log_text[];
+
+static uint64_t real_ns(void) { return mach_absolute_time(); }
+
+/* ---- what the driver posts ------------------------------------------------------------------------- */
+
+static struct post { uint32_t type, finger, x, y; uint64_t t; } posted[512];
+static volatile unsigned posts;
+static pthread_mutex_t post_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void
+hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+{
+	pthread_mutex_lock(&post_lock);
+	if (posts < 512) {
+		posted[posts] = (struct post){ type, finger, x, y, real_ns() };
+	}
+	posts++;
+	pthread_mutex_unlock(&post_lock);
+}
+
+/* ---- the SPMI arbiter, in place of board/spmi.h ---------------------------------------------------- */
+
+#define HAKIOS_SPMI_H
+#define SPMI_ID_OF(map)                 (((map) >> 8) & 0xfff)
+#define SPMI_SAYS_DROPPED               "the transfer was dropped"
+#define SPMI_SAYS_NO_ANSWER             "nobody at that address"
+
+struct hakios_spmi {
+	uint32_t        system, channels;
+};
+
+static uint16_t dvdd_id = 0x00c4;
+static bool spmi_mapped = true, spmi_ours = true;
+static bool pmic_present = true, pmic_readback = true;
+static uint8_t pmic[256];
+static uint8_t pmic_written[16];
+static unsigned pmic_writes;
+static bool pmic_dropped;
+
+static void hakios_spmi_lock(void) { }
+static void hakios_spmi_unlock(void) { }
+
+static bool
+hakios_spmi_map(struct hakios_spmi *arb)
+{
+	if (!spmi_mapped) {
+		return false;
+	}
+	arb->system = 0;
+	arb->channels = 3;
+	return true;
+}
+
+static uint32_t
+hakios_spmi_channel_map(const struct hakios_spmi *arb __unused, uint32_t n)
+{
+	return n == 1 ? (uint32_t)dvdd_id << 8 : (uint32_t)(0x0010 + n) << 8;
+}
+
+static uint32_t
+hakios_spmi_channel_owner(const struct hakios_spmi *arb __unused, uint32_t n)
+{
+	return spmi_ours && n == 1 ? 0 : 1;
+}
+
+static vm_offset_t
+hakios_spmi_observer(const struct hakios_spmi *arb __unused, uint32_t n __unused)
+{
+	return 1;
+}
+
+static vm_offset_t
+hakios_spmi_map_write(const struct hakios_spmi *arb __unused, uint32_t n __unused)
+{
+	return 1;
+}
+
+static const char *
+hakios_spmi_write(vm_offset_t channel __unused, uint8_t reg, uint8_t value)
+{
+	if (pmic_dropped) {
+		return SPMI_SAYS_DROPPED;
+	}
+	if (!pmic_present) {
+		return SPMI_SAYS_NO_ANSWER;
+	}
+	if (pmic_writes < 16) {
+		pmic_written[pmic_writes++] = reg;
+	}
+	pmic[reg] = value;
+	return NULL;
+}
+
+static const char *
+hakios_spmi_read(vm_offset_t channel __unused, uint8_t reg, uint8_t *bytes, uint32_t count)
+{
+	if (!pmic_present) {
+		return SPMI_SAYS_NO_ANSWER;
+	}
+	if (count != 1) {
+		return "the test reads one register";
+	}
+	bytes[0] = pmic_readback ? pmic[reg] : 0;
+	return NULL;
+}
+
+/* ---- the chip ---------------------------------------------------------------------------------------- */
+
+#define REG_ID          0x52
+#define REG_BOOT        0x55
+#define REG_EVENT       0x60
+
+static uint8_t staged[64][16];
+static volatile unsigned staged_events;         /* how many 16-byte events the chip has for the next read */
+static volatile unsigned staged_bytes;          /* how many of their bytes have been read */
+static bool hung;                               /* it stops acknowledging */
+static volatile unsigned event_bytes;           /* bytes of the event stack read (16 to a read) */
+
+static void
+note_write(uint8_t reg __unused, uint8_t value __unused)
+{
+}
+
+static uint8_t
+chip_read(uint8_t reg)
+{
+	unsigned at, events;
+
+	if (reg != REG_EVENT) {
+		return device.reg[reg];
+	}
+	event_bytes++;
+	events = staged_events;
+	at = staged_bytes;
+	if (at / 16 >= events) {
+		return 0;                               /* (the stack is empty) */
+	}
+	staged_bytes = at + 1;
+	return staged[at / 16][at % 16];
+}
+
+#define ACTION_PRESS    1
+#define ACTION_MOVE     2
+#define ACTION_RELEASE  3
+
+/* the next event the chip gives: a coordinate one, its finger numbered from 1, `left' more behind it */
+static void
+event(unsigned finger, unsigned action, unsigned x, unsigned y, unsigned left)
+{
+	uint8_t *e;
+
+	if (staged_events >= 64) {
+		return;
+	}
+	e = staged[staged_events++];
+	memset(e, 0, 16);
+	e[0] = (uint8_t)((finger & 0xf) << 2 | (action & 3) << 6);
+	e[1] = (uint8_t)(x >> 4);
+	e[2] = (uint8_t)(y >> 4);
+	e[3] = (uint8_t)((x & 0xf) << 4 | (y & 0xf));
+	e[7] = (uint8_t)(left & 0x1f);
+}
+
+/* the same, with the type of touch its bytes 6 and 7 carry (sec_ts_event_coordinate's ttype: 0 normal, 3 glove, 5 palm, 8 jig) */
+static void
+event_typed(unsigned finger, unsigned action, unsigned x, unsigned y, unsigned left, unsigned type)
+{
+	event(finger, action, x, y, left);
+	if (staged_events == 0) {
+		return;
+	}
+	staged[staged_events - 1][6] = (uint8_t)((((type >> 2) & 3) << 6) | (staged[staged_events - 1][6] & 0x3f));
+	staged[staged_events - 1][7] = (uint8_t)(((type & 3) << 6) | (staged[staged_events - 1][7] & 0x3f));
+}
+
+static void
+empty(void)
+{
+	staged_events = 0;
+	staged_bytes = 0;               /* (a read of it gives zeros) */
+}
+
+static unsigned
+scaled(unsigned raw, unsigned most)
+{
+	return raw * 65535 / most;
+}
+
+/* ---- the driver's own surfaces ----------------------------------------------------------------------- */
+
+uint32_t
+hakios_test_rd(vm_offset_t address)
+{
+	i2c_device_looked_at(address);
+	return tlmm_model_rd(address);
+}
+
+void
+hakios_test_wr(vm_offset_t address, uint32_t value)
+{
+	tlmm_model_wr(address, value);
+}
+
+static unsigned mappings;
+vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { mappings++; return phys; }
+vm_offset_t ml_io_map_wcomb(vm_offset_t phys, vm_size_t size __unused) { mappings++; return phys; }
+
+void hakios_sec_ts_init(void);
+void hakios_sec_ts_quiesce(void) __attribute__((weak));
+
+#pragma GCC diagnostic ignored "-Wformat"
+#define KERNEL 1
+#define HAKIOS_MMIO_TEST 1
+#include "board/board.c"
+#include "board/sec_ts.c"
+
+static int failures;
+#define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
+	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
+#define WAIT_FOR(cond, ms) do { for (int waited_ = 0; !(cond) && waited_ < (ms); waited_ += 2) usleep(2000); } while (0)
+
+/* ---- a phone ----------------------------------------------------------------------------------------- */
+
+#define BUS_AS_FOUND    (1u << 2)               /* the pins as the firmware leaves the serial engine's */
+#define INPUT_AS_FOUND  (1u)                    /* an input, pulled down */
+#define AVDD_AS_FOUND   (1u)                    /* the analog supply's switch: an input, pulled down (off) */
+
+static uint32_t cfg_found[PINS], io_found[PINS];
+static unsigned avdd_pin, int_pin;
+
+static void
+phone(const char *name)
+{
+	const struct hakios_board *b;
+
+	board = name;
+	fake_delay_divisor = 100;
+	b = hakios_board();
+	CHECK(b != NULL, "the test phone %s is in the generated table", name);
+	if (b == NULL) {
+		return;
+	}
+	tlmm_model_at(b->pins.tlmm);
+	avdd_pin = (unsigned)b->touch_i2c.analog_enable;
+	int_pin = (unsigned)b->touch_i2c.interrupt;
+	model.cfg[I2C_DEVICE_SDA] = model.cfg[I2C_DEVICE_SCL] = BUS_AS_FOUND;
+	model.cfg[b->touch_i2c.interrupt] = INPUT_AS_FOUND;
+	model.cfg[avdd_pin] = AVDD_AS_FOUND;
+	memcpy(cfg_found, model.cfg, sizeof(cfg_found));
+	memcpy(io_found, model.io, sizeof(io_found));
+	memset(device.reg, 0, sizeof(device.reg));
+	device.reg[REG_ID] = 0x01;
+	device.reg[REG_ID + 1] = 0x02;
+	device.reg[REG_ID + 2] = 0x03;
+	device.reg[REG_BOOT] = 0x20;
+	device.read = chip_read;
+	device.written = note_write;
+	device.streams = true;
+	device.stream_register = REG_EVENT;
+	device.absent = false;
+	device.was_sda = device.was_scl = true;
+	model.after_write = changed;             /* (the chip sees the pins move, and answers on them) */
+	hung = false;
+	staged_events = 0;
+	staged_bytes = 0;
+	event_bytes = 0;
+	model.input[int_pin] = false;       /* (the line low: a report waits, as the old scenarios stage them) */
+	pmic_writes = 0;
+	memset(pmic, 0, sizeof(pmic));
+	pmic_present = true;
+	pmic_dropped = false;
+	lines();
+	empty();
+}
+
+static void
+no_posts(const char *when)
+{
+	usleep(30000);
+	CHECK(posts == 0, "%s: %u posts", when, posts);
+}
+
+static void
+pin_as_found(const char *when, unsigned pin)
+{
+	CHECK(model.cfg[pin] == cfg_found[pin] && (model.io[pin] & 2) == (io_found[pin] & 2),
+	    "%s: gpio%u is %#x/%#x, was found %#x/%#x", when, pin, model.cfg[pin], model.io[pin], cfg_found[pin], io_found[pin]);
+}
+
+static void
+start(const char *arguments)
+{
+	boot_args = arguments;
+	posts = 0;
+	hakios_sec_ts_init();
+}
+
+/* the driver started, after the test has put what it wants on the chip's event stack */
+static void
+begin(void)
+{
+	start("touchscreen=1");
+	WAIT_FOR(logged("touch screen ready") || logged("touch screen unavailable"), 5000);
+	CHECK(logged("touch screen ready"), "the chip brought up: %s", log_text);
+}
+
+static void
+stage_one_finger(void)
+{
+	event(1, ACTION_PRESS, 540, 1170, 2);   /* (all three in one poll, its counts saying so) */
+	event(1, ACTION_MOVE, 600, 1300, 1);
+	event(1, ACTION_RELEASE, 700, 1500, 0);
+}
+
+/* what is outside on the interrupt pin: high says no report waits, low says one does */
+static void
+int_line(bool high)
+{
+	model.input[int_pin] = high;
+}
+
+/* the five registers, in the order board/sec_ts.c writes them */
+static void
+dvdd_raised(void)
+{
+	static const uint8_t order[5] = { 0x41, 0x42, 0x45, 0x40, 0x46 };
+
+	CHECK(pmic_writes == 5, "the DVDD GPIO took %u writes", pmic_writes);
+	for (unsigned i = 0; i < pmic_writes && i < 5; i++) {
+		CHECK(pmic_written[i] == order[i], "write %u is register %#x", i, pmic_written[i]);
+	}
+	CHECK(pmic[0x40] == 0x11 && pmic[0x46] == 0x80, "the GPIO is an output, high, enabled (%#x, %#x)", pmic[0x40], pmic[0x46]);
+}
+
+static void
+quiesce(void)
+{
+	void (*volatile put_away)(void) = hakios_sec_ts_quiesce;
+
+	CHECK(put_away != NULL, "the driver has nothing for the run's end");
+	if (put_away == NULL) {
+		return;
+	}
+	put_away();
+}
+
+/* the post numbered n (from 0) is that one */
+static void
+post_is(unsigned n, uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+{
+	struct post p;
+	unsigned count;
+
+	pthread_mutex_lock(&post_lock);
+	p = n < posts ? posted[n] : (struct post){ 0 };
+	count = posts;
+	pthread_mutex_unlock(&post_lock);
+	CHECK(n < count, "post %u is there (%u posted)", n, count);
+	CHECK(p.type == type && p.finger == finger && p.x == x && p.y == y,
+	    "post %u is %u/%u at %u,%u, not %u/%u at %u,%u", n, p.type, p.finger, p.x, p.y, type, finger, x, y);
+}
+
+/* ---- the scenarios ----------------------------------------------------------------------------------- */
+
+static int
+nothing_without_the_boot_argument(void)
+{
+	phone("phone-sec");
+	start("");
+	no_posts("no boot argument");
+	CHECK(!logged("sec_ts: touch screen ready"), "nothing was started");
+	CHECK(device.starts == 0 && model.writes == 0 && pmic_writes == 0, "nothing was read or written");
+	return failures != 0;
+}
+
+static int
+a_look_reads_and_powers_nothing(void)
+{
+	phone("phone-sec");
+	start("touchscreen=-1");
+	WAIT_FOR(logged("sec_ts: the chip at 0x48 answers"), 3000);
+	CHECK(logged("sec_ts: the chip at 0x48 answers"), "the identity was read: %s", log_text);
+	CHECK(device.starts != 0 && device.stops != 0, "the bus was used (%u starts, %u stops)", device.starts, device.stops);
+	CHECK(pmic_writes == 0 && device.writes == 0, "nothing was written (%u PMIC writes, %u register writes)", pmic_writes, device.writes);
+	CHECK(model.cfg[avdd_pin] == AVDD_AS_FOUND, "the analog supply's switch was not driven");
+	quiesce();                              /* (nothing was powered, so nothing of the pins is written) */
+	CHECK(pmic_writes == 0, "%u PMIC writes in a look", pmic_writes);
+	pin_as_found("the analog supply's switch", avdd_pin);
+	return failures != 0;
+}
+
+static int
+ready_powers_and_reads_a_finger(void)
+{
+	static const struct { unsigned x, y; } path[] = { { 540, 1170 }, { 600, 1300 }, { 700, 1500 } };
+
+	phone("phone-sec");
+	stage_one_finger();
+	begin();
+	dvdd_raised();
+	CHECK((model.cfg[avdd_pin] & (1u << 9)) && (model.io[avdd_pin] & 2), "the analog supply's switch (gpio%u) is high", avdd_pin);
+	CHECK(logged("its boot status is 0x20"), "the chip's firmware runs: %s", log_text);
+
+	event(1, ACTION_PRESS, path[0].x, path[0].y, 2);        /* (all three in one poll, its counts saying so) */
+	event(1, ACTION_MOVE, path[1].x, path[1].y, 1);
+	event(1, ACTION_RELEASE, path[2].x, path[2].y, 0);
+	WAIT_FOR(posts >= 3, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(path[0].x, 4096), scaled(path[0].y, 4096));
+	post_is(1, HAKIOS_TOUCH_MOVE, 0, scaled(path[1].x, 4096), scaled(path[1].y, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(path[2].x, 4096), scaled(path[2].y, 4096));
+	quiesce();
+	pin_as_found("the analog supply's switch", avdd_pin);
+	CHECK(pmic[0x46] == 0x00 && pmic[0x40] == 0x10, "the DVDD GPIO is off again (%#x, %#x)", pmic[0x40], pmic[0x46]);
+	return failures != 0;
+}
+
+static int
+several_fingers(void)
+{
+	phone("phone-sec");
+	event(2, ACTION_PRESS, 100, 200, 2);
+	event(7, ACTION_PRESS, 1000, 2000, 1);
+	event(7, ACTION_RELEASE, 1000, 2000, 0);
+	begin();
+	WAIT_FOR(posts >= 3, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 1, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_DOWN, 6, scaled(1000, 4096), scaled(2000, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 6, scaled(1000, 4096), scaled(2000, 4096));
+	return failures != 0;
+}
+
+static int
+a_lift_is_a_lift_of_any_type(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 100, 200, 3);
+	event(1, ACTION_MOVE, 110, 210, 2);
+	event_typed(2, ACTION_PRESS, 300, 400, 1, 8);    /* (a jig: not a finger) */
+	event_typed(1, ACTION_RELEASE, 130, 230, 0, 5);  /* (the finger that was down lifts, naming a palm) */
+	begin();
+	WAIT_FOR(posts >= 3, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_MOVE, 0, scaled(110, 4096), scaled(210, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(130, 4096), scaled(230, 4096));
+	CHECK(posts == 3, "%u posts: the jig was not a finger", posts);
+	return failures != 0;
+}
+
+static int
+the_run_ends_during_bring_up(void)
+{
+	phone("phone-sec");
+	device.absent = true;                   /* (the identity never comes: the bring-up is still trying) */
+	start("touchscreen=1");
+	WAIT_FOR(logged("DVDD GPIO") || logged("touch screen unavailable"), 3000);
+	quiesce();                              /* (while the supplies are up and the chip is being asked) */
+	WAIT_FOR(logged("touch screen unavailable"), 4000);
+	CHECK(logged("touch screen unavailable"), "the thread ended: %s", log_text);
+	CHECK(pmic[0x46] == 0x00 && pmic[0x40] == 0x10, "the DVDD GPIO is off again (%#x, %#x)", pmic[0x40], pmic[0x46]);
+	pin_as_found("the analog supply's switch", avdd_pin);
+	return failures != 0;
+}
+
+static int
+an_empty_stack_posts_nothing(void)
+{
+	phone("phone-sec");
+	begin();
+	usleep(60000);
+	CHECK(posts == 0, "%u posts from an empty stack", posts);
+	CHECK(logged("touch screen ready"), "still ready");
+	return failures != 0;
+}
+
+static int
+an_invalid_event_clears_the_stack(void)
+{
+	phone("phone-sec");
+	staged[0][0] = 0x03;                    /* (both low bits set: not a report) */
+	staged_events = 1;
+	begin();
+	WAIT_FOR(logged("an event that is not one"), 3000);
+	CHECK(logged("an event that is not one"), "said: %s", log_text);
+	CHECK(logged("the stack is cleared"), "the stack was cleared: %s", log_text);
+	CHECK(posts == 0, "%u posts", posts);
+	return failures != 0;
+}
+
+static int
+an_overflow_clears_the_stack(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 540, 1170, 31);  /* (32 waiting: one more than the stack holds) */
+	begin();
+	WAIT_FOR(logged("the stack overflowed"), 3000);
+	CHECK(logged("events waiting: the stack overflowed; cleared"), "said: %s", log_text);
+	CHECK(posts == 0, "%u posts", posts);
+	return failures != 0;
+}
+
+static int
+the_pins_the_other_way_round(void)
+{
+	phone("phone-sec-swapped");
+	event(1, ACTION_PRESS, 123, 456, 0);
+	begin();
+	CHECK(logged("trying them the other way round"), "the swap was said: %s", log_text);
+	WAIT_FOR(posts >= 1, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(123, 4096), scaled(456, 4096));
+	quiesce();
+	pin_as_found("one of the bus's lines", I2C_DEVICE_SDA);
+	pin_as_found("the other of the bus's lines", I2C_DEVICE_SCL);
+	return failures != 0;
+}
+
+static int
+a_chip_that_stops_answering(void)
+{
+	phone("phone-sec");
+	begin();
+	device.absent = true;
+	WAIT_FOR(logged("reads in a row failed: the polling ends"), 4000);
+	CHECK(logged("reads in a row failed: the polling ends"), "the polling ended: %s", log_text);
+	CHECK(!logged("sec_ts: touch screen unavailable"), "the chip was not declared absent by a short silence");
+	quiesce();
+	return failures != 0;
+}
+
+static int
+the_bus_is_given_back_at_the_end(void)
+{
+	phone("phone-sec");
+	begin();
+	quiesce();
+	CHECK(logged("sec_ts: at the run's end"), "the run's end said: %s", log_text);
+	CHECK(device.driven_high == 0, "the bus's lines were never driven high (%u)", device.driven_high);
+	CHECK(model.elsewhere == 0, "%u accesses outside the pins' registers", model.elsewhere);
+	pin_as_found("the bus's data line", I2C_DEVICE_SDA);
+	pin_as_found("the bus's clock line", I2C_DEVICE_SCL);
+	return failures != 0;
+}
+
+static int
+an_idle_high_line_reads_no_events(void)
+{
+	unsigned before;
+
+	phone("phone-sec");
+	fake_delay_divisor = 1;         /* (this scenario counts in the driver's own milliseconds) */
+	int_line(true);
+	begin();
+	before = event_bytes;
+	usleep(40000);                  /* (some 5 ticks, before the first fallback tick) */
+	CHECK(posts == 0, "%u posts with the line high", posts);
+	CHECK(event_bytes == before, "%u event bytes read while the line stayed high", event_bytes - before);
+	usleep(200000);                 /* (240 ms in all: the fallback ticks alone read, not every tick) */
+	CHECK(event_bytes > before && event_bytes - before <= 5 * 16,
+	    "%u event bytes in 240 ms idle (the 80 ms fallback alone, not the 125/s poll)", event_bytes - before);
+	CHECK(posts == 0, "%u posts from an empty stack", posts);
+	return failures != 0;
+}
+
+static int
+a_late_line_delivers_within_a_tick(void)
+{
+	uint64_t asserted;
+
+	phone("phone-sec");
+	fake_delay_divisor = 1;         /* (this scenario counts in the driver's own milliseconds) */
+	int_line(true);
+	begin();
+	event(1, ACTION_PRESS, 540, 1170, 0);
+	usleep(24000);                  /* (staged but not read: the line is high and no fallback is due yet) */
+	CHECK(posts == 0, "%u posts while the line was still high", posts);
+	asserted = real_ns();
+	int_line(false);
+	WAIT_FOR(posts >= 1, 500);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+	if (posts >= 1) {
+		CHECK(posted[0].t >= asserted && posted[0].t - asserted <= 40000000ULL, "delivered %llu ms after the line went low (one 8 ms tick, plus the read)",
+		    (unsigned long long)((posted[0].t - asserted) / 1000000));
+	}
+	return failures != 0;
+}
+
+static int
+a_stuck_high_line_still_delivers_on_the_fallback(void)
+{
+	uint64_t staged_at;
+
+	phone("phone-sec");
+	fake_delay_divisor = 1;         /* (this scenario counts in the driver's own milliseconds) */
+	int_line(true);
+	begin();
+	staged_at = real_ns();
+	event(1, ACTION_PRESS, 540, 1170, 0);   /* (the line never goes low) */
+	WAIT_FOR(posts >= 1, 500);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+	CHECK(model.input[int_pin], "the line stayed high");
+	if (posts >= 1) {
+		CHECK(posted[0].t >= staged_at && posted[0].t - staged_at <= 160000000ULL, "delivered %llu ms after staging (the 80 ms fallback, plus slack)",
+		    (unsigned long long)((posted[0].t - staged_at) / 1000000));
+	}
+	return failures != 0;
+}
+
+static const struct { const char *name; int (*run)(void); } scenarios[] = {
+	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
+	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
+	{ "ready_powers_and_reads_a_finger", ready_powers_and_reads_a_finger },
+	{ "several_fingers", several_fingers },
+	{ "a_lift_is_a_lift_of_any_type", a_lift_is_a_lift_of_any_type },
+	{ "the_run_ends_during_bring_up", the_run_ends_during_bring_up },
+	{ "an_empty_stack_posts_nothing", an_empty_stack_posts_nothing },
+	{ "an_invalid_event_clears_the_stack", an_invalid_event_clears_the_stack },
+	{ "an_overflow_clears_the_stack", an_overflow_clears_the_stack },
+	{ "the_pins_the_other_way_round", the_pins_the_other_way_round },
+	{ "a_chip_that_stops_answering", a_chip_that_stops_answering },
+	{ "the_bus_is_given_back_at_the_end", the_bus_is_given_back_at_the_end },
+	{ "an_idle_high_line_reads_no_events", an_idle_high_line_reads_no_events },
+	{ "a_late_line_delivers_within_a_tick", a_late_line_delivers_within_a_tick },
+	{ "a_stuck_high_line_still_delivers_on_the_fallback", a_stuck_high_line_still_delivers_on_the_fallback },
+};
+
+int
+main(int argc, char **argv)
+{
+	const char *wanted = argc > 1 ? argv[1] : NULL;
+
+	if (wanted == NULL) {
+		for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
+			puts(scenarios[i].name);
+		}
+		return 0;
+	}
+	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
+		if (strcmp(scenarios[i].name, wanted) == 0) {
+			return scenarios[i].run();
+		}
+	}
+	fprintf(stderr, "no scenario %s\n", wanted);
+	return 2;
+}

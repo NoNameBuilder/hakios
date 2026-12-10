@@ -27,7 +27,7 @@ main(int argc, char **argv, char **envp)
 	if (fd > 2) {
 		close(fd);
 	}
-	printf("\n=== stage0dsu: the system volume from the phone's storage (/dev/ufs_dsu) ===\n");
+	printf("\nstage0dsu: the system volume from the phone's storage (/dev/ufs_dsu)\n");
 	/* (the node is made before the first process runs; a few tries in case it is not there yet) */
 	for (tries = 0; tries < 50; tries++) {
 		if (mount("apfs", "/flash", MNT_RDONLY, (void *)"/dev/ufs_dsu") == 0) {

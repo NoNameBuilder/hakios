@@ -36,6 +36,7 @@ import binascii
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -73,7 +74,19 @@ def load_identity():
     except OSError:
         sys.exit(f'darwin-write: no {path}: which partition darwin is on this phone is written there when the '
                  f'port is set up (lun, partition, first, last, type, unique, node)')
-    return (d['lun'], d['partition'], d['first'], d['last'], d['type'].upper(), d['unique'].upper(), d['node'])
+    try:
+        lun, partn, first, last = d['lun'], d['partition'], d['first'], d['last']
+        typ, uniq, node = d['type'].upper(), d['unique'].upper(), d['node']
+    except (KeyError, AttributeError):
+        sys.exit(f'darwin-write: {path} does not hold a whole darwin identity '
+                 f'(lun, partition, first, last, type, unique, node)')
+    # node and the unit name from it go into shell commands on the phone: refuse anything that is not a plain device path number-shaped identity
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (lun, partn, first, last)) or \
+            not re.fullmatch(r'[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}', typ) or \
+            not re.fullmatch(r'[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}', uniq) or \
+            not isinstance(node, str) or not re.fullmatch(r'/dev/block/[A-Za-z0-9]+', node):
+        sys.exit(f'darwin-write: {path} is not sane darwin identity data (plain numbers, GUIDs and a /dev/block/... node expected)')
+    return lun, partn, first, last, typ, uniq, node
 
 
 LUN, PARTN, FIRST, LAST, TYPE, UNIQUE, NODE = load_identity()
@@ -116,6 +129,9 @@ def check_gpt(raw):
         return ['no GPT header at LBA 1']
     hsize = struct.unpack_from('<I', hdr, 12)[0]
     hcrc = struct.unpack_from('<I', hdr, 16)[0]
+    if hsize < 92 or hsize > BS:   # a GPT header is at least the fields through offset 92, at most one block here
+        bad.append('GPT header size %d implausible' % hsize)
+        hsize = 92
     h = bytearray(hdr[:hsize])
     h[16:20] = b'\0\0\0\0'
     if binascii.crc32(bytes(h)) & 0xffffffff != hcrc:
@@ -174,12 +190,23 @@ echo "ss=$(blockdev --getss %(unitdev)s)"
     lun = facts.get('lun', '')
     if 'ufshc' not in lun or not lun.endswith(':%d' % LUN):
         bad.append('%s is %r, not logical unit %d of the UFS controller' % (UNIT_NAME, lun, LUN))
-    # the GPT: LBA 1 (header) and the table after it (64 entries of 128 bytes: LBA 2..3)
-    raw = phone_bytes('dd if=%s bs=%d skip=1 count=3 2>/dev/null' % (UNIT, BS))
-    if len(raw) != 3 * BS:
-        bad.append('read %d bytes of the GPT, not %d' % (len(raw), 3 * BS))
+    # the GPT: the header at LBA 1 says where its table is and how big it is, and the table is
+    # read to that size (128 entries of 128 bytes is 4 blocks, not the 2 a fixed 3-block read
+    # holds -- check_gpt then re-checks every field and both CRCs before anything is trusted)
+    hdr = phone_bytes('dd if=%s bs=%d skip=1 count=1 2>/dev/null' % (UNIT, BS))
+    if len(hdr) != BS or hdr[:8] != b'EFI PART':
+        bad.append('read %d bytes of the GPT header, not %d (or no GPT header there)' % (len(hdr), BS))
     else:
-        bad += check_gpt(raw)
+        ent_lba, n, esize = struct.unpack_from('<QII', hdr, 72)
+        need = (n * esize + BS - 1) // BS if 0 < n <= 4096 and 32 <= esize <= 4096 and ent_lba <= 1024 else 0
+        if need == 0:
+            bad.append('GPT header names an implausible table (LBA %d, %d entries of %d)' % (ent_lba, n, esize))
+        else:
+            table = phone_bytes('dd if=%s bs=%d skip=%d count=%d 2>/dev/null' % (UNIT, BS, ent_lba, need))
+            if len(table) != need * BS:
+                bad.append('read %d bytes of the GPT table, not %d' % (len(table), need * BS))
+            else:
+                bad += check_gpt(hdr + table)
     if bad:
         raise Refused('darwin is not what it was: ' + '; '.join(bad))
     return 'darwin is %s, entry %d of logical unit %d, LBA %d..%d (%d blocks of %d), %s, %s' % (
@@ -198,7 +225,7 @@ def blocks_ok(block, count):
 
 
 def number(s):
-    if not s.isdigit():
+    if not s or any(c < '0' or c > '9' for c in s):   # ASCII digits only (isdigit takes Unicode ones, int takes '_' separators)
         raise Refused('%r is not a block number' % s)
     return int(s)
 
@@ -323,9 +350,22 @@ def cmd_selftest():
             log('selftest: block %r was NOT refused' % s)
         except Refused as e:
             log('selftest: block %r refused: %s' % (s, e))
-    raw = phone_bytes('dd if=%s bs=%d skip=1 count=3 2>/dev/null' % (UNIT, BS))
-    log('selftest: the GPT read now: %s' % ('; '.join(check_gpt(raw)) or 'darwin as it was'))
-    ok &= not check_gpt(raw)
+    # read the GPT the way identity() does: header first, then the table to the header's own size
+    hdr = phone_bytes('dd if=%s bs=%d skip=1 count=1 2>/dev/null' % (UNIT, BS))
+    raw = b''
+    if len(hdr) == BS and hdr[:8] == b'EFI PART':
+        ent_lba, n, esize = struct.unpack_from('<QII', hdr, 72)
+        need = (n * esize + BS - 1) // BS if 0 < n <= 4096 and 32 <= esize <= 4096 and ent_lba <= 1024 else 0
+        if need:
+            table = phone_bytes('dd if=%s bs=%d skip=%d count=%d 2>/dev/null' % (UNIT, BS, ent_lba, need))
+            if len(table) == need * BS:
+                raw = hdr + table
+    problems = check_gpt(raw) if raw else ['GPT not read as identity() reads it']
+    log('selftest: the GPT read now: %s' % ('; '.join(problems) or 'darwin as it was'))
+    ok &= not problems
+    if not raw:
+        log('selftest: FAILED')
+        return ok
     # the same GPT changed in one place at a time: each must be refused
     def entry_off(field):
         return BS + (PARTN - 1) * 128 + field

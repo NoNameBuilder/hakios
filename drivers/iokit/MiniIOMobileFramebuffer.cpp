@@ -173,6 +173,20 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 0);
  */
 static TUNABLE(uint32_t, gDoubleBuffer, "fb_double", 0);
 /*
+ * Boot-arg fb_clean=0: turn off the cache clean after a frame is written to the boot framebuffer.
+ * That framebuffer is normal DRAM mapped cacheable inner-write-back (initialize_screen), and the
+ * panel reads DRAM: lines this driver leaves dirty reach it only as the cache evicts them, a
+ * ~1 fps smear with the kernel text console's already-cleaned text showing through (Galaxy A71,
+ * cand19). The text console cleans its own writes; the presenter must clean its. On by default.
+ * ponytail: a whole-frame sweep per swap; track the written rows instead if profiling ever shows it.
+ */
+static TUNABLE(uint32_t, gFbClean, "fb_clean", 1);
+/*
+ * Boot-arg fb_direct=1 (experiment): a whole frame of more than one layer is drawn straight to
+ * fBase, with no compose buffer in RAM. Off by default; see the gate in show().
+ */
+static TUNABLE(uint32_t, gDirect, "fb_direct", 0);
+/*
  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
  * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
  * to 10 (the phone, 15 October; fb_threads=1 is how it was).
@@ -448,6 +462,21 @@ dimPixel(uint32_t pixel, uint32_t dim)
 	return rb | ga;
 }
 
+/* The boot framebuffer, written above, out of the caches to the memory the panel reads (fb_clean). */
+static void
+fbClean(const uint8_t * base, size_t bytes)
+{
+#if defined(__arm64__) || defined(__aarch64__)
+	for (uintptr_t line = (uintptr_t) base & ~(uintptr_t) 63; line < (uintptr_t) base + bytes; line += 64) {
+		__asm__ volatile ("dc cvac, %0" : : "r" (line) : "memory");
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+#else
+	(void) base;
+	(void) bytes;
+#endif
+}
+
 /* Rows from the copy in memory to the panel: as they are, or darkened (aligned 32-bit stores only). */
 static void
 toPanel(uint8_t * to, const uint8_t * from, size_t bytes)
@@ -613,6 +642,7 @@ public:
 	static void presenterMain(void * self, wait_result_t result);
 	void reportFrameTimes(void);
 	void drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
+	void hakiosGlyph(unsigned stage);
 	bool drawYUV(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
 	void drawRows(const struct RowJob * job, int32_t y0, int32_t y1, uint32_t * blendRow);
 	void drawShare(const struct RowJob * job, unsigned share, uint32_t * blendRow);
@@ -651,6 +681,14 @@ private:
 };
 
 OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
+
+/* backboardd looks up the framebuffer by provider class AppleH1CLCD, then AppleM2CLCD. */
+class AppleM2CLCD : public IOMobileFramebuffer
+{
+	OSDeclareDefaultStructors(AppleM2CLCD);
+};
+
+OSDefineMetaClassAndStructors(AppleM2CLCD, IOMobileFramebuffer);
 
 static IOMobileFramebuffer * gLightFramebuffer;      /* (backend soft) whom a new light is shown by */
 
@@ -992,6 +1030,11 @@ IOMobileFramebuffer::flipStart(void)
 	fPending = FLIP_NONE;
 	if (!gFlip || board == NULL || board->display.scanout_pipe == 0 || board->display.ctl0 == 0 || board->display.flip_region == 0 ||
 	    vinfo.v_physaddr == 0) {
+		IOLog("MiniIOMobileFramebuffer: flipping: off (fb_flip %u, board %p, pipe %#x, ctl %#x, region %#x, "
+		    "the framebuffer's physical address %#llx)\n",
+		    gFlip, (void *) board, board != NULL ? board->display.scanout_pipe : 0,
+		    board != NULL ? board->display.ctl0 : 0, board != NULL ? board->display.flip_region : 0,
+		    (unsigned long long) vinfo.v_physaddr);
 		return;
 	}
 	/* the display block's registers have a clock only once it is turned on (the firmware takes it away: a read of the
@@ -1013,8 +1056,12 @@ IOMobileFramebuffer::flipStart(void)
 	fPipePhys = board->display.scanout_pipe;
 	fCtlPhys = board->display.ctl0;
 	fIntfPhys = board->display.intf;
-	/* (the interface's number in CTL_INTF_FLUSH: DPU 7's interfaces 0x1000 apart from 0x34000 in the display block) */
-	fIntfIndex = (board->display.intf & 0xfffff) >= 0x34000 ? ((board->display.intf & 0xfffff) - 0x34000) >> 12 : 1;
+	/* the interface's bit in CTL_INTF_FLUSH, board-named and measured (A71: hardware-baseline.md, "Display intf flush bit") */
+	fIntfIndex = board->display.intf_flush_bit;
+	if (fIntfIndex > 31) {
+		IOLog("MiniIOMobileFramebuffer: flipping: the interface's flush bit (%u) is unmeasured: off\n", fIntfIndex);
+		return;
+	}
 	if (fPipeRegs == NULL || fCtlRegs == NULL) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the pipe's or the control path's registers not mapped: off\n");
 		return;
@@ -1022,11 +1069,20 @@ IOMobileFramebuffer::flipStart(void)
 	{
 		hakios_mmio_watch("the scanout pipe's SRC0_ADDR", fPipePhys + SSPP_SRC0_ADDR);
 		const uint32_t fetched = fPipeRegs[SSPP_SRC0_ADDR / 4];
-		hakios_mmio_watch(NULL, 0);
 
 		if (fetched != (uint32_t) vinfo.v_physaddr) {
-			IOLog("MiniIOMobileFramebuffer: flipping: the pipe at %#x fetches %#x, not the framebuffer at %#llx: off\n",
+			IOLog("MiniIOMobileFramebuffer: flipping: the pipe at %#x fetches %#x, not the framebuffer at %#llx\n",
 			    board->display.scanout_pipe, fetched, (unsigned long long) vinfo.v_physaddr);
+		}
+		__builtin_arm_dsb(0xf);
+		fPipeRegs[SSPP_SRC0_ADDR / 4] = (uint32_t) vinfo.v_physaddr;
+		__builtin_arm_dsb(0xf);
+		const uint32_t now = fPipeRegs[SSPP_SRC0_ADDR / 4];
+		hakios_mmio_watch(NULL, 0);
+
+		if (now != (uint32_t) vinfo.v_physaddr) {
+			IOLog("MiniIOMobileFramebuffer: flipping: the pipe at %#x fetches %#x, not the framebuffer at %#llx: off\n",
+			    board->display.scanout_pipe, now, (unsigned long long) vinfo.v_physaddr);
 			return;
 		}
 	}
@@ -2221,6 +2277,42 @@ IOMobileFramebuffer::presenter(void)
 	}
 }
 
+/*
+ * cand45 first-frame stall glyphs: a 24x24 block at the top row, x = stage*32 (stage 1..4:
+ * red, green, blue, white; pixel 0xAARRGGBB as drawYUV writes). Written to fBase (the boot
+ * framebuffer the panel reads) and, when there is one, fBackBuffer, so the copyBackBuffer()
+ * after drawLayer() does not erase the after-draw glyph. Caller holds fLock; no allocs.
+ */
+void
+IOMobileFramebuffer::hakiosGlyph(unsigned stage)
+{
+	static const uint32_t colours[4] = { 0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu };
+	static const char hakios_glyph_1[] = "hakios_glyph_1";
+	static const char hakios_glyph_2[] = "hakios_glyph_2";
+	static const char hakios_glyph_3[] = "hakios_glyph_3";
+	static const char hakios_glyph_4[] = "hakios_glyph_4";
+	static volatile char hakiosGlyphSink;
+	const char *tag = stage == 1 ? hakios_glyph_1 : stage == 2 ? hakios_glyph_2 : stage == 3 ? hakios_glyph_3 : hakios_glyph_4;
+	uint32_t x = stage * 32u;
+
+	hakiosGlyphSink = tag[0];
+	if (stage == 0 || stage > 4 || fBase == NULL || fRowBytes < fPanelWidth * 4u || x + 24u > fPanelWidth || fPanelHeight < 24u) {
+		return;
+	}
+	for (uint32_t y = 0; y < 24u; y++) {
+		uint32_t * row = (uint32_t *) (fBase + (size_t) y * fRowBytes) + x;
+		uint32_t * to = fBackBuffer != NULL && fBackBuffer != fBase ? (uint32_t *) (fBackBuffer + (size_t) y * fRowBytes) + x : NULL;
+
+		for (uint32_t px = 0; px < 24u; px++) {
+			row[px] = colours[stage - 1u];
+			if (to != NULL) {
+				to[px] = colours[stage - 1u];
+			}
+		}
+	}
+	fbClean(fBase, (size_t) 24u * fRowBytes);
+}
+
 /* A swap's surfaces onto the panel, once the GPU is done with them. */
 void
 IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
@@ -2423,7 +2515,14 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			whole = whole || (dst[0] <= 0 && dst[1] <= 0 && dst[2] >= (int32_t) fWidth && dst[3] >= (int32_t) fHeight) ||
 			    (dst[2] <= 0 || dst[3] <= 0);
 		}
-		if (drawn > 1 && fComposeBuffer == NULL) {
+		/*
+		 * fb_direct (experiment, fb_direct=1): fBase is cacheable DRAM, so a whole frame (a layer
+		 * covers the screen) read back by over() and cleaned by fb_clean needs no compose RAM pass.
+		 * Only whole frames, and never with fb_diff; !whole keeps the bzero below.
+		 */
+		bool direct = gDirect != 0 && whole && !fDiff;
+
+		if (drawn > 1 && !direct && fComposeBuffer == NULL) {
 			IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
 			    (vm_size_t) fPanelHeight * fRowBytes, 64);
 
@@ -2435,7 +2534,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 				    (unsigned) (((size_t) fPanelHeight * fRowBytes) >> 10));
 			}
 		}
-		if (drawn > 1 && fComposeBuffer != NULL) {
+		if (drawn > 1 && !direct && fComposeBuffer != NULL) {
 			fComposing = true;
 			fBackBuffer = fComposeBuffer;
 			if (!whole) {
@@ -2535,14 +2634,23 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			}
 		}
 		if (s->info.bytesPerElement == 4 && s->info.planeCount == 0) {
+			bool firstFrame = false;
+
 			if (!fGraphics) {
 				/* the first picture: the kernel's text console must stop drawing over it */
+				hakiosGlyph(1);
 				fGraphics = true;
 				PE_initialize_console(NULL, kPEGraphicsMode);
+				hakiosGlyph(2);
 				PE_initialize_console(NULL, kPEReleaseScreen);
+				hakiosGlyph(3);
+				firstFrame = true;
 			}
 			OSIncrementAtomic((volatile SInt32 *) &s->shownReading);
 			drawLayer(s, src, dst);
+			if (firstFrame) {
+				hakiosGlyph(4);
+			}
 			OSDecrementAtomic((volatile SInt32 *) &s->shownReading);
 			/*
 			 * Every layer above goes over this one by its alpha (premultiplied), as the display's planes do: the window
@@ -2559,6 +2667,11 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	composed = mach_absolute_time();
 	if (scanned == NULL) {
 		copyBackBuffer();
+		/* (the boot framebuffer's lines out to DRAM before the panel reads them: fb_clean;
+		 * flipping's own buffers are write-combine mapped, already visible to the pipe) */
+		if (gFbClean != 0 && (flipTo == FLIP_NONE || flipTo == 0)) {
+			fbClean(fBase, (size_t) fPanelHeight * fRowBytes);
+		}
 	}
 	if (fComposing) {
 		fBackBuffer = NULL;
@@ -3362,7 +3475,7 @@ MiniIOMobileFramebufferPanel(uint32_t * width, uint32_t * height)
 void
 MiniIOMobileFramebufferStart(IOService * provider)
 {
-	IOMobileFramebuffer * fb = OSTypeAlloc(IOMobileFramebuffer);
+	IOMobileFramebuffer * fb = OSTypeAlloc(AppleM2CLCD);
 
 	if (fb == NULL || !fb->init() || !fb->attach(provider)) {
 		OSSafeReleaseNULL(fb);

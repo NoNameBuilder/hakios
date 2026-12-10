@@ -16,8 +16,8 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardOutPath</key>
-	<string>/dev/console</string>
+	<string>/dev/null</string>
 	<key>StandardErrorPath</key>
-	<string>/dev/console</string>
+	<string>/dev/null</string>
 </dict>
 </plist>

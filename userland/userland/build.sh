@@ -93,7 +93,10 @@ fi
 # dyld-cache file names below follow it; set CACHE to the matching darwin165 directory for the device.
 ARCH=${ARCH:-arm64}
 CC="xnu-clang -arch $ARCH -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
-LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
+# -no_fixup_chains: these static programs run with no dyld to apply chained fixups, and the kernel
+# does not apply them either, so a __const pointer would stay fixup-encoded garbage at runtime
+# (stage0's argv template read 0x30000100005384 for "/hakios/sbin/init" on the phone, 2026-12-09).
+LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000 -Wl,-no_fixup_chains"
 # The Darwin SDK the dynamic (framework-linking) programs build against: theos's on Linux, and on
 # macOS without theos, Xcode's current iPhoneOS SDK (its .tbd stubs resolve against the 16.5 cache
 # at run time). Override with DARWIN_SDK.

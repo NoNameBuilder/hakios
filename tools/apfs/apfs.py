@@ -16,6 +16,7 @@
 # IMAGE is a raw APFS partition, or a .dmg -- the APFS partition inside it is used.
 # -v VOLUME picks a volume by name or index (default: the first one with a root directory).
 
+import hashlib
 import os
 import struct
 import sys
@@ -55,6 +56,12 @@ BTNODE_HASHED = 0x0008
 BTNODE_NOHEADER = 0x0010
 
 BTREE_PHYSICAL = 0x00000010
+BTREE_HASHED = 0x00000100
+
+# An object-map value with this flag points at a tree whose object headers are
+# zeroed: there is no Fletcher-64 to check, and child values are block addresses
+# rather than object identifiers (a sealed volume's file-system tree).
+APFS_OMAP_VAL_NOHEADER = 0x8
 
 BTREE_NODE_DATA_OFF = 56      # where btn_data starts, i.e. sizeof(btree_node_phys)
 BTREE_INFO_SIZE = 40          # sizeof(btree_info), kept at the end of a root node
@@ -322,12 +329,14 @@ class Btree:
     or virtual, and then identifiers are resolved through an object map.
     """
 
-    def __init__(self, blocks, root_oid, resolve=None, name="btree"):
+    def __init__(self, blocks, root_oid, resolve=None, name="btree", noheader=False):
         self.blocks = blocks
         self.name = name
         self.resolve = resolve
+        self.noheader = noheader
+        self.root_oid = root_oid
         self.root_addr = self._addr(root_oid, physical_hint=True)
-        rb = blocks.get(self.root_addr)
+        rb = blocks.get(self.root_addr, verify=not noheader)
         (bt_flags, bt_node_size, bt_key_size, bt_val_size) = struct.unpack_from(
             "<IIII", rb, len(rb) - BTREE_INFO_SIZE)
         self.bt_flags = bt_flags
@@ -337,6 +346,7 @@ class Btree:
         (self.longest_key, self.longest_val, self.key_count, self.node_count) = \
             struct.unpack_from("<IIQQ", rb, len(rb) - BTREE_INFO_SIZE + 16)
         self.physical = bool(bt_flags & BTREE_PHYSICAL)
+        self.hashed = bool(bt_flags & BTREE_HASHED)
         self.root = Node(self.root_addr, rb, blocks.block_size, bt_key_size, bt_val_size)
         self.nodes_read = 0
 
@@ -351,12 +361,23 @@ class Btree:
 
     def node(self, oid):
         addr = oid if (self.physical or self.resolve is None) else self.resolve(oid)
-        blk = self.blocks.get(addr)
+        blk = self.blocks.get(addr, verify=not self.noheader)
         self.nodes_read += 1
         return Node(addr, blk, self.blocks.block_size, self.key_size, self.val_size)
 
     def child(self, node, i):
-        return self.node(node.child_oid(i))
+        _k, v = node.entry(i)
+        oid = struct.unpack_from("<Q", v, 0)[0]
+        # A sealed tree stores the child's identifier as an offset from the root's
+        # (apfs_lib.c: node_child_addr; Apple's reference does not say so) and the
+        # node's SHA-256 after it, which replaces the object header's checksum.
+        child = self.node(oid + self.root_oid if self.hashed else oid)
+        if self.hashed:
+            if len(v) != 8 + 32:
+                raise ApfsError("a sealed tree's child entry is %d bytes, not 40" % len(v))
+            if hashlib.sha256(child.blk).digest() != v[8:40]:
+                raise ApfsError("block %d: not the node its parent names (SHA-256)" % child.addr)
+        return child
 
     def iter_from(self, less):
         """
@@ -415,12 +436,8 @@ class Omap:
         self.tree = Btree(blocks, self.tree_oid, name="omap")
         self.cache = {}
 
-    def lookup(self, oid, xid=None):
-        """
-        Where an object lives: the newest version at or before xid (the newest of all, if
-        xid is None).  The map is keyed by (identifier, transaction), so the versions of
-        one object are a run; we take the last one that is not newer than we asked for.
-        """
+    def lookup_val(self, oid, xid=None):
+        """The object-map value itself: flags, size and the address (or tree address)."""
         hit = self.cache.get(oid)
         if hit is not None:
             return hit
@@ -439,8 +456,16 @@ class Omap:
                 best = v
         if best is None:
             raise ApfsError("object %d is not in the object map" % oid)
-        _flags, _size, paddr = struct.unpack_from("<IIq", best, 0)
-        self.cache[oid] = paddr
+        self.cache[oid] = best
+        return best
+
+    def lookup(self, oid, xid=None):
+        """
+        Where an object lives: the newest version at or before xid (the newest of all, if
+        xid is None).  The map is keyed by (identifier, transaction), so the versions of
+        one object are a run; we take the last one that is not newer than we asked for.
+        """
+        _flags, _size, paddr = struct.unpack_from("<IIq", self.lookup_val(oid, xid), 0)
         return paddr
 
     def resolver(self):
@@ -592,8 +617,11 @@ class Volume:
     @property
     def tree(self):
         if self._tree is None:
+            val = self.omap.lookup_val(self.root_tree_oid)
+            flags = struct.unpack_from("<I", val, 0)[0]
             self._tree = Btree(self.c.blocks, self.root_tree_oid,
-                               resolve=self.omap.resolver(), name="fstree")
+                               resolve=self.omap.resolver(), name="fstree",
+                               noheader=bool(flags & APFS_OMAP_VAL_NOHEADER))
         return self._tree
 
     # -------- records

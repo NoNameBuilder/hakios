@@ -349,10 +349,18 @@ def from_dts(text, panel=None):
             soc.setdefault('clocks', {})['dispcc'] = unit_address(node)
         if any(re.fullmatch(r'qcom,.*-gcc(-.*)?|qcom,gcc-.*', c) for c in compatible) and unit_address(node):
             soc.setdefault('clocks', {})['gcc'] = unit_address(node)
-        if any(re.fullmatch(r'qcom,.*-pinctrl|qcom,.*-tlmm', c) for c in compatible) and 'gpio-controller' in node.props:
+        if any(re.fullmatch(r'qcom,.*-pinctrl|qcom,.*-tlmm', c) for c in compatible) \
+                and not any('lpi' in c or 'cdc' in c for c in compatible) and 'gpio-controller' in node.props:
             reg = cells(node.props.get('reg'))
             if len(reg) in (2, 4):              # one cell an address, or two
-                base, size = (reg[0], reg[1]) if len(reg) == 2 else (reg[0] << 32 | reg[1], reg[2] << 32 | reg[3])
+                parent = node.parent
+                address = (cells(parent.props.get('#address-cells')) or [2])[0] if parent is not None else 2
+                sizes = (cells(parent.props.get('#size-cells')) or [2])[0] if parent is not None else 2
+                if address in (1, 2) and sizes in (1, 2) and len(reg) % (address + sizes) == 0:
+                    base = reg[0] if address == 1 else reg[0] << 32 | reg[1]
+                    size = reg[address] if sizes == 1 else reg[address] << 32 | reg[address + 1]
+                else:
+                    base, size = (reg[0], reg[1]) if len(reg) == 2 else (reg[0] << 32 | reg[1], reg[2] << 32 | reg[3])
                 # the vendor's trees give the whole 16 MiB block, in which the pins begin 1 MiB in; Linux's
                 # give the pins themselves
                 soc['pins'] = {'tlmm': base + 0x100000 if size >= 0x1000000 else base}
@@ -636,7 +644,11 @@ def from_dts(text, panel=None):
                 light['restore'] = start[0]
             light['bytes'] = 2 if light['max'] > 255 else 1
             if light['bytes'] == 2:
-                light['byte_order'] = 'msb-first' if 'qcom,mdss-dsi-bl-inverted-dbv' in props else 'lsb-first'
+                # DCS 0x51 takes its two bytes most significant first. The vendor panel driver is the
+                # authority on a phone, and the one this port first met (S6E3FA9 on the A71) writes MSB
+                # first although it has no "qcom,mdss-dsi-bl-inverted-dbv": that property is about the
+                # value, not the byte order, so its absence is not evidence for lsb-first.
+                light['byte_order'] = 'msb-first'
             if not low or not high:
                 notes.append('the panel names no brightness range (qcom,mdss-dsi-bl-min/max-level): guessed')
         else:

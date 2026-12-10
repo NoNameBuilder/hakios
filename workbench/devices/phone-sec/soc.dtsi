@@ -1,0 +1,20 @@
+/dts-v1/;
+
+// A made-up chip for the test of the SEC Y771 touch controller (workbench/touch_sec_ts_test.c): the
+// SoC's pins and the PMIC arbiter, at addresses where no real chip has them, and nothing else.
+/ {
+	name = "soc-sec";
+	description = "A made-up chip for the tests, with pins and SPMI only";
+
+	pins {
+		tlmm = <0x03400000>;
+	};
+
+	spmi {
+		core = <0x0c440000>;
+		cnfg = <0x0c40a000>;
+		observer = <0x0e600000>;
+		ee = <0>;
+		channels = <0x0c600000>;
+	};
+};

@@ -93,7 +93,9 @@ Adding a device is a `backlight { }` section in its board file. `tools/boards.py
 from the Android device tree:
 - `mdss_dsi0` `reg` "dsi_ctrl" gives the DSI address (the SoC file's `display { }`).
 - The panel node gives `qcom,mdss-dsi-bl-min-level` and `-max-level`.
-- `qcom,mdss-dsi-bl-inverted-dbv` present means MSB first.
+- The two-byte DCS 0x51 value is written most significant byte first (`byte-order = "msb-first"`);
+  a panel driver that sends the other order is the only reason to say `lsb-first`. The presence of
+  `qcom,mdss-dsi-bl-inverted-dbv` says the value is inverted, not the byte order.
 - `qcom,mdss-brightness-init-level` is the level left for the loader.
 
 The display clock controller's MDSS GDSC and `mdss_ahb` offsets are not in a device tree. They come from

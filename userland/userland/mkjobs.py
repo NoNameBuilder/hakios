@@ -4,11 +4,13 @@
 usage: mkjobs.py [--rest] [--root-volume LISTING] DARWIN_ROOTFS DEST_DIR label...
 
 For every label, DARWIN_ROOTFS/System/Library/LaunchDaemons/<label>.plist is copied to DEST_DIR with
-its standard error sent to the console, which is where a daemon's last words are read (there
-is no log viewer or crash reporter yet). For the jobs named in the environment variable OSLOG
-("all" for every one) OS_ACTIVITY_DT_MODE is set too, which makes os_log print there as well:
-everything the daemon has to say -- SpringBoard alone says a megabyte in half a minute, which
-costs time and pushes everybody else out of the log that comes back from the phone.
+its standard error and output sent to /dev/null, not to the console: until the window server's
+first frame the console is the screen the kernel boot log prints on, and daemon output there
+scrolls that log away unread (at the assignments below). For the jobs named in the environment
+variable OSLOG ("all" for every one) OS_ACTIVITY_DT_MODE is set too, which makes os_log print to
+standard error as well -- now /dev/null, so a named job's os_log stays off the screen
+(SpringBoard's alone is a megabyte in half a minute) while every other job's still reaches
+logd/ASL.
 The program itself must be there at run time; a warning is printed if it will not be.
 
 What "there at run time" means is the recipe, not what happens to be unpacked on this machine, and the
@@ -26,7 +28,7 @@ Weather were never its doing: see the network section of README.md.) Eight more,
 AuthenticationServicesAgent, hang on the App cryptex being unpacked beside it at all (see CRYPTEXES
 below); a workspace used to lose those silently, which tools/new-workspace.sh no longer does.
 
-With --rest, the other jobs of Darwin follow (their standard error on the console as well, their os_log
+With --rest, the other jobs of Darwin follow (their standard error and output to /dev/null as well, their os_log
 only when named in OSLOG), and with them the "launch angels" (System/Library/LaunchAngels: the
 applications without an icon that draw parts of the system's own interface in a process of their
 own -- the wallpaper, the keyboard, the now playing controls -- and are reached through a Mach
@@ -319,13 +321,13 @@ os.makedirs(dest, exist_ok=True)
 for label in labels:
     with open(f'{src}/{label}.plist', 'rb') as f:
         job = plistlib.load(f)
-    job['StandardErrorPath'] = '/dev/console'
-    # ... and the standard output with it, which launchd otherwise sends to /dev/null. That
-    # default cost two nights of reading: the Metal driver says every one of its refusals with
-    # printf, so inside a daemon each one was written to nowhere, and a log with no refusal in
-    # it looked like a log with nothing refused. chronod aborts in RenderBox asking for a
-    # render pipeline and says not a word about why; SpringBoard did the same in Siri's orb.
-    job['StandardOutPath'] = '/dev/console'
+    # Both to /dev/null, not the console: until the window server's first frame the console is
+    # the screen the kernel boot log prints on, and job stdout/stderr there scrolls that log
+    # away unread. launchd's own fd 2 stays on the console (init.c dup2s it there, QUIET aside),
+    # so launchd's own errors still show; a job's os_log still reaches logd/ASL as before --
+    # only its bare stdout/stderr, the Metal driver's printf refusals included, are dropped.
+    job['StandardErrorPath'] = '/dev/null'
+    job['StandardOutPath'] = '/dev/null'
     # One experiment at a time, carried to every job because the thing being measured is what
     # Apple's own compositor draws. RWA_PACKED16=1 makes the compiler library serve Metal's four
     # 16-bit packed colour formats on a channel order that was READ off the format names and
@@ -377,8 +379,8 @@ if rest:
         for key in ('RunAtLoad', 'KeepAlive', 'StartInterval', 'StartCalendarInterval', 'WatchPaths',
                     'QueueDirectories', 'StartOnMount', 'LaunchEvents', '_Conclave', '_LimitLoadToDeviceTree'):
             job.pop(key, None)
-        job['StandardErrorPath'] = '/dev/console'
-        job['StandardOutPath'] = '/dev/console'
+        job['StandardErrorPath'] = '/dev/null'
+        job['StandardOutPath'] = '/dev/null'
         # One experiment at a time, carried to every job because the thing being measured is what
         # Apple's own compositor draws. RWA_PACKED16=1 makes the compiler library serve Metal's four
         # 16-bit packed colour formats on a channel order that was READ off the format names and

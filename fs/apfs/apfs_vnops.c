@@ -1199,13 +1199,23 @@ apfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 }
 
 /*
- * No ioctl or fsctl means anything here.  ENOTTY is what callers take for "this filesystem
+ * No ioctl or fsctl is answered here but the one libignition needs (below).
+ * ENOTTY is what callers take for "this filesystem
  * does not have that"; the default, ENOTSUP, is not -- the Darwin dyld, probing the root
  * volume for APFS features, gives up on it.
  */
 static int
-apfs_vnop_ioctl(__unused struct vnop_ioctl_args *ap)
+apfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 {
+	/* _IOWR('J', 80, 260): the device node of a volume by APFS role, asked by libignition
+	 * (in the dyld launchd runs) to find preboot before it mounts it; role 0x10 is preboot.
+	 * The reply string starts at +4 and the whole 260 bytes go back to the caller. Nobody
+	 * else's fsctl is answered here: ENOTTY keeps meaning "not this filesystem's business". */
+	if (ap->a_command == 0xc1044a50UL) {
+		uint16_t role = *(uint16_t *)((char *)ap->a_data + 2);
+
+		return role == 0x10 ? apfs_preboot_devnode((char *)ap->a_data + 4, 252) : ENOENT;
+	}
 	return ENOTTY;
 }
 

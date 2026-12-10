@@ -773,6 +773,49 @@ out:
 	return error;
 }
 
+/*
+ * The answers libignition (in the dyld launchd runs) asks for before it mounts preboot:
+ * which device holds the volume mounted at /private/preboot, asked two ways. There is no
+ * preboot-role volume here -- hakios_switch_root moved the ramdisk Boot volume there -- so
+ * the mount table is the only truthful answer there is. Role 0x10 is APFS preboot.
+ */
+int
+apfs_preboot_devnode(char *buf, size_t len)
+{
+	mount_t mp = vfs_getvfs_by_mntonname("/private/preboot");
+
+	if (mp == NULL) {
+		return ENOENT;
+	}
+	strlcpy(buf, mp->mnt_vfsstat.f_mntfromname, len);
+	mount_iterdrop(mp);
+	return 0;
+}
+
+static int
+apfs_sysctl_edt_fstab SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char entry[236];	/* devnode[32], mountpoint[200] at 0x20, role (u32) at 0xe8 */
+	int error;
+
+	bzero(entry, sizeof(entry));
+	error = apfs_preboot_devnode(entry, 32);
+	if (error) {
+		return error;
+	}
+	strlcpy(entry + 0x20, "/private/preboot", 200);
+	*(uint32_t *)(entry + 0xe8) = 0x10;
+	return SYSCTL_OUT(req, entry, sizeof(entry));
+}
+
+SYSCTL_DECL(_vfs_generic);
+SYSCTL_NODE(_vfs_generic, OID_AUTO, apfs, CTLFLAG_RD | CTLFLAG_LOCKED, 0,
+    "apfs vfs parameters");
+SYSCTL_PROC(_vfs_generic_apfs, OID_AUTO, edt_fstab, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, apfs_sysctl_edt_fstab, "A",
+    "one entry: the device and mount point of the preboot volume, and its APFS role");
+
 SYSCTL_PROC(_kern, OID_AUTO, apfs_synthetic, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, apfs_sysctl_synthetic, "A",
     "write PATH: an empty synthetic directory on an APFS volume (a mount point)");
@@ -1263,12 +1306,19 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 
 		while (opt != NULL) {
 			char *next = strchr(opt + 1, ',');
+			char *end = NULL;
+			unsigned long num = 0;
 
 			*opt = '\0';
-			if (strncmp(opt + 1, "c=", 2) == 0) {
-				container = (uint32_t)strtoul(opt + 3, NULL, 10);
-			} else if (strncmp(opt + 1, "v=", 2) == 0) {
-				volume = (int)strtoul(opt + 3, NULL, 10);
+			if (strncmp(opt + 1, "c=", 2) == 0 || strncmp(opt + 1, "v=", 2) == 0) {
+				num = strtoul(opt + 3, &end, 10);
+				if (end == opt + 3 || *end != '\0' || num > 1024) {
+					error = EINVAL;         /* not a container/volume number a device can hold */
+				} else if (opt[1] == 'c') {
+					container = (uint32_t)num;
+				} else {
+					volume = (int)num;
+				}
 			} else if (strcmp(opt + 1, "rw") == 0) {
 				rw = true;      /* read-write (apfs_rw.c): only when asked, and not with MNT_RDONLY */
 			} else {
@@ -1284,6 +1334,19 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 		error = ENOTBLK;
 	}
 	if (error == 0 && rw && !vfs_isrdonly(mp)) {
+		if (container != 0) {
+			/*
+			 * The read-write layer (apfs_rw_mount, rw_dev_io) always addresses
+			 * container 0 of the device: there is no container base in it. A
+			 * ",c=N,rw" mount would silently write container 0 instead of the
+			 * container asked for, so refuse it until that layer learns bases.
+			 */
+			printf("apfs: refusing a read-write mount of container %u (%s): the read-write layer mounts container 0 only\n",
+			    container, path);
+			vnode_put(vp);
+			kfree_data(path, MAXPATHLEN);
+			return EINVAL;
+		}
 		/* the volume to be written: its own layer (the device's iocount goes with it) */
 		error = apfs_rw_mount(mp, vp, path, volume, ctx);
 		kfree_data(path, MAXPATHLEN);
