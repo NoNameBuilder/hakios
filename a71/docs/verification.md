@@ -10222,3 +10222,24 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   races handoff window. Fix delegated: job
   stdout/stderr off /dev/console (launchd own fd2
   stays), kernel log sole screen until WS frame.
+- SCANOUT AUDIT CORRECTION (2026-12-10, general
+  subagent, host-only): prior unreachable
+  conclusion WRONG mechanism. MDP values exist:
+  HD a71/soc.dtsi scanout-pipe VIG0 0xae05000,
+  ctl0 0xae02000, intf1 0xae6b800 (stock DTB
+  verified), flush-bit 0, dsi0 0xae94000;
+  generated hakios board_table.h:22 carries
+  .display{...flip_region=0x1700000}. Driver
+  pipeScaled/flushAddress/QSEED code exists.
+  Real blockers ranked: (1) fIntfIndex=55 UB
+  shift FB:1051/1294 - needs measured stock
+  INTF flush-bit enum, do not invent; (2)
+  runtime gates device-only: GDSCR assumed on,
+  MDP clocks firmware-left, SSPP fetch must
+  equal 0x9C000000 (SimpleFb FD never inits MDP
+  - custom DisplayDxe FD build is flashed-one
+  difference); (3) MDSS SMMU/VBIF programming
+  absent; (4) DSI/panel init absent by design.
+  First proof needed: flipping-off log line
+  values from a cand19+ boot echo. Gate
+  reconciliation audit delegated.
