@@ -8159,3 +8159,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   returned the ConSplitter GOP first, fb_base==0
   fallback makes loader headless-but-alive, not
   hung - distinguishable on next log pull.
+- DEPEX GOP/DISPLAYUTILS CONSUMER SCAN (own
+  probe, BEFORE/AFTER/PUSH GUID-bearing opcodes
+  0/1/2 parsed): modules whose DEPEX section
+  pushes GOP GUID 9042a9de or DisplayUtils GUID
+  C0DD69AC = ZERO in cand9 FV and ZERO in
+  device-proven SimpleFb FD (boot-dyldenv.img),
+  measured same parser both. No driver becomes
+  newly dispatchable when DisplayDxe installs
+  GOP/DisplayUtils; DXE dispatch set differs
+  from proven FD only by DisplayDxe (apriori)
+  and CPRDxe (DEPEX DAL, stock-faithful since
+  cand9) themselves. Deferred-image dispatch
+  in BeforeConsole (identical BdsDxe binary,
+  89/90 PE32 identity cycle b5f0412c) therefore
+  faces the same module set as proven boots.
