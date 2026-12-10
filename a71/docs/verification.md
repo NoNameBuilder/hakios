@@ -9835,3 +9835,53 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   kernel return; kernel-console slowness
   post-fill (cand18/cand19 report) unchanged
   by this, still open.
+- CAND21 AUDIT (2026-12-10, two general
+  subagents, host-only): loader fix complete
+  on every reachable A71 path with a valid
+  kernel log; bio==NULL always on A71
+  (logdump absent, logfs never written), so
+  all returns funnel through echo->clear.
+  Remaining gaps only degenerate: null/bogus
+  log (echo early-return, no clear, prints
+  stay doubled), loader exception. Payload
+  reparse: loader 364eccb8..., kernel/cmdline/
+  identity/ramdisk identical to a71-13.
+  Kernel-scroll audit: gc pixel-copy branch
+  IS taken (enable after vcattach, buffer
+  135x150 alloc succeeds or screen would not
+  scroll at all); repaint fallback refuted.
+  Per-line cost = copy + post-copy clean only,
+  but executed copy volume is 4.0x nominal:
+  stock video_scroll.c computes the bcopy
+  length as a byte difference << 2, while
+  vc_scroll_up/down pass end one scanline in
+  longs past start, so each call copies 17280 B
+  instead of 4320 B. Overlapping rewrites land
+  on identical bytes (dst = src - constant),
+  overshoot reads past the framebuffer end and
+  writes into the freed bottom line that is
+  cleared right after: picture stayed right,
+  cost 41 MB copied per scrolled line. That is
+  the post-fill slowness (pre-fill lines never
+  scroll).
+- CAND22 built (2026-12-10): cand21 loader
+  (364eccb8...) + kernel video_scroll fix
+  (hakios 215838c0, patch 0002; xnu tree
+  2795af6). Kernel ccf05a29... EXIT=0
+  (nice/-j2, THEOS/TOOLCHAIN=llvm). Repack:
+  tmp/work/repack22.py from a71-14 payload
+  (kernel swapped, other entries byte-identical
+  asserted) + boot_image_with on boot-phoenix21
+  (front shim+SimpleFb FD c7a3a013... and stock
+  DTB byte-identical asserted on reparse).
+  boot-phoenix22.img sha256
+  33fa09b5a2ee1bc70754632b4f1ad54e3ec83f22d3f02
+  e861d52b62481406330 (8556544 B). Verify:
+  bootimg ok (simplefb_proven.fd), payload ok
+  (--loader explicit), independent parse ALL
+  EXACT. NOT flashed: awaiting explicit user
+  go for 33fa09b5 exact sha. Expected: echoed
+  log single-layer readable (cand21) and
+  kernel scroll ~4x cheaper per line once the
+  screen fills (10 MB copy + 10 MB clean).
+  Supersedes cand21 unflashed.
