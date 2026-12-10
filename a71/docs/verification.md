@@ -9275,3 +9275,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (:2892) sit in the else branch (:2865-2893),
   unreachable with zeroed video - cand11 fault
   chain closed at source. No code change.
+- SERIAL SWITCH + progress task checked (host):
+  switch_to_serial_console (serial_general.c:
+  114-124) flag-only: sets SERIAL_CONS_OPS only
+  if serial_console_enabled, which arm_init.c:
+  644-646 sets only when serialmode output bit
+  AND serial_exists. A71 has neither (no serial=
+  cmdline, uart=0) -> no-op, VC ops stay.
+  vc_progress_task (:2648) reaches vc_blit_rect
+  whose dispatcher returns first on !v_depth
+  (:1914-1916); its vc_progress_data index
+  (:2666) is safe because vc_initialize clamps
+  vc_uiscale to 1..kMaxProgressData (:2788-2793)
+  and v_scale=0 defaults 1x in initialize_screen
+  (:2834-2835). Zero rows/columns from :2785-2786
+  are plain divisions by nonzero constants.
+  No code change.
