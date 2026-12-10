@@ -8889,3 +8889,23 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   returns NULL consoles (:240-253). No hang
   mechanism; same source as device-proven
   SimpleFb boots. No code change.
+- BOOTMANAGERLIB fresh full read (245 lines,
+  host this cycle): zero loops in file.
+  BeforeConsole signals EndOfDxe synchronously
+  (:42) - delta drivers register NO EndOfDxe
+  callback (GUID 7ce88fb3... byte hits 0 in
+  DisplayDxe/CPRDxe/ClockDxe .efi re-measured);
+  other drivers' callbacks identical to proven
+  SimpleFb FD (PE32 identical). DefferedImages/
+  RegisterDefaultBootOptions/UpdateConsoleVariable
+  callees bounded lists (stock, proven era).
+  AfterConsole: PostGopSetup protocol-only;
+  XPos/YPos from shifted Info (4096x1080 ->
+  1964,1036); WaitCallback AsciiPrintXY ->
+  UefiLibPrint InternalPrintGraphic single
+  StringToImage over 21-char buffer with CLIP
+  flags (UefiLibPrint.c:610,343) - DisplayDxe
+  Blt rejects out-of-slot dest once, error
+  returns. With PcdPlatformBootTimeOut=0 direct
+  boot, countdown loop does not iterate.
+  No hang mechanism. No code change.
