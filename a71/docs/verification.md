@@ -10686,3 +10686,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   direct-entry freeze remain separate suspects.
 - CAND40 delegated: poll-loop stage screen prints
   + bounded GICR_WAKER spin (gic_v3_irq.c:536).
+- CAND40 built (2026-12-10, prep): cand38 payload
+  (cpus=2) + kernel 0697d37c... (poll-loop stage
+  screen prints + bounded GICR_WAKER spin with
+  wake-timeout kprintf; direct-entry kept). Only
+  kernel entry changed. Image sha256
+  105d40a67e844dd47110ab7bfd78329797379b899f4cefd19f46bfe88944fb39
+  Payload a71-32 ef2f4218... Verify ok x2.
+  Device in TWRP (adb live RZ8N71R3BSA recovery).
+  Audit delegated; flash on exact-sha go after YES.
