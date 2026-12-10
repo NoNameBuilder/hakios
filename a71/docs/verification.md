@@ -10480,3 +10480,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   trampoline/kernel-entry before RUNNING stage.
   Next isolation: cpus=2 candidate (only phys6
   secondary) after SMP subagent audit lands.
+- INTF FLUSH BIT PREP (2026-12-10, general subagent,
+  host-only): verdict (c) - bit in NO in-tree source.
+  display_probe gated off (boot-arg opt-in), wrong
+  ctl base hardcoded 0xae16000 vs real 0xae02000,
+  trigger-bit read uninterpretable (consumed at
+  frame start; >=120 frames later reads 0). Stock
+  DTB: bases/types only, zero flush props. Need
+  sm7150 dpu_catalog INTF enum, not vendored on
+  disk. Slice B ready: board.h intf_flush_bit +
+  boards.py emit + soc.dtsi prop, baseline record
+  FIRST (measured-source rule), FB formula replaced,
+  >31 guard kept. Cand33 cpus=2 isolation build
+  delegated (cand30 base, no slice A kernel).
