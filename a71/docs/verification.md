@@ -8047,3 +8047,24 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   unbounded wait exists in BDS platform hooks;
   same BootManagerLib ran in device-proven
   SimpleFb boots.
+- DISPLAYDXE GOP BLT traced (llvm-objdump): GOP
+  protocol struct in file image @0x3e2b8 =
+  {QueryMode 0x1c80, SetMode 0x1d64, Blt 0x2298,
+  Mode 0x44c88} (VA==fileoff; installed via
+  InstallMultiple arg build @0x1918-0x1934,
+  x4 = GUID@0x3e2a0+0x18). Blt @0x2298: BltOp
+  cmp #3 -> invalid-parameter return via jump
+  table @0x2a6a0; every case bounds-checks
+  DestX+Width / DestY+Height against panel
+  HRes [x9+0x38] / VRes [x9+0x3c] and returns
+  error before touching FB. Copy loops bounded
+  by caller args: inner cmp Width b.lo, outer
+  cmp Height b.lo (VideoFill case 0x2394-0x23b8);
+  row loop @0x2600 w25 increments #1 vs Height
+  x20, per-row FUN_b128 memcpy wrapper;
+  pixel-pack loop @0x2584 x10 increments #1 vs
+  x12=ubfx(Delta,3,32). No counterless loop in
+  Blt; BootGraphicsLib/GraphicsConsole callers
+  pass logo dims (<=40% screen enforced
+  BootGraphicsLib.c:167) or text rects. Blt
+  cannot deadwait at any legal call site.
