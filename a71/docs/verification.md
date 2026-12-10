@@ -10095,3 +10095,29 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   unbuffered present, branch guards present.
   No fresh-assemble drift risk. Kernel build
   pending fb_direct driver edit completion.
+- CAND26 built (2026-12-10): kernel fix for
+  kprintf_lock blocker (hakios c6aee225:
+  snprintf+console_write_unbuffered timing
+  print, branch guards) + fb_direct gated
+  tunable default off (hakios 46a97b7f).
+  Kernel 6a4beb39... EXIT=0 (nice/-j2).
+  Repack: tmp/work/repack26.py from a71-18
+  payload (kernel swapped only; cmdline
+  fb_threads=1 fb_filter=0 kept, loader
+  d6a0e736... unchanged) + boot_image_with
+  on boot-phoenix25 (front shim+SimpleFb FD
+  c7a3a013... and stock DTB asserted
+  byte-identical). boot-phoenix26.img sha256
+  e218f0a3da4e87d92dda3d44aa8e9481bfda5ce6e
+  722f5a1dafcb9756019d740 (8558592 B). Payload
+  a71-19 sha 61072e27... Verify: bootimg ok
+  (simplefb_proven.fd), payload ok, parse ALL
+  EXACT. NOT flashed by assistant: awaiting
+  explicit user go for e218f0a3 exact sha.
+  Supersedes cand24/cand25 (kprintf_lock
+  deadlock kernels - do not flash those).
+  Expected readouts: scrolltiming lines
+  (branch + copy vs clean ticks), presenter
+  5s us/frame with fb_filter=0/fb_threads=1,
+  echoed kernel log single-layer (loader
+  funnel clear, cand21+21670acc).
