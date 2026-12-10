@@ -5,11 +5,14 @@
  * direct connections is kept here: pin 57 and GPIO 9 are this SoC's, and another pin's would be
  * another, device-gated step.
  *
- * The file that includes this one has rd() and wr() (board/mmio.h), and says where it has the block
- * mapped before it includes this:
+ * The file that includes this one has rd() and wr() (board/mmio.h), and says where the block and the
+ * SPI word are before it includes this (where a block is is the includer's -- in the kernel, the
+ * board's data, as pins.tlmm is for board/tlmm.h; this file names neither address):
  *
  *   static vm_offset_t pdc;                    (= ml_io_map(PDC_BASE, PDC_SIZE) at its start)
  *   #define HAKIOS_PDC pdc
+ *   #define PDC_BASE <where the block is>
+ *   #define PDC_SPI_CFG_BASE <where the SPI word is>
  *   #include "pdc.h"
  *
  * Register layout: Linux drivers/irqchip/qcom/pdc.c (the enable banks at 0x10, a pin's configuration
@@ -27,8 +30,13 @@
 #ifndef HAKIOS_PDC
 #error "say where the PDC is mapped: #define HAKIOS_PDC before including board/pdc.h"
 #endif
+#ifndef PDC_BASE
+#error "say where the PDC is: #define PDC_BASE before including board/pdc.h"
+#endif
+#ifndef PDC_SPI_CFG_BASE
+#error "say where the SPI word is: #define PDC_SPI_CFG_BASE before including board/pdc.h"
+#endif
 
-#define PDC_BASE                0xb220000UL     /* sdmmagpie.dtsi: interrupt-controller@b220000 */
 #define PDC_SIZE                0x400UL
 
 /* GPIO 9's direct connection, named for this SoC (see the head of this file) */
@@ -92,7 +100,6 @@ pdc_dirconn_disable(void)
  * own, so it is the one used here; a readback on a device must settle which the hardware takes,
  * before this is called as part of bringing the pin up.
  */
-#define PDC_SPI_CFG_BASE        0x17c000f0UL
 #define PDC_SPI_CFG_REG         (PDC_SPI_CFG_BASE + (((PDC_DIRCONN_INTID - 32) / 32) * 4))
 #define PDC_SPI_CFG_BIT         (1u << ((PDC_DIRCONN_INTID - 32) % 32))
 
