@@ -7704,3 +7704,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   covers every driver DisplayDxe/CPRDxe call into
   during entry: Display, CPR, Clock, I2C, TLMM,
   Pmic, SPMI, Smem, ChipInfo, PlatformInfo, DAL.
+- HALIOMMUDXE CENSUS (7718 insns, 55 backedges): 15
+  cmp-imm, 4 cmp-reg, 2 test-and; all 34
+  no-counter-near plain `b` joins - ZERO
+  conditional without counter in window. RPMHDXE
+  CENSUS (12635 insns, 153 backedges): 43 cmp-imm,
+  35 cmp-reg, 26 test-and, 5 subs-counter; all 44
+  no-counter-near plain `b` joins - ZERO
+  conditional without counter. Neither IOMMU
+  (DisplayDxe slot 0x3e240 publisher) nor RPMh
+  (Clock/CPR synchronous RPC underneath) can
+  deadwait in own code on the entry path.
