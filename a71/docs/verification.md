@@ -9885,3 +9885,54 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   kernel scroll ~4x cheaper per line once the
   screen fills (10 MB copy + 10 MB clean).
   Supersedes cand21 unflashed.
+- CAND22 USER TEST (2026-12-10, user flashed
+  and booted it themselves): initial full
+  screen write fast, scrolling ~1 fps. So the
+  4x copy excess was not the main post-fill
+  cost. Two further general-subagent audits
+  (host-only): (1) presenter: no ~1 s sleep in
+  show() on this config (flipping off, gpu=0
+  fence skipped); ~1 fps = serialized CPU sum
+  on cpus=1 (WS software render + drawLayer
+  ~21 MB + copyBackBuffer + fbClean 162k dc
+  cvac + ClearKept 11 MB bzero + 173k dc civac
+  per frame), amplified by present() dropping
+  swaps after 700 ms. Top removable cost:
+  ClearKept write-back sweep is GPU-coherence
+  only, pure overhead with gpu=0. (2) cache
+  sweep codegen: vc_fb_cache_lines loop is
+  tight (4 insns per 64 B line, inlined
+  everywhere); ~1 s/line from the clean alone
+  is implausible under normal timing (would
+  need ~12k cycles/op); settlable only by the
+  timing split below. CTR_EL0 line-size
+  hygiene noted, expected zero effect here.
+- CAND23 built (2026-12-10): loader degenerate
+  clear fix (hakios 21670acc, loader d6a0e736...:
+  clear once at same-core return merge and at
+  run_on_other_cpu tail, screen_quiet-gated;
+  echo clear kept) + kernel scroll timing
+  diagnostic (hakios a969a0b7/43613161: branch
+  counters pix/repaint/else, cntpct copy vs
+  clean per scroll averaged over 60, one
+  kprintf line per batch) + ClearKept civac
+  skip when !hakios_gpu_ready() (hakios
+  b5b0d739). Kernel ae6355eb... EXIT=0
+  (nice/-j2; first build failed on counter
+  declared after gc_scroll_down use, fixed).
+  Repack: tmp/work/repack23.py from a71-15
+  payload (loader+kernel swapped, other entries
+  byte-identical asserted) + boot_image_with on
+  boot-phoenix22 (front shim+SimpleFb FD
+  c7a3a013... and stock DTB byte-identical
+  asserted). boot-phoenix23.img sha256
+  236fa296a81320578bd657a750dc6998ef71a4e9ceffa5
+  ed36df7b806340f106 (8558592 B). Verify:
+  bootimg ok (simplefb_proven.fd), payload ok
+  (--loader explicit), independent parse ALL
+  EXACT. NOT flashed by assistant: awaiting
+  explicit user go for 236fa296 exact sha.
+  Expected readouts: scrolltiming lines name
+  the branch and split copy vs clean ticks;
+  presenter fps line shows whether ClearKept
+  skip changed frame rate. Supersedes cand22.
