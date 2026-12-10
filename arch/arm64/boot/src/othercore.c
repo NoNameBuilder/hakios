@@ -109,17 +109,7 @@ __asm__ (
         "  mov x17, x14\n  pacib x17, x15\n  str x17, [x16, #48]\n"
         "  movz x17, #0x5ec0\n  str x17, [x16, #56]\n"
         "  dsb sy\n"
-        /* one call into the firmware (PSCI_VERSION) with the keys in place: the hypervisor takes the
-         * core's registers as they are now, keys included, instead of what it held from CPU_ON */
         "3: mov x20, x0\n"
-        "  adrp x10, psci_by_hvc\n"
-        "  ldr x9, [x10, :lo12:psci_by_hvc]\n"
-        "  movz x0, #0x0000\n"
-        "  movk x0, #0x8400, lsl #16\n"
-        "  cbnz x9, 1f\n"
-        "  smc #0\n"
-        "  b 2f\n"
-        "1: hvc #0\n"
         "2: isb\n"
         "  mov x9, x20\n"
         "  mov x0, #0\n"
@@ -385,11 +375,36 @@ reverse(char *p, uint64_t n)
  */
 #define KERNEL_LOG_MOST         (64ull << 20)
 
+static uint64_t win_base, win_size;   /* the kernel's window (window.c, included later in this file) */
+
 static int
-kernel_log_believable(const struct kernel_live *live)
+kernel_log_believable(const struct kernel_live *live, uint64_t slide)
 {
-	return live->log_head <= KERNEL_LOG_MOST && live->log_ring <= KERNEL_LOG_MOST &&
-	    live->log_head + live->log_ring <= KERNEL_LOG_MOST;
+	uint64_t fields[4] = { live->log, live->log_len, live->log_ring_at, live->log_wrapped };
+	uint64_t total, log_pa = 0, ram_size;
+
+	if (live->log_head > KERNEL_LOG_MOST || live->log_ring > KERNEL_LOG_MOST) {
+		return 0;
+	}
+	total = live->log_head + live->log_ring;
+	if (total > KERNEL_LOG_MOST || win_size <= PANIC_LOG_RESERVE) {
+		return 0;
+	}
+	ram_size = win_size - PANIC_LOG_RESERVE;
+	/* every field this loader reads out of the kernel's memory, and the log itself, inside the window */
+	for (unsigned i = 0; i < 4; i++) {
+		uint64_t pa = fields[i];
+
+		/* kernel VA + slide wraps to PA by design (run.c vert->phys slide) */
+		pa = fields[i] + slide;
+		if (pa < win_base || pa - win_base >= ram_size) {
+			return 0;
+		}
+		if (i == 0) {
+			log_pa = pa;
+		}
+	}
+	return total <= ram_size - (log_pa - win_base);
 }
 
 /*
@@ -403,10 +418,14 @@ log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 	uint32_t len, ring_at;
 
 	loader_ctx[CTX_LOG_PA] = loader_ctx[CTX_LOG_LEN] = 0;
-	if (!kernel_log_believable(live)) {
+	if (!kernel_log_believable(live, slide)) {
 		print("the kernel's log is described as %x + %x bytes: not believed, not handed over\n", live->log_head, live->log_ring);
 		return;
 	}
+	flush_dcache((uint64_t)(uintptr_t)(live->log_len + slide), (uint64_t)(uintptr_t)(live->log_len + slide) + 8);
+	flush_dcache((uint64_t)(uintptr_t)(live->log_ring_at + slide), (uint64_t)(uintptr_t)(live->log_ring_at + slide) + 8);
+	flush_dcache((uint64_t)(uintptr_t)(live->log_wrapped + slide), (uint64_t)(uintptr_t)(live->log_wrapped + slide) + 8);
+	flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + live->log_head + live->log_ring);
 	len = *(volatile uint32_t *)(live->log_len + slide);
 	ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
 	if (*(volatile uint8_t *)(live->log_wrapped + slide) && ring_at < live->log_ring) {
@@ -430,12 +449,17 @@ log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 static void
 compose_live_log(const struct kernel_live *live, uint64_t slide)
 {
-	static const char sep[] = "\n== KERNEL LOG (the kernel is still running) ==\n";
+	static const char sep[] = "\nKERNEL LOG (the kernel is still running):\n";
 	const char *log = (const char *)(live->log + slide);
-	uint32_t len = *(volatile uint32_t *)(live->log_len + slide);
-	uint32_t ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
-	int wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);
+	uint32_t len = 0, ring_at = 0;
+	int wrapped = 0, believable = kernel_log_believable(live, slide);
 	uint64_t n, room = sizeof(out_buf) - 8192;
+
+	if (believable) {
+		len = *(volatile uint32_t *)(live->log_len + slide);
+		ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
+		wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);
+	}
 
 	{
 		static int secondary_probe_said;
@@ -461,7 +485,7 @@ compose_live_log(const struct kernel_live *live, uint64_t slide)
 	n += take; \
 } while (0)
 	PUT(sep, sizeof(sep) - 1);
-	if (!kernel_log_believable(live)) {
+	if (!believable) {
 		static const char odd[] = "(the kernel describes its log in sizes no log has: not read)\n";
 
 		PUT(odd, sizeof(odd) - 1);

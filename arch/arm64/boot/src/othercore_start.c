@@ -10,6 +10,11 @@ note_kernel_progress(const struct kernel_live *live, uint64_t slide, uint64_t se
 		print("%d s\n", seconds);
 		return;
 	}
+	if (!kernel_log_believable(live, slide)) {
+		print("%d s: the kernel describes its log as %x + %x bytes: not read\n", seconds, live->log_head,
+		    live->log_ring);
+		return;
+	}
 	log = (const char *)(live->log + slide);
 	/* its first words are written with the caches off: look at memory */
 	flush_dcache(live->log_len + slide, live->log_len + slide + 4);
@@ -162,6 +167,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			last_battery = READ_SYSREG(CNTVCT_EL0);
 		}
 		if (arrived && live != NULL) {
+			flush_dcache((uint64_t)(uintptr_t)&live->heartbeat, (uint64_t)(uintptr_t)&live->heartbeat + 8);
 			if (live->heartbeat != last_beat) {
 				last_beat = live->heartbeat;
 				last_beat_at = READ_SYSREG(CNTVCT_EL0);
@@ -210,6 +216,10 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 	flush_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key0, (uint64_t)(uintptr_t)&other_cpu_probe_key0 + 8);
 	flush_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key1, (uint64_t)(uintptr_t)&other_cpu_probe_key1 + 8);
 	flush_dcache((uint64_t)(uintptr_t)&other_cpu_probe_autia, (uint64_t)(uintptr_t)&other_cpu_probe_autia + 8);
+	if (status >= 0) {
+		/* (the firmware started the core, so the kernel may have drawn: clear once here, before the first line after it) */
+		console_clear();
+	}
 	print("pac: CORE200-PROBEv6 pacib_zero=%x pacib_real=%x pacia_zero=%x (fault lr 1aac2370073e3604)\n",
 	    other_cpu_probe_key0, other_cpu_probe_key1, other_cpu_probe_autia);
 	return status;
