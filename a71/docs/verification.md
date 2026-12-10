@@ -10717,3 +10717,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   no fault line, no has-not-joined line reported
   yet. Clarification pending: frozen at stage 1
   vs poll timeout advancing boot.
+- CAND40 OUTCOME 2 (2026-12-10, user clarified):
+  screen FROZEN at psci cpu 1 stage 1. Boot cpu
+  never prints has-not-joined after poll deadline
+  and secondary never sets stage 2. Boot-cpu wedge
+  after stage-1 printf (poll loop / next printf) +
+  secondary never reaching arm_init_cpu:818 are
+  the two facts to explain host-side. User directive:
+  solve multi-cpu WITHOUT more flashes first;
+  host source analysis only until a proven fix.
