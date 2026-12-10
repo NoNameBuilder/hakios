@@ -7943,3 +7943,25 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   @0x5fcc just outside 14-insn window. No
   counterless poll in any of the four; PIL/Cipher
   off DisplayDxe entry tree regardless.
+- HASHDXE CENSUS (10984 insns, 110 backedges): 44
+  cmp-imm, 27 cmp-reg, 5 subs-counter, 3 test-and;
+  27 plain-b joins - ZERO conditional without
+  counter. RNGDXE CENSUS (4536 insns, 37
+  backedges): 14 cmp-imm, 4 cmp-reg, 1
+  subs-counter, 2 test-and; 14 plain-b joins -
+  ZERO conditional without counter. SCMDXE
+  CENSUS (8767 insns, 107 backedges): 52 cmp-imm,
+  14 cmp-reg, 1 subs-counter, 1 test-and; 35
+  plain-b joins - ZERO conditional without
+  counter (probe regex extended with cmn this
+  cycle). All three off DisplayDxe entry tree.
+  With cycles 49-79, all 42 Binaries .efi files
+  (41 driver dirs + ScmDxe.efi in TzDxe dir) now
+  carry clean whole-file backedge censuses: no
+  counterless poll loop exists in any stock
+  Binaries driver we ship. Remaining
+  host-unprovable suspects unchanged: runtime
+  double-init of MDP hardware (XBL phase +
+  ours), CPR fuse match (closed by identical
+  XBL SMEM473 writer, cycle 8b837eb1), panel
+  lcd_id selection at runtime.
