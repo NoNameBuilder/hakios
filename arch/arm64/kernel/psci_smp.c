@@ -226,7 +226,7 @@ psci_smp_start_cpu(int cpu)
 	uint32_t phys_id = cdp->cpu_phys_id, stage;
 	uint64_t entry = ml_static_vtop((vm_offset_t)&LowResetVectorBase);
 	uint64_t now, deadline;
-	int64_t status;
+	int64_t status, aff;
 	bool faulted = false;
 	static bool psci_smp_init_done;
 
@@ -271,7 +271,11 @@ psci_smp_start_cpu(int cpu)
 		    phys_id, psci_smp_loader_entry ? psci_smp_loader_entry : entry, entry);
 		loader_log_line(line);
 	}
-	printf("psci: CPU_ON cpu %d (MPIDR 0x%x) -> firmware\n", cpu, phys_id);
+	printf("psci: AFFINITY_INFO cpu %d (MPIDR 0x%x) -> firmware\n", cpu, phys_id);
+	aff = psci_call(PSCI_AFFINITY_INFO, phys_id, 0, 0);
+	printf("psci: AFFINITY_INFO cpu %d (MPIDR 0x%x) returned %lld\n", cpu, phys_id, aff);
+	printf("psci: CPU_ON cpu %d (MPIDR 0x%x) entry 0x%llx context 0x%llx -> firmware\n", cpu, phys_id,
+	    psci_smp_loader_entry ? psci_smp_loader_entry : entry, psci_smp_loader_entry ? entry : 0);
 	if (psci_smp_loader_entry != 0) {
 		status = psci_call(PSCI_CPU_ON, phys_id, psci_smp_loader_entry, entry);
 	} else {
