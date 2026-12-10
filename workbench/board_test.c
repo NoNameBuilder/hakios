@@ -222,9 +222,20 @@ a71_wifi_profile(void)
 	    b->wifi.msa_memory_size == 0x180000 && b->wifi.dsp_memory == 0 && b->wifi.dsp_memory_size == 0 &&
 	    b->wifi.board_data != NULL && strcmp(b->wifi.board_data, "bdwlan.bin") == 0,
 	    "its wifi { }: a WCN3990 on SNOC, the MSA fixed region, its board data");
+	/* its panel (panel { }): recorded, round-tripped from the board file, no driver claimed for it yet */
+	CHECK(hakios_board_has(HAKIOS_HAS_PANEL_S6E3FA9), "its listed panel feature");
+	CHECK(b != NULL && b->panel.model != NULL && strcmp(b->panel.model, "S6E3FA9_AMB667UM06") == 0 &&
+	    strcmp(b->panel.supply[0], "ldoa13") == 0 && strcmp(b->panel.supply[1], "") == 0 &&
+	    strcmp(b->panel.supply[2], "") == 0 && strcmp(b->panel.supply[3], "ldoa18") == 0 &&
+	    b->panel.supply_mv[0] == 0 && b->panel.supply_mv[1] == 0 &&
+	    b->panel.supply_mv[2] == 0 && b->panel.supply_mv[3] == 0 &&
+	    b->panel.vddi_gpio == 69 && b->panel.vddr_gpio == 64 &&
+	    b->panel.reset == 11 && b->panel.te == 10,
+	    "its panel { }: model, supplies in order, unset voltages, its four pins");
 	CHECK(strstr(get_string("features"), "touch-sec-ts") != NULL &&
 	    strstr(get_string("features"), "display-scan") != NULL &&
 	    strstr(get_string("features"), "wifi-wcn3990") != NULL &&
+	    strstr(get_string("features"), "panel-s6e3fa9") != NULL &&
 	    strstr(get_string("features"), "wifi-wcn6750") == NULL, "hw.board.features %s", get_string("features"));
 }
 

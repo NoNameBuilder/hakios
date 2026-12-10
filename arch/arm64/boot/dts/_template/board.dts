@@ -25,7 +25,7 @@
 	// and these, each a driver of one part wired the way one phone has it -- list one only if your phone
 	// has that part on the same pins and bus (drivers/board/board.h, Documentation/drivers.md):
 	// touch-goodix, touch-ft3658u, touch-ft5x06, touch-sec-ts, speaker-aw88261, haptic-aw86927, imu-lsm6dso, imu-bmi160, torch-pm8350c,
-	// camera-sm7325, wifi-wcn6750, mic-wcd938x, modem-sm7325, bluetooth-wcn-uart, bluetooth-wcn6750
+	// camera-sm7325, wifi-wcn6750, mic-wcd938x, modem-sm7325, bluetooth-wcn-uart, bluetooth-wcn6750, panel-s6e3fa9
 	// Documentation/features.md has what each needs written down first; tools/boards.py status NAME says it for
 	// this board.
 	features = <>;
@@ -275,6 +275,20 @@
 		// board-data = "bdwlan.elf";   // optional: the file of the radio's board data that the phone's Android loads
 		//                              // (vendor/firmware or the modem partition: bdwlan*, bd_*.elf); board.bin if not said
 		// regdb = "regdb_oem.bin";    // optional: its regulatory database, likewise; regdb.bin if not said
+	// };
+
+	// The display panel, for the feature "panel-s6e3fa9". Only recorded so far: no panel driver reads it yet.
+	// panel {
+		// model = "S6E3FA9_AMB667UM06"; // the panel's own name, as its driver file spells it
+		// supplies = "ldoa13", "", "", "ldoa18"; // RPMh's names of vddio, lab, ibb, vdda, in that order;
+		                                // lab and ibb are "" while they are reached through the PMIC's LCDB
+		                                // (SPMI), which is not designed yet: no RPMh name is faked for them
+		// supply-mv = <1800 0 0 2900>; // millivolts, paired with supplies; 0: not said. Where the panel's
+		                                // data sheet is silent, 0 stays 0
+		// vddi-gpio = <69>;           // the SoC pin that switches the panel's VDDI supply
+		// vddr-gpio = <64>;           // ... VDDR's
+		// reset = <11>;               // the panel's reset pin of the SoC
+		// te = <10>;                  // its TE pin: a different pin from reset
 	// };
 
 	// What Darwin's interface is told of the screen (components/statusbar/inject_statusbar.c). Only for a phone whose
