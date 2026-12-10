@@ -10032,3 +10032,25 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   scanout active, cand25 delta may be invisible
   on those frames by design. Scanout
   reachability audit delegated next.
+
+- CAND24 TIMING AUDIT = BLOCKER (2026-12-10,
+  general subagent, host-only): vcputc_lock
+  deadlock fixed, but kprintf_lock deadlock
+  remains. A71 has no PL011, so PE_kputc =
+  console_write_unbuffered and kernel console
+  defaults to video; a kprintf-originated
+  scroll batch boundary reaches the deferred
+  print while kprintf_lock is held
+  (pe_kprintf.c:118-128) and the inner kprintf
+  spins forever. DO NOT FLASH cand24/cand25
+  kernels as-is if kprintf output is enabled;
+  if suppressed, no deadlock but diagnostic
+  invisible. Recursion/overflow/panic paths
+  clean at cpus=1; multi-CPU pending race and
+  branch-counter pollution during diagnostic
+  print are cosmetic only. Smallest fix:
+  snprintf to stack buffer + per-char
+  console_write_unbuffered (misc_protos.h:247),
+  bypassing kprintf_lock; guard branch[0..2]
+  increments with !vc_t_printing. Fix delegated;
+  cand26 rebuild to follow.
