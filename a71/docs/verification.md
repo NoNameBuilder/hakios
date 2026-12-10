@@ -9094,3 +9094,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   fixed FV font package; HiiDatabaseDxe PE32
   identical proven==cand12. No hang mechanism
   on GraphicsConsole glyph path. No code change.
+- GRAPHICSCONSOLE Start branch re-read fresh
+  (GraphicsConsole.c:417-502,697-751): pin nonzero
+  -> branch2 CheckModeSupported(4096,1080) only;
+  branch1 highest-res MaxMode loop (:426-455, the
+  cand<10 hang) unreachable in cand12 by
+  construction (PCD pair in FD DB, pcd harness ok).
+  Match at ModeNumber 0 iteration 0 (QueryMode(0)
+  == {4096,1080}); inner current-Info check
+  (:724-738) either breaks pre-set or calls
+  SetMode(0) itself - load-bearing call host-proven
+  success (only 3 error exits; gate publisher EnvDxe
+  apriori in FV, publisher census clean). Start
+  second SetMode (:490) skipped when Mode==0 after.
+  Latent trap noted honestly: if SetMode(0) ever
+  errored, CheckModeSupported loop has no
+  break-on-error and fallback 800x600 (:470-486)
+  would spin toward MaxMode - unreachable while
+  host-proof holds. No code change (stock driver).
