@@ -9711,3 +9711,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   lines at early-line speed; launchd panic
   text still to capture (partition log write
   unreliable - screen report needed).
+- CAND19 FLASHED (2026-12-10, user go): device
+  RZ8N71R3BSA TWRP. Host sha256 re-verified
+  0b266fe15907bdf479ae1a6e1d4443a1b5ff5185a1c
+  bf01b0ede31a6f2990bcd (8558592 B). by-name/
+  boot -> sda21 67108864 B. Pushed
+  /tmp/cand19.img, device sha256 identical.
+  dd bs=1048576 conv=fsync 8558592 B,
+  DD_EXIT=0, sync. Read-back head sha256
+  identical 0b266fe1... NO reboot sent.
+  Payload a71-12: kernel-only vs cand18.
+  Outcome pending user manual reboot: kernel
+  post-fill scroll speed, launchd panic text.
