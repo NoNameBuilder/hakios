@@ -7368,3 +7368,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   already-audited bounded waits (GDSC 250, DSI PLL
   single-call fail-soft). SetMode path included in
   this census; no new host-provable suspect.
+- PMICGPIO SLOT PUBLISHER CONFIRMED (fresh GUID-byte
+  scan, both FVs): protocol 60759B13-A8BF-46FE-B7E6-
+  797BFB335DF3 (DisplayDxe slot 0x3e230) hits stock =
+  DisplayDxe, ButtonsDxe, PmicDxe(5776232E), AdcDxe,
+  UsbConfigDxe, RidAdc(stock-only), Vib; cand9 =
+  DisplayDxe, ButtonsDxe, PmicDxe, AdcDxe,
+  UsbConfigDxe, Vib, A71KeysDxe(ours-only). Common
+  set identical except consumer-class RidAdc/A71Keys.
+  PmicDxe.efi (Binaries, PE32==stock) contains BOTH
+  Pmic slot GUIDs (60759B13 and 5BEF7C41, measured
+  present in file bytes). PmicDxe apriori 36/35
+  stock/cand9, before Display 62/61 (cycle 23). All 8
+  DisplayDxe runtime-located slots now have named
+  common publishers apriori-before in both chains.
