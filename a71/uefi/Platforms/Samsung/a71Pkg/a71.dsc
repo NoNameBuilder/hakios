@@ -94,6 +94,19 @@
   #
   gQcomPkgTokenSpaceGuid.PcdPlatformType|"WP"
 
+[PcdsDynamicDefault]
+  #
+  # GraphicsConsole Start takes its "highest resolution" branch when these
+  # are 0 (SiliciumPkg.dsc.inc default) and loops ModeIndex < GOP MaxMode.
+  # Stock DisplayDxe leaves MaxMode == 0xFFFFFFFF (its only MaxMode store,
+  # entry stur -1 @0x18e4), so that branch spins ~4B QueryMode calls and
+  # hangs DXE before BDS. Pinning the panel's single mode (1080x2400,
+  # DT-info idx22) takes the CheckModeSupported branch, which matches
+  # QueryMode(0) and breaks via SetMode(0) on the first iteration.
+  #
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|1080
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution|2400
+
 [LibraryClasses]
   #
   # Memory Libraries
