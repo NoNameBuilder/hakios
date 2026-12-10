@@ -7715,3 +7715,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (DisplayDxe slot 0x3e240 publisher) nor RPMh
   (Clock/CPR synchronous RPC underneath) can
   deadwait in own code on the entry path.
+- CMDDBDXE CENSUS (4926 insns, 41 backedges): 18
+  cmp-imm, 6 cmp-reg, 2 test-and; all 15
+  no-counter-near plain `b` joins - ZERO
+  conditional without counter. HWIODXE CENSUS
+  (5006 insns, 39 backedges): 14 cmp-imm, 5
+  cmp-reg, 2 subs-counter, 1 test-and; all 17
+  no-counter-near plain `b` joins - ZERO
+  conditional without counter. ClockDxe's
+  Command-DB and HWIO synchronous callees cannot
+  deadwait in own code. Remaining Binaries drivers
+  off the DisplayDxe/CPRDxe/ClockDxe entry call
+  trees: NpaDxe, PdcDxe, PILDxe, CipherDxe,
+  HashDxe, RNGDxe, ULogDxe, ShmBridgeDxe, EnvDxe,
+  DDRInfoDxe, TsensDxe, AdcDxe, GpiDxe + USB/
+  charger/HAL set - none called synchronously
+  during DisplayDxe entry (publisher/entry audits
+  cycles 1-62).
