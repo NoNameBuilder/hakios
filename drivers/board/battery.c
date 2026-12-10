@@ -281,7 +281,10 @@ extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 static void
 battery_tell_ios(const struct loader_battery *sample)
 {
-	const int mv = (sample->flags & LOADER_BATTERY_VOLTAGE_VALID) ? sample->voltage_mv : -1;
+	/* (a voltage no cell has is none, as the current and the temperature below: multiplied by 1000 for Darwin and
+	 * added the resistance's drop in the estimate, a word near the int's end went past it) */
+	const int mv = (sample->flags & LOADER_BATTERY_VOLTAGE_VALID) && sample->voltage_mv >= 0 &&
+	    sample->voltage_mv <= 20000 ? sample->voltage_mv : -1;
 	const int external = (sample->flags & LOADER_BATTERY_CHARGER_PRESENT) != 0;
 	/* (a current that cannot be is none: battery_core.h, BAT_MOST_MA) */
 	const int ma = sample->current_ma >= -BAT_MOST_MA && sample->current_ma <= BAT_MOST_MA ? sample->current_ma : 0;

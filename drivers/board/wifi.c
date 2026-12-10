@@ -1735,7 +1735,8 @@ our_item_make_locked(uint32_t partition)
 	}
 	for (at = sizeof(header); at < header.free_uncached;) {
 		if (!smem_peek(partition + at, &entry, sizeof(entry)) || entry.canary != SMEM_CANARY || entry.item == ITEM_SMP2P_OURS ||
-		    entry.size > header.size) {
+		    entry.size > header.size ||
+		    (uint64_t)at + sizeof(entry) + entry.padding_header + entry.size > header.free_uncached) {
 			break;
 		}
 		at += sizeof(entry) + entry.padding_header + entry.size;
@@ -3945,6 +3946,7 @@ hakios_wifi_quiesce(void)
 		 * bring-up gave up before it, leaves the mapping -- and the next kernel would find a match for the radio's stream
 		 * that is nobody's) */
 		leaving = true;
+		new_from = ~0u;                         /* (no pauses: put() would sleep in hold() with wifi_fine, as below) */
 		radio_space_off();
 		return;
 	}

@@ -1709,7 +1709,8 @@ our_item_make(uint32_t partition, uint32_t item, uint32_t bytes)
 	}
 	for (at = sizeof(header); at < header.free_uncached;) {
 		if (!smem_peek(partition + at, &entry, sizeof(entry)) || entry.canary != SMEM_CANARY || entry.item == item ||
-		    entry.size > header.size) {
+		    entry.size > header.size ||
+		    (uint64_t)at + sizeof(entry) + entry.padding_header + entry.size > header.free_uncached) {
 			break;
 		}
 		at += sizeof(entry) + entry.padding_header + entry.size;
@@ -2393,7 +2394,7 @@ ipa_firmware_load(void)
 		if (segments[i].type == 1 && !MDT_HASH(segments[i].flags) && segment_file[i] != NULL && segments[i].file_size >= 16 &&
 		    segments[i].vaddr >= 0x01e00000u && segments[i].vaddr < 0x01f00000u) {
 			struct block iram = { "ipa iram", segments[i].vaddr & ~0xfffu, 0x8000 };
-			uint32_t n = segments[i].file_size < 256 ? segments[i].file_size : 256, same = 0, first[4];
+			uint32_t n = (segments[i].file_size < 256 ? segments[i].file_size : 256) & ~3u, same = 0, first[4];
 
 			need_for_now(&iram);
 			for (uint32_t at = 0; at < n; at += 4) {

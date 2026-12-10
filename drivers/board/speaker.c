@@ -404,7 +404,9 @@ acf_monitor(uint16_t device, const uint8_t *block, uint32_t length)
 		a->vbat_rows[i].max = (int16_t)(row[2] | row[3] << 8);
 		a->vbat_rows[i].less = (uint16_t)(row[6] | row[7] << 8);
 		if (vmax < 0 && per_eighth > 0) {
-			a->vbat_rows[i].less += (uint16_t)((-(int64_t)vmax + per_eighth / 2) / per_eighth);
+			uint64_t less = a->vbat_rows[i].less + (uint64_t)((-(int64_t)vmax + per_eighth / 2) / per_eighth);
+
+			a->vbat_rows[i].less = less > 0xffff ? 0xffff : (uint16_t)less;
 		}
 	}
 	a->temp_count = temp_count;
@@ -450,7 +452,8 @@ acf_profiles(const uint8_t *acf, uint64_t size)
 		memcpy(name, entry + 4, 16);
 		name[16] = 0;
 		if (kind == ACF_DATA_MONITOR) {
-			acf_monitor(device, acf + offset, (uint64_t)offset + length <= size ? length : 0);
+			acf_monitor(device, (uint64_t)offset + length <= size ? acf + offset : acf,
+			    (uint64_t)offset + length <= size ? length : 0);
 			continue;
 		}
 		if (kind != ACF_DATA_REGISTERS || profile != ACF_PROFILE_MUSIC || strcmp(name, "aw88261") != 0) {

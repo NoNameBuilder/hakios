@@ -764,7 +764,9 @@ ufs_is_var(dev_t dev)
 static uint64_t
 ufs_var_bytes(void)
 {
-	return ufs_part_bytes((uint32_t)ufs_write_part) - UFS_VAR_FIRST * 4096;
+	uint64_t bytes = ufs_part_bytes((uint32_t)ufs_write_part);
+
+	return bytes > UFS_VAR_FIRST * 4096 ? bytes - UFS_VAR_FIRST * 4096 : 0;
 }
 
 /* Whole blocks: through this kernel's own driver when it is in, else through the loader (flushed, read back) */
@@ -1431,10 +1433,17 @@ ufs_bench(__unused void *arg, __unused wait_result_t wr)
 	}
 	if (dst == NULL || part == BLOCK_MAX_PARTS) {
 		printf("ufs: bench: no partition darwin, or no memory\n");
+		if (dst != NULL) {
+			kfree_data(dst, ufs_buffer_size);
+		}
 		return;
 	}
 	for (unsigned z = 0; z < sizeof(sizes) / sizeof(sizes[0]); z++) {
 		uint64_t total = sizes[z] <= 16384 ? (16ULL << 20) : (128ULL << 20), done = 0, n = 0;
+
+		if (sizes[z] > ufs_buffer_size) {
+			continue;     /* (dst is one buffer: a request bigger than it would write past it) */
+		}
 		uint64_t wait0 = ufs_wait_us, copy0 = ufs_copy_us, loader0 = ufs_page->answer.ticks;
 		uint64_t started = mach_absolute_time(), ns, loader_ns;
 		int error = 0;
@@ -1698,6 +1707,15 @@ ufs_native_check(void)
 	ufs_cmp_x = kalloc_data(UFS_CMP_BUFFER, Z_WAITOK);
 	ufs_cmp_y = kalloc_data(UFS_CMP_BUFFER, Z_WAITOK);
 	if (h == NULL || ufs_cmp_x == NULL || ufs_cmp_y == NULL) {
+		if (h != NULL) {
+			kfree_data(h, 4096);
+		}
+		if (ufs_cmp_x != NULL) {
+			kfree_data(ufs_cmp_x, UFS_CMP_BUFFER);
+		}
+		if (ufs_cmp_y != NULL) {
+			kfree_data(ufs_cmp_y, UFS_CMP_BUFFER);
+		}
 		printf("ufs: native check: no memory\n");
 		return;
 	}
@@ -1932,14 +1950,30 @@ hakios_ufs_init(void)
 	}
 	for (uint32_t i = 0; i < ufs_parts; i++) {
 		char name[48];
+		static char made_names[BLOCK_MAX_PARTS][48];
+		static unsigned made_names_count;
+		bool dup = false;
 
 		ufs_bsize[i] = ufs_page->part[i].block_size;
 		if (ufs_page->part[i].flags & BLOCK_PART_UNIT) {
 			continue;               /* the units are for this kernel's own driver to be checked against */
 		}
 		snprintf(name, sizeof(name), "ufs_%s", ufs_page->part[i].name);
+		/* a/b slot pairs share one reference name in the loader's table (ufs_survey.c:
+		 * "bluetooth_a" and "bluetooth_b" are both "bluetooth"): the first slot's node
+		 * stands for both, instead of a second node failing with EEXIST. */
+		for (unsigned s = 0; s < made_names_count; s++) {
+			if (strcmp(made_names[s], name) == 0) {
+				dup = true;
+				break;
+			}
+		}
+		if (dup) {
+			continue;
+		}
+		strlcpy(made_names[made_names_count++], name, sizeof(made_names[0]));
 		if (devfs_make_node(makedev(ufs_bmajor, i), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "%s", name) == NULL) {
-			printf("ufs: no node for %s (the same name twice?)\n", name);
+			printf("ufs: no node for %s\n", name);
 			continue;
 		}
 		snprintf(name, sizeof(name), "rufs_%s", ufs_page->part[i].name);
@@ -2074,7 +2108,11 @@ hakios_ufs_init(void)
 	 * on. Its writes through this kernel's own driver into that window alone (ufs_var_native=0: through the
 	 * loader), when the driver is in and knows darwin's unit.
 	 */
-	if (ufs_write_part >= 0) {
+	if (ufs_write_part >= 0 && UFS_DARWIN_BLOCKS <= UFS_VAR_FIRST) {
+		printf("ufs: darwin has no room past block %llu for a data volume: /dev/ufs_darwin_var not published\n",
+		    UFS_VAR_FIRST);
+	}
+	if (ufs_write_part >= 0 && UFS_DARWIN_BLOCKS > UFS_VAR_FIRST) {
 		uint32_t native = 1;
 
 		(void)devfs_make_node(makedev(ufs_bmajor, UFS_VAR_MINOR), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "ufs_darwin_var");

@@ -86,16 +86,17 @@ trace_frame(const char *way, const uint8_t *frame, size_t length, size_t whole)
 		return;
 	}
 	type = (uint16_t)(frame[12] << 8 | frame[13]);
-	l4 = ip + 4 * (ip[0] & 0xf);
-	ports = type == ETHERTYPE_IP && (ip[9] == IPPROTO_TCP || ip[9] == IPPROTO_UDP) && l4 + 4 <= end;
+	/* (offsets, not pointers past the frame: a 42-byte frame's l4+20 may lie past its buffer) */
+	l4 = ETHER_HDR_LEN + 4 * (ip[0] & 0xf) <= length ? ip + 4 * (ip[0] & 0xf) : end;
+	ports = type == ETHERTYPE_IP && (ip[9] == IPPROTO_TCP || ip[9] == IPPROTO_UDP) && (size_t)(end - l4) >= 4;
 	if (net_names && names < NAMES_MAX && ports && way[0] == 'o') {
-		if (ip[9] == IPPROTO_UDP && (l4[2] << 8 | l4[3]) == 53 && l4 + 8 + 12 < end) {
+		if (ip[9] == IPPROTO_UDP && (l4[2] << 8 | l4[3]) == 53 && (size_t)(end - l4) > 8 + 12) {
 			char name[128];
 			const uint8_t *label = l4 + 8 + 12;
 			size_t n = 0;
 
 			/* the question: lengths and labels, up to a zero */
-			while (label < end && *label != 0 && *label < 64 && label + 1 + *label < end && n + *label + 2 < sizeof(name)) {
+			while (label < end && *label != 0 && *label < 64 && (size_t)(end - label) > 1 + *label && n + *label + 2 < sizeof(name)) {
 				memcpy(name + n, label + 1, *label);
 				n += *label;
 				name[n++] = '.';
@@ -103,8 +104,8 @@ trace_frame(const char *way, const uint8_t *frame, size_t length, size_t whole)
 			}
 			name[n ? n - 1 : 0] = 0;
 			names++;
-			printf("net: asks for the name %s (type %u)\n", name, label + 2 < end ? label[1] << 8 | label[2] : 0);
-		} else if (ip[9] == IPPROTO_TCP && l4 + 14 <= end && (l4[13] & 0x12) == 0x02) {
+			printf("net: asks for the name %s (type %u)\n", name, (size_t)(end - label) > 2 ? label[1] << 8 | label[2] : 0);
+		} else if (ip[9] == IPPROTO_TCP && (size_t)(end - l4) >= 14 && (l4[13] & 0x12) == 0x02) {
 			names++;
 			printf("net: connects to %u.%u.%u.%u port %u\n", ip[16], ip[17], ip[18], ip[19], l4[2] << 8 | l4[3]);
 		}
@@ -117,7 +118,7 @@ trace_frame(const char *way, const uint8_t *frame, size_t length, size_t whole)
 		printf("net: %s %zu bytes: IPv4 %s %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u%s\n", way, whole, ip[9] == IPPROTO_TCP ? "TCP" :
 		    ip[9] == IPPROTO_UDP ? "UDP" : ip[9] == IPPROTO_ICMP ? "ICMP" : "protocol?", ip[12], ip[13], ip[14], ip[15],
 		    ports ? l4[0] << 8 | l4[1] : 0, ip[16], ip[17], ip[18], ip[19], ports ? l4[2] << 8 | l4[3] : 0,
-		    ip[9] == IPPROTO_TCP && ports && l4 + 14 <= end ? (l4[13] & 2 ? " SYN" : l4[13] & 1 ? " FIN" : l4[13] & 4 ? " RST" : "") : "");
+		    ip[9] == IPPROTO_TCP && ports && (size_t)(end - l4) >= 14 ? (l4[13] & 2 ? " SYN" : l4[13] & 1 ? " FIN" : l4[13] & 4 ? " RST" : "") : "");
 	} else {
 		printf("net: %s %zu bytes: %s (type %#x) to %02x:%02x:%02x:%02x:%02x:%02x\n", way, whole, type == ETHERTYPE_ARP ? "ARP" :
 		    type == ETHERTYPE_IPV6 ? "IPv6" : "?", type, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);

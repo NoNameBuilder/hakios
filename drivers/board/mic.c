@@ -287,6 +287,9 @@ afe_service_param(const char *what, uint32_t module, uint32_t param, const void 
 	uint32_t *head = (uint32_t *)packet;
 	struct afe_param *p = (struct afe_param *)(packet + 16);
 
+	if (size > 64) {
+		return false;
+	}
 	bzero(packet, sizeof(packet));
 	head[0] = (uint32_t)sizeof(*p) + size;          /* payload size; address 0 and handle 0: in band */
 	p->module = module;
@@ -317,6 +320,9 @@ vote(uint32_t block, const char *client)
 	struct hakios_apr_answer answer;
 	char what[80];
 
+	if (block >= sizeof(vote_handle) / sizeof(vote_handle[0])) {
+		return false;
+	}
 	strlcpy(request.client, client, sizeof(request.client));
 	snprintf(what, sizeof(what), "the LPASS's vote for block %u (\"%s\")", block, client);
 	if (!command(what, APR_SVC_AFE, AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &request, sizeof(request),
@@ -338,6 +344,9 @@ devote(uint32_t block)
 	uint32_t request[2] = { block, vote_handle[block] };
 	char what[64];
 
+	if (block >= sizeof(voted) / sizeof(voted[0])) {
+		return;
+	}
 	if (!voted[block]) {
 		return;
 	}
@@ -1328,6 +1337,9 @@ afe_port_param(uint32_t module, uint32_t param, const void *data, uint16_t size,
 	uint8_t packet[16 + sizeof(struct afe_param) + 64];
 	struct afe_param *p = (struct afe_param *)(packet + 16);
 
+	if (size > 64) {
+		return false;
+	}
 	bzero(packet, sizeof(packet));
 	*(uint16_t *)packet = MIC_PORT;
 	*(uint16_t *)(packet + 2) = (uint16_t)(sizeof(*p) + size);
@@ -1381,7 +1393,7 @@ dsp_path_on(void)
 		uint16_t session, copps;
 		uint16_t copp[2];
 	} __attribute__((packed)) route = { ADM_MATRIX_AUDIO_TX, 1, MIC_SESSION, 1, { 0, 0 } };
-	struct hakios_apr_answer answer;
+	struct hakios_apr_answer answer = { 0 };
 	uint32_t bytes = 0;
 	bool answered;
 

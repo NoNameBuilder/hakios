@@ -532,9 +532,14 @@ gic_v3_irq_cpu_init(void)
 
 	uint32_t waker = gic_read32(gicr + GICR_WAKER);
 	if (waker & (GICR_WAKER_PROCSLEEP | GICR_WAKER_CHILDASLEEP)) {
+		uint32_t tries = 0;
+
 		gic_write32(gicr + GICR_WAKER, waker & ~GICR_WAKER_PROCSLEEP);
-		while (gic_read32(gicr + GICR_WAKER) & GICR_WAKER_CHILDASLEEP) {
-			/* spin until the redistributor is awake */
+		while ((gic_read32(gicr + GICR_WAKER) & GICR_WAKER_CHILDASLEEP) && tries < 1000000u) {
+			tries++;
+		}
+		if (gic_read32(gicr + GICR_WAKER) & GICR_WAKER_CHILDASLEEP) {
+			kprintf("gic: cpu %d redistributor wake timeout\n", cpu);
 		}
 	}
 
@@ -562,9 +567,14 @@ gic_v3_irq_cpu_init(void)
 	/* Distributor: affinity routing, Group 1 enabled (normally already so) */
 	uint32_t ctlr = gic_read32(gicd_base + GICD_CTLR);
 	if ((ctlr & (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) != (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) {
+		uint32_t tries = 0;
+
 		gic_write32(gicd_base + GICD_CTLR, ctlr | GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS);
-		while (gic_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP) {
-			/* wait for the write to take effect */
+		while ((gic_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP) && tries < 1000000u) {
+			tries++;
+		}
+		if (gic_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP) {
+			kprintf("gic: cpu %d distributor enable timeout\n", cpu);
 		}
 	}
 

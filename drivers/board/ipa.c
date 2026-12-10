@@ -717,7 +717,7 @@ hakios_ipa_transmit(uint8_t mux, const void *packet, size_t length)
 	uint32_t slot;
 	uint8_t *buffer;
 
-	if (!ready || length == 0 || length + 4 > ch->buffer_size) {
+	if (!ready || length == 0 || length > ch->buffer_size - 4) {
 		return false;
 	}
 	lck_mtx_lock(&ipa_lock);
@@ -867,6 +867,14 @@ hakios_ipa_data_setup(void)
 	status = gsi_rd(GSI_STATUS);
 	shared = ipa_rd(IPA_SHARED_MEM_SIZE);
 	mem_offset = 8 * (shared >> 16);
+	if ((shared & 0xffff) == 0 || mem_offset + 0x3000 > 0x4000) {
+		/* (the base is a boot-arg's or another phone's default: what was read may not be the IPA at all,
+		 * and the endpoint registers below are written through it -- refuse rather than write blind) */
+		printf("ipa: the shared memory register %#x (offset %u, %u bytes) is not this IPA's 0x3000 bytes inside "
+		    "the 0x4000 window: no data path (pass soc_ipa_base/soc_gsi_base for this board)\n",
+		    shared, mem_offset, 8 * (shared & 0xffff));
+		return false;
+	}
 	if ((status & 1) == 0) {
 		printf("ipa: the GSI is not enabled (status %#x): no data path\n", status);
 		return false;

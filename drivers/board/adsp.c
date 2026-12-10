@@ -1337,7 +1337,8 @@ our_item_make(uint32_t partition)
 	}
 	for (at = sizeof(header); at < header.free_uncached;) {
 		if (!smem_peek(partition + at, &entry, sizeof(entry)) || entry.canary != SMEM_CANARY || entry.item == ITEM_SMP2P_OURS ||
-		    entry.size > header.size) {
+		    entry.size > header.size ||
+		    (uint64_t)at + sizeof(entry) + entry.padding_header + entry.size > header.free_uncached) {
 			break;
 		}
 		at += sizeof(entry) + entry.padding_header + entry.size;
@@ -2569,7 +2570,7 @@ apr_input(const uint8_t *data, uint32_t length)
 	}
 	bzero(apr_answer.words, sizeof(apr_answer.words));
 	memcpy(apr_answer.words, data + header_length, payload < sizeof(apr_answer.words) ? payload : sizeof(apr_answer.words));
-	apr_answer.length = payload;
+	apr_answer.length = payload < sizeof(apr_answer.words) ? payload : sizeof(apr_answer.words);
 	apr_answer.opcode = header.opcode;
 	apr_answer.token = header.token;
 	/* (the words before the flag, for the waiter on another core: released, and acquired there) */

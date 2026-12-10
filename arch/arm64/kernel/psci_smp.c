@@ -226,7 +226,7 @@ psci_smp_start_cpu(int cpu)
 	uint32_t phys_id = cdp->cpu_phys_id, stage;
 	uint64_t entry = ml_static_vtop((vm_offset_t)&LowResetVectorBase);
 	uint64_t now, deadline;
-	int64_t status;
+	int64_t status, aff;
 	bool faulted = false;
 	static bool psci_smp_init_done;
 
@@ -271,11 +271,17 @@ psci_smp_start_cpu(int cpu)
 		    phys_id, psci_smp_loader_entry ? psci_smp_loader_entry : entry, entry);
 		loader_log_line(line);
 	}
+	printf("psci: AFFINITY_INFO cpu %d (MPIDR 0x%x) -> firmware\n", cpu, phys_id);
+	aff = psci_call(PSCI_AFFINITY_INFO, phys_id, 0, 0);
+	printf("psci: AFFINITY_INFO cpu %d (MPIDR 0x%x) returned %lld\n", cpu, phys_id, aff);
+	printf("psci: CPU_ON cpu %d (MPIDR 0x%x) entry 0x%llx context 0x%llx -> firmware\n", cpu, phys_id,
+	    psci_smp_loader_entry ? psci_smp_loader_entry : entry, psci_smp_loader_entry ? entry : 0);
 	if (psci_smp_loader_entry != 0) {
 		status = psci_call(PSCI_CPU_ON, phys_id, psci_smp_loader_entry, entry);
 	} else {
 		status = psci_call(PSCI_CPU_ON, phys_id, entry, 0);
 	}
+	printf("psci: CPU_ON cpu %d (MPIDR 0x%x) returned %lld\n", cpu, phys_id, status);
 	if (status != 0) {
 		os_atomic_andnot(&psci_smp_started, 1u << cpu, relaxed);
 		os_atomic_store(&psci_smp_cpu_stage[cpu], 0, release);
@@ -285,8 +291,13 @@ psci_smp_start_cpu(int cpu)
 	}
 
 	clock_interval_to_deadline(PSCI_SMP_START_SECONDS, NSEC_PER_SEC, &deadline);
+	uint32_t last_stage = 0;
 	do {
 		stage = os_atomic_load(&psci_smp_cpu_stage[cpu], acquire);
+		if (stage != last_stage) {
+			last_stage = stage;
+			printf("psci: cpu %d stage %u\n", cpu, stage);
+		}
 		if (stage >= PSCI_SMP_CPU_RUNNING) {
 			return KERN_SUCCESS;
 		}
@@ -300,7 +311,7 @@ psci_smp_start_cpu(int cpu)
 		if (faulted) {
 			break;
 		}
-		delay_for_interval(1, NSEC_PER_MSEC);
+		/* busy-wait, no thread block under QHEE */
 		now = mach_absolute_time();
 	} while (now < deadline);
 

@@ -261,6 +261,9 @@ hakios_spmi_read(vm_offset_t channel, uint8_t reg, uint8_t *bytes, uint32_t coun
 	const char *problem;
 	uint32_t data[2];
 
+	if (count == 0 || count > 8) {
+		return "a transfer of more than eight bytes is not made";
+	}
 	wr(channel + CHANNEL_COMMAND, COMMAND_READ | (uint32_t)reg << 4 | (count - 1));
 	problem = hakios_spmi_problem(hakios_spmi_wait(channel));
 	data[0] = rd(channel + OBSERVER_DATA0);

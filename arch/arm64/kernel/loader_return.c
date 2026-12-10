@@ -60,6 +60,7 @@ extern void hakios_imu_quiesce(void);
 extern void hakios_goodix_quiesce(void);
 extern void hakios_fts_quiesce(void);
 extern void hakios_ft5x06_quiesce(void);
+extern void hakios_sec_ts_quiesce(void);
 extern void hakios_torch_quiesce(void);
 extern void hakios_bt_wcn6750_quiesce(void);
 extern void hakios_backlight_quiesce(void);
@@ -574,7 +575,7 @@ loader_log_append_msgbuf(void)
 	if (mb == NULL || mb->msg_bufc == NULL || mb->msg_size <= 0 || mb->msg_bufx < 0 || mb->msg_bufx > mb->msg_size) {
 		return;
 	}
-	loader_log_puts("\n--- kernel message buffer ---\n");
+	loader_log_puts("\nkernel message buffer:\n");
 	/* oldest data first: [bufx, size) is only meaningful once the buffer has wrapped */
 	for (int pass = 0; pass < 2; pass++) {
 		int from = pass == 0 ? mb->msg_bufx : 0;
@@ -627,6 +628,7 @@ loader_return(void)
 	hakios_goodix_quiesce();       /* the Goodix touch controller's polling stopped, the chip powered down, if it was powered up */
 	hakios_fts_quiesce();          /* the FocalTech touch controller's polling stopped and the chip powered off, likewise */
 	hakios_ft5x06_quiesce();       /* ... and the one on I2C, its bus's pins given back as they were found */
+	hakios_sec_ts_quiesce();       /* ... and the A71's SEC Y771, its analog supply off and its bus given back */
 	hakios_torch_quiesce();        /* the flashlight off, if it was lit */
 	hakios_backlight_quiesce();     /* the panel's light back where the loader expects it */
 	hakios_display_quiesce();       /* the panel back on the firmware's framebuffer, the frame on it copied there (flipping) */
@@ -645,7 +647,7 @@ loader_return(void)
 	 */
 	loader_log_linearize();
 	if (!loader_return_entered && loader_keep_len != 0) {
-		loader_log_puts("\n--- kept lines (dtouch, hakios26, exec) ---\n");
+		loader_log_puts("\nkept lines (dtouch, hakios26, exec):\n");
 		for (uint32_t i = 0; i < loader_keep_len; i++) {
 			loader_log_putc(loader_keep[i]);
 		}
@@ -655,7 +657,7 @@ loader_return(void)
 	}
 	if (!loader_return_entered && debug_buf_base != NULL && debug_buf_ptr > debug_buf_base &&
 	    (size_t)(debug_buf_ptr - debug_buf_base) < 256 * 1024) {
-		loader_log_puts("\n--- panic buffer ---\n");
+		loader_log_puts("\npanic buffer:\n");
 		for (const char *c = debug_buf_base; c < debug_buf_ptr; c++) {
 			loader_log_putc(*c);
 		}
@@ -706,7 +708,7 @@ loader_keep_replay(void)
 	uint32_t at = 0, end = loader_keep_len;
 
 	loader_keep_replaying = true;
-	loader_log_line("\n--- kept lines (dtouch, hakios26, exec), again ---\n");
+	loader_log_line("\nkept lines (dtouch, hakios26, exec), again:\n");
 	while (at < end) {
 		uint32_t n = 0;
 
@@ -718,7 +720,7 @@ loader_keep_replay(void)
 		line[n] = 0;
 		loader_log_line(line);
 	}
-	loader_log_line("--- end of kept lines ---\n");
+	loader_log_line("end of kept lines:\n");
 	loader_keep_replaying = false;
 }
 
@@ -732,7 +734,7 @@ hk_stack_snapshot_call(__unused thread_call_param_t p0, __unused thread_call_par
 static void
 loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
-	static const char banner[] = "\n--- loader_return_after expired ---\n";
+	static const char banner[] = "\nloader_return_after expired:\n";
 	uint32_t cpu = 0, as_panic = 0;
 
 	for (const char *c = banner; *c; c++) {
@@ -812,7 +814,7 @@ loader_stop_poll(__unused thread_call_param_t p0, __unused thread_call_param_t p
 	uint64_t deadline;
 
 	if (loader_live.stop) {
-		static const char banner[] = "\n--- the host asked for the end of the run: back to the loader ---\n";
+		static const char banner[] = "\nthe host asked for the end of the run: back to the loader:\n";
 		for (const char *c = banner; *c; c++) {
 			loader_log_putc(*c);
 		}

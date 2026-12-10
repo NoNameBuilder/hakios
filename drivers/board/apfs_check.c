@@ -744,7 +744,8 @@ census_dir(struct census *cs)
 		for (p = dbuf; p < dbuf + got;) {
 			struct dirent *de = (struct dirent *)p;
 
-			if (de->d_reclen == 0 || p + de->d_reclen > dbuf + got) {
+			if (de->d_reclen == 0 || p + de->d_reclen > dbuf + got ||
+			    de->d_reclen < offsetof(struct dirent, d_name) + de->d_namlen) {
 				printf("apfs-check: %s: a directory entry of %u bytes\n",
 				    cs->path + cs->rel, de->d_reclen);
 				cs->errors++;

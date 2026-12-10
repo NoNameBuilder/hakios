@@ -463,7 +463,15 @@ frpc_call(uint32_t handle, uint32_t scalars, struct frpc_arg *args, bool kernel,
 		uint64_t *remote = (uint64_t *)(base + 16 * i);
 
 		if (args[i].length != 0 && remote[0] != 0) {
-			memcpy(args[i].data, base + (remote[0] - dsp_address(pool)), args[i].length);
+			/* (the DSP writes the pool through the SMMU: its copy of the address is not trusted.
+			 * The argument was placed inside the first CALL_BYTES; anything else is refused.) */
+			uint64_t off = remote[0] - dsp_address(pool);
+
+			if (off <= CALL_BYTES && args[i].length <= CALL_BYTES - off) {
+				memcpy(args[i].data, base + off, args[i].length);
+			} else {
+				bzero(args[i].data, args[i].length);
+			}
 		}
 	}
 	*value = frpc.answer;
@@ -529,11 +537,13 @@ is_dir(const char *dir)
 	size_t n = strlen(dir);
 
 	for (const char *line = manifest; line != NULL && line < manifest + manifest_size;) {
-		if (strncmp(line, dir, n) == 0) {
+		const char *end = memchr(line, '\n', (size_t)(manifest + manifest_size - line));
+		size_t linelen = (size_t)((end != NULL ? end : manifest + manifest_size) - line);
+
+		if (linelen >= n && strncmp(line, dir, n) == 0) {
 			return true;
 		}
-		line = memchr(line, '\n', (size_t)(manifest + manifest_size - line));
-		line = line != NULL ? line + 1 : NULL;
+		line = end != NULL ? end + 1 : NULL;
 	}
 	return false;
 }
@@ -770,7 +780,9 @@ apps_std(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
 				/* (a directory under it: said once, at its first file; its other files are skipped) */
 				const char *next = end + 1;
 
-				while (next < manifest + manifest_size && strncmp(next, line, (size_t)(slash - line) + 1) == 0) {
+				while (next < manifest + manifest_size &&
+				    (size_t)(manifest + manifest_size - next) >= (size_t)(slash - line) + 1 &&
+				    strncmp(next, line, (size_t)(slash - line) + 1) == 0) {
 					const char *e = memchr(next, '\n', (size_t)(manifest + manifest_size - next));
 
 					next = e != NULL ? e + 1 : manifest + manifest_size;
@@ -857,7 +869,11 @@ apps_mem(uint32_t method, const struct buffers *in, uint8_t **out, const uint32_
 	if (in->n > 0 && in->b[0].length >= 32) {
 		memcpy(&length, in->b[0].data + 24, 8);
 	}
-	length = (length + 4095) & ~4095ull;
+	if (length > POOL_PAGES * 4096ull) {
+		length = POOL_PAGES * 4096ull + 1;        /* (refused below; rounding it could wrap past the pool check) */
+	} else {
+		length = (length + 4095) & ~4095ull;
+	}
 	if (!(rflags & 0x1000) || length == 0 || pool_used + length > POOL_PAGES * 4096ull) {
 		tell("fastrpc: the DSP asks for %llu bytes (flags %#x): %s\n", length, rflags, !(rflags & 0x1000) ? "not a request for pages, "
 		    "not served" : "more than there is");
@@ -903,7 +919,7 @@ unpack(const uint8_t *data, uint32_t length, uint32_t count, struct buffers *in)
 		if (n != 0) {
 			at = (at + 7) & ~7u;
 		}
-		if (at + n > length) {
+		if (at > length || n > length - at) {
 			return false;
 		}
 		in->b[i].data = data + at;

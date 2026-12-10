@@ -1235,7 +1235,7 @@ hc_uefi_slot0(uint8_t *upiu, uint32_t *dw0)
 	volatile const uint8_t *u;
 
 	*dw0 = hc_uefi_list[0];
-	if (ucd < hc_uefi_map_pa || ucd + 32 > hc_uefi_map_pa + hc_uefi_map_size) {
+	if (ucd < hc_uefi_map_pa || ucd - hc_uefi_map_pa > hc_uefi_map_size - 32) {
 		return "UEFI's command descriptor is not where it was";
 	}
 	u = (volatile const uint8_t *)(hc_uefi_map_va + (ucd - hc_uefi_map_pa));
@@ -1590,13 +1590,14 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 	if (loader->hc_pa == 0 || (loader->hc_pa & 0xfff) || loader->area_pa == 0 || loader->slots != SLOTS || (loader->area_pa & 0x3ff) ||
 	    loader->ucd_size < UCD_PRDT + 16 * (hc_slot_buffer / PRD_MAX + 1) || (loader->ucd_offset & 0x7f) ||
 	    (loader->ucd_size & 0x7f) || loader->ucd_offset < SLOTS * 32 ||
-	    loader->area_size < loader->ucd_offset + SLOTS * loader->ucd_size) {
+	    loader->area_size < (uint64_t)loader->ucd_offset + (uint64_t)SLOTS * loader->ucd_size) {
 		hc_say("ufs: native: not used: the loader offers no area for a list (or not one as expected: controller %llx, "
 		    "area %llx of %u, command descriptors at %u of %u)\n", loader->hc_pa, loader->area_pa, loader->area_size,
 		    loader->ucd_offset, loader->ucd_size);
 		return false;
 	}
-	if (pmap_valid_address(loader->area_pa) || pmap_valid_address(loader->area_pa + loader->area_size - 1)) {
+	if (loader->area_pa > ~0ULL - loader->area_size ||
+	    pmap_valid_address(loader->area_pa) || pmap_valid_address(loader->area_pa + loader->area_size - 1)) {
 		hc_say("ufs: native: not used: the loader's area %llx is memory this kernel manages\n", loader->area_pa);
 		return false;
 	}

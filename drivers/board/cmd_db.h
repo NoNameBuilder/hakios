@@ -76,9 +76,13 @@ static inline const uint8_t *
 hakios_cmd_db_data(const struct cmd_db_header *db, uint32_t size, unsigned slave, const struct cmd_db_entry *entry,
     unsigned *length)
 {
-	uint64_t at = (uint64_t)db->slave[slave].data_offset + entry->offset;
+	uint64_t at;
 
 	*length = 0;
+	if (slave >= CMD_DB_SLAVES || size < sizeof(*db)) {
+		return NULL;
+	}
+	at = (uint64_t)db->slave[slave].data_offset + entry->offset;
 	if (entry->length == 0 || at + entry->length > size - sizeof(*db)) {
 		return NULL;
 	}
