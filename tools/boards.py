@@ -92,7 +92,7 @@ SOC_SCHEMA = {
                'dispcc_mdss_gdscr': (int, False), 'dispcc_mdss_ahb_cbcr': (int, False),
                'dispcc_mdss_pclk0_cbcr': (int, False), 'dispcc_mdss_mdp_cbcr': (int, False)},
     'display': {'dsi0': (int, True), 'intf1': (int, False), 'scanout_pipe': (int, False), 'scanout_flush_bit': (int, False),
-                'ctl0': (int, False)},
+                'ctl0': (int, False), 'intf_flush_bit': (int, False)},
     'thermal': {'tsens': ([int], True)},
     'spmi': {'core': (int, True), 'cnfg': (int, True), 'observer': (int, True), 'channels': (int, False),
              'ee': (int, False), 'channel_map': (int, False), 'bus': (int, False)},
@@ -145,7 +145,7 @@ BOARD_SCHEMA = {
     'touch_i2c': {'sda': (int, True), 'scl': (int, True), 'interrupt': (int, True), 'reset': (int, True),
                   'address': (int, True), 'contacts': (int, True), 'coordinates': ([int], True),
                   'io_supply': (str, False), 'analog_supply': (str, False), 'analog_millivolts': (int, False),
-                  'analog_enable': (int, False)},
+                  'analog_enable': (int, False), 'dvdd': (int, False)},
     'bluetooth': {'serial_engine': (int, True), 'wrapper': (int, True), 'clocks': ([int], True),
                   'clock_source': (int, True), 'vote_register': (int, True), 'votes': ([int], True),
                   'uart_pins': ([int], True), 'uart_function': (int, True), 'enable_ppid': (int, True),
@@ -191,13 +191,14 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  # for a part's supply, and give a device its addresses in the SMMU
                  'touch-goodix': ('pins', 'clocks', 'rpmh'), 'touch-ft3658u': ('pins', 'clocks', 'rpmh'),
                  'touch-ft5x06': ('pins',),      # (and rpmh, if its touch_i2c names a supply: feature_needs())
+                 'touch-sec-ts': ('pins', 'spmi'),
                  'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
                  'imu-lsm6dso': ('pins',), 'imu-bmi160': ('pins',),
                  'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass'),
                  'bluetooth-wcn6750': ('pins', 'clocks', 'rpmh')}
 # ... and the stream of the SMMU that a part's DMA comes in on: [stream ID, mask], from the device tree's iommus
 STREAM_OF = {'speaker-aw88261': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
-WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325')    # ... these through the arbiter's channels as well
+WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325', 'touch-sec-ts')    # ... these through the arbiter's channels as well
 # The boot arguments that start a feature's driver, as a porter is to try them: the level that only looks
 # first where there is one. (Documentation/boot-args.md has every argument; a test holds these names to it.)
 FEATURE_BOOTARGS = {
@@ -214,6 +215,7 @@ FEATURE_BOOTARGS = {
     'touch-goodix': 'touchscreen=1',
     'touch-ft3658u': 'touchscreen=1',
     'touch-ft5x06': 'touchscreen=-1 looks; touchscreen=1',
+    'touch-sec-ts': 'touchscreen=-1 looks; touchscreen=1',
     'speaker-aw88261': 'speaker_probe=N looks; sound=N with adsp=1',
     'haptic-aw86927': 'haptic=N',
     'imu-lsm6dso': 'sensors=1 looks; sensors=2 follows the orientation',
@@ -231,12 +233,13 @@ PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'came
 # ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
-                          'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
+                          'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'touch-sec-ts': 'touch_i2c',
+                          'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
                           'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750'}
 # ... and what a controller's driver uses of [touch] beyond what every one needs
 TOUCH_NEEDS = {'touch-goodix': ('analog_enable', 'vendor_pins', 'coordinates'), 'touch-ft3658u': ('analog_supply',)}
 # the touch controllers' drivers, each a feature: a board has one controller (board/drivers.c starts one)
-TOUCH_CHIPS = ('touch-goodix', 'touch-ft3658u', 'touch-ft5x06')
+TOUCH_CHIPS = ('touch-goodix', 'touch-ft3658u', 'touch-ft5x06', 'touch-sec-ts')
 # what a chip of the FT5x06 family can say (board/ft5x06_report.h): so many fingers, coordinates of 12 bits; and the
 # analog supply its data sheets allow, 2.6 to 3.6 V
 FT5X06_CONTACTS, FT5X06_COORDINATE_MAX, FT5X06_ANALOG_MV = 10, 0xfff, (2600, 3600)
@@ -597,7 +600,7 @@ def load_soc(path, problems):
     if isinstance(lpass, dict) and isinstance(lpass.get('swr_tx_pins'), list) and isinstance(lpass.get('swr_tx_slew'), list):
         pins, slew = lpass['swr_tx_pins'], lpass['swr_tx_slew']
         if not 2 <= len(pins) <= 4 or len(slew) != len(pins) or len(set(pins)) != len(pins) or \
-                any(not 0 <= pin < 16 for pin in pins) or any(bit > 30 or bit & 1 for bit in slew):
+                any(not 0 <= pin < 16 for pin in pins) or any(not 0 <= bit <= 30 or bit & 1 for bit in slew):
             problems.add(f'{shown(path)} [lpass]', 'swr_tx_pins are the TX SoundWire\'s clock and data pins of the LPASS '
                          '(two to four, 0 to 15), swr_tx_slew each one\'s field in the slew register (an even bit, 0 to 30)')
     if isinstance(lpass, dict) and isinstance(lpass.get('tx_swr_hctl'), int) and lpass['tx_swr_hctl'] & 3:
@@ -618,6 +621,18 @@ def load_soc(path, problems):
         if any(not 0 <= v < 0x100000 or v & 3 for v in offsets):
             problems.add(f'{shown(path)} [camera]', 'the clocks\' places are registers\' offsets in their clock controller: '
                          'multiples of 4, below 0x100000')
+    clocks = data.get('clocks')
+    if isinstance(clocks, dict):
+        # (the drivers map 0x80000 of GCC and 0x4000 of DISPCC and read and write these registers through
+        # those maps: adreno.c's blocks, backlight.c's dcs_start/dsi_reachable)
+        if isinstance(clocks.get('gcc_disp_ahb_cbcr'), int) and \
+                (clocks['gcc_disp_ahb_cbcr'] & 3 or not 0 <= clocks['gcc_disp_ahb_cbcr'] < 0x80000):
+            problems.add(f'{shown(path)} [clocks]', 'gcc_disp_ahb_cbcr is a register\'s offset in GCC: a multiple of 4 '
+                         'below 0x80000 (the size the display drivers map of GCC)')
+        for key in ('dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr', 'dispcc_mdss_pclk0_cbcr', 'dispcc_mdss_mdp_cbcr'):
+            if isinstance(clocks.get(key), int) and (clocks[key] & 3 or not 0 <= clocks[key] < 0x4000):
+                problems.add(f'{shown(path)} [clocks]', f'{key} is a register\'s offset in DISPCC: a multiple of 4 '
+                             'below 0x4000 (the size the display drivers map of DISPCC)')
     smmu = data.get('smmu')
     if isinstance(smmu, dict):
         for key in ('audio_stream', 'wifi_stream', 'camera_stream'):
@@ -674,6 +689,9 @@ def load(problems=None):
                 problems.add(f'{rel} [backlight]', 'two bytes need "byte_order"')
             if 'max' in light and light.get('bytes') in (1, 2) and light['max'] >= 1 << (8 * light['bytes']):
                 problems.add(f'{rel} [backlight]', f'max does not fit in {light["bytes"]} byte(s)')
+            if 'restore' in light and 'max' in light and light['restore'] > light['max']:
+                problems.add(f'{rel} [backlight]', 'restore is above max: the panel is left at a number it does not take '
+                             '(quiesce sends it as it stands, clamped only to the command\'s width)')
             for section in ('clocks', 'display'):
                 if section not in soc:
                     problems.add(rel, f'backlight type "dcs" needs [{section}] in soc.dtsi')
@@ -723,6 +741,13 @@ def load(problems=None):
         bt = data.get('bluetooth')
         if bt is not None:
             bluetooth_problems(f'{rel} [bluetooth]', bt, problems)
+        wcn = data.get('bt_wcn6750')
+        if wcn is not None:
+            if not 0 < wcn['serial_engine'] < 0x100000000 or wcn['serial_engine'] & 0xfff or \
+                    not 0 < wcn['wrapper'] < 0x100000000 or wcn['wrapper'] & 0xfff or \
+                    wcn['serial_engine'] == wcn['wrapper']:
+                problems.add(f'{rel} [bt_wcn6750]', 'serial_engine and wrapper are the two blocks\' page addresses: '
+                             'different, page-aligned, not 0, and fitting the 32 bits they are generated into')
         touch = data.get('touch')
         if touch is not None:
             wires = list(touch['bus_pins']) + [touch['interrupt'], touch['reset']] + list(touch.get('vendor_pins', [])) + \
@@ -740,8 +765,9 @@ def load(problems=None):
                 problems.add(f'{rel} [touch]', 'clocks are three different offsets in the clock controller: the two bus clocks, the engine\'s own')
             if len(touch['votes']) != 5 or any(not 0 <= bit <= 31 for bit in touch['votes']) or len(set(touch['votes'])) != 5:
                 problems.add(f'{rel} [touch]', 'votes are five different bits of the vote register, 0 to 31')
-            if touch['serial_engine'] == 0 or touch['serial_engine'] & 0xfff:
-                problems.add(f'{rel} [touch]', 'serial_engine is where the engine\'s registers are: a page\'s address, not 0')
+            if not 0 < touch['serial_engine'] < 0x100000000 or touch['serial_engine'] & 0xfff:
+                problems.add(f'{rel} [touch]', 'serial_engine is where the engine\'s registers are: a page\'s address, '
+                             'not 0, and fitting the 32 bits it is generated into')
         wired = data.get('touch_i2c')
         if wired is not None:
             wires = [wired[key] for key in ('sda', 'scl', 'interrupt', 'reset')] + \
@@ -752,9 +778,12 @@ def load(problems=None):
                 problems.add(f'{rel} [touch_i2c]', 'address is the chip\'s 7-bit I2C address, 0x08 to 0x77 (the FT5x06 family\'s: 0x38)')
             if not 1 <= wired['contacts'] <= FT5X06_CONTACTS:
                 problems.add(f'{rel} [touch_i2c]', f'contacts is how many fingers the chip reports at most: 1 to {FT5X06_CONTACTS}')
-            if len(wired['coordinates']) != 2 or any(not 0 < most <= FT5X06_COORDINATE_MAX for most in wired['coordinates']):
+            if len(wired['coordinates']) != 2 or any(not 0 < most <= 0x1000 for most in wired['coordinates']):
                 problems.add(f'{rel} [touch_i2c]', 'coordinates are the largest x and y the controller reports: two numbers, '
-                             f'1 to {FT5X06_COORDINATE_MAX} (a report has 12 bits for each)')
+                             '1 to 4096')
+            if 'dvdd' in wired and not (wired['dvdd'] == 0 or 0xc0 <= (wired['dvdd'] & 0xff) <= 0xcf):
+                problems.add(f'{rel} [touch_i2c]', "dvdd is SPMI slave << 8 | the peripheral of the GPIO that switches the chip's "
+                             'DVDD, 0xC0 to 0xCF (GPIO 1 to 16), or 0: not this driver\'s')
             if ('analog_supply' in wired) != ('analog_millivolts' in wired) or \
                     not FT5X06_ANALOG_MV[0] <= wired.get('analog_millivolts', FT5X06_ANALOG_MV[0]) <= FT5X06_ANALOG_MV[1]:
                 problems.add(f'{rel} [touch_i2c]', 'analog_supply and analog_millivolts go together: the regulator\'s name in RPMh and '
@@ -998,8 +1027,12 @@ def table_text(socs, boards):
         if 'intf1' in soc.get('display', {}):
             d = soc['display']
             flip = board.get('screen', {}).get('flip_region', 0) if 'scanout_pipe' in d and 'ctl0' in d else 0
+            if 'scanout_pipe' in d and 'ctl0' in d and 'intf_flush_bit' not in d:
+                raise SystemExit(f'{name}: soc.dtsi [display] intf-flush-bit: needed with scanout-pipe and ctl0 '
+                                 f'(flipping): name the interface\'s bit in CTL_INTF_FLUSH, measured for this board')
             out.append(f'\t\t.display = {{ .intf = {d["intf1"]:#010x}, .scanout_pipe = {d.get("scanout_pipe", 0):#010x}, '
-                       f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, .flip_region = {flip:#x} }},')
+                       f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, '
+                       f'.intf_flush_bit = {d.get("intf_flush_bit", 0)}, .flip_region = {flip:#x} }},')
         kind = {'dcs': 'HAKIOS_BACKLIGHT_DCS', 'soft': 'HAKIOS_BACKLIGHT_SOFT'}.get(light.get('type'), 'HAKIOS_BACKLIGHT_NONE')
         if dcs:
             out += [
@@ -1140,7 +1173,7 @@ def table_text(socs, boards):
                 '\t\t.touch_i2c = {',
                 f'\t\t\t.sda = {wired["sda"]}, .scl = {wired["scl"]}, .interrupt = {wired["interrupt"]}, .reset = {wired["reset"]},',
                 f'\t\t\t.address = {wired["address"]:#04x}, .contacts = {wired["contacts"]}, '
-                f'.analog_enable = {wired.get("analog_enable", -1)},',
+                f'.analog_enable = {wired.get("analog_enable", -1)}, .dvdd = {wired.get("dvdd", 0):#06x},',
                 f'\t\t\t{supplies.strip() + " " if supplies else ""}.analog_mv = {wired.get("analog_millivolts", 0)},',
                 f'\t\t\t.max_x = {wired["coordinates"][0]}, .max_y = {wired["coordinates"][1]},',
                 '\t\t},',
