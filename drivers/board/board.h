@@ -56,6 +56,8 @@ enum {
 	                                         * the board's camera { } says (board/camera.c) */
 	HAKIOS_HAS_WIFI_WCN6750    = 1u << 11,  /* a WCN6750 radio on the SoC's own Wi-Fi DSP (board/wifi.c) */
 	HAKIOS_HAS_WIFI_WCN3990    = 1u << 24,  /* a WCN3990 radio on SNOC (board/wifi.c has no driver for it yet) */
+	HAKIOS_HAS_PANEL_S6E3FA9   = 1u << 25,  /* a Samsung S6E3FA9 AMOLED panel, wired and powered as panel { } says
+	                                         * (no panel driver yet: the section is recorded, look-only) */
 	HAKIOS_HAS_MIC_WCD938X     = 1u << 12,  /* the microphones on a WCD938x codec, through the audio DSP (board/mic.c) */
 	HAKIOS_HAS_BLUETOOTH_WCN_UART = 1u << 17, /* Qualcomm Bluetooth over a GENI UART (board/bt_uart.c) */
 	HAKIOS_HAS_MODEM_SM7325    = 1u << 18,  /* an SM7325's modem, its packet engine and the SIM as this phone has them
@@ -369,6 +371,17 @@ struct hakios_board {
 		char supply[3][8];              /* RPMh's names of the radio's vdd-cx-mx, 1.8 V and 1.3 V; "": not said */
 		const char *board_data, *regdb; /* the radio's board data and regulatory database, in fw-wifi/ */
 	} wifi;
+
+	/* the display panel (board: panel { }), for the feature "panel-s6e3fa9": its supplies by their RPMh
+	 * names in the order vddio, lab, ibb, vdda ("" for lab/ibb while those two are reached through the
+	 * PMIC's LCDB, which no name here fakes), the pins of the SoC its reset and TE are on */
+	struct {
+		const char *model;              /* "S6E3FA9_AMB667UM06" */
+		char supply[4][8];              /* RPMh's names of vddio, lab, ibb, vdda; "": not said (lab, ibb) */
+		uint16_t supply_mv[4];          /* what each supply is asked for, in millivolts; 0: not said */
+		int16_t vddi_gpio, vddr_gpio;   /* the pins that switch the panel's VDDI and VDDR supplies */
+		int16_t reset, te;              /* the panel's reset and TE pins of the SoC */
+	} panel;
 
 	/* the cameras as the phone has them wired (board: camera { } and its sensor@N { }) */
 	struct {

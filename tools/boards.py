@@ -172,6 +172,8 @@ BOARD_SCHEMA = {
              'board_data': (str, False), 'regdb': (str, False),
              'dsp_memory_size': (int, False), 'pins': ([int], False), 'supplies': ([str], False),
              'msa_memory': (int, False), 'msa_memory_size': (int, False)},
+    'panel': {'model': (str, True), 'supplies': ([str], True), 'supply_mv': ([int], True),
+              'vddi_gpio': (int, True), 'vddr_gpio': (int, True), 'reset': (int, True), 'te': (int, True)},
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
                 'write_first': (U64, True)},
     'loader': {'fb_base': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False)},
@@ -195,7 +197,10 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
                  'imu-lsm6dso': ('pins',), 'imu-bmi160': ('pins',),
                  'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass'),
-                 'bluetooth-wcn6750': ('pins', 'clocks', 'rpmh')}
+                 'bluetooth-wcn6750': ('pins', 'clocks', 'rpmh'),
+                 # the panel's supplies are RPMh names once a driver switches them: rpmh joins these needs
+                 # then (a SoC file may have no [rpmh] yet, and the names are only recorded for now)
+                 'panel-s6e3fa9': ('pins', 'display')}
 # ... and the stream of the SMMU that a part's DMA comes in on: [stream ID, mask], from the device tree's iommus
 STREAM_OF = {'speaker-aw88261': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
 WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325', 'touch-sec-ts')    # ... these through the arbiter's channels as well
@@ -224,18 +229,19 @@ FEATURE_BOOTARGS = {
     'camera-sm7325': 'cam=N',
     'wifi-wcn6750': 'wifi=1',
     'wifi-wcn3990': 'nothing yet: no driver for this radio',
+    'panel-s6e3fa9': 'nothing yet: no panel driver (a look-only boot argument is planned)',
     'mic-wcd938x': 'mic=N with adsp=1',
     'modem-sm7325': 'modem=1',
     'bluetooth-wcn6750': 'bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin',
 }
 # features that are a driver of one part as one phone has it wired, by the first word of their names
-PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'camera', 'wifi', 'mic', 'modem')
+PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'camera', 'wifi', 'mic', 'modem', 'panel')
 # ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
                           'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'touch-sec-ts': 'touch_i2c',
                           'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
-                          'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750'}
+                          'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750', 'panel-s6e3fa9': 'panel'}
 # ... and what a controller's driver uses of [touch] beyond what every one needs
 TOUCH_NEEDS = {'touch-goodix': ('analog_enable', 'vendor_pins', 'coordinates'), 'touch-ft3658u': ('analog_supply',)}
 # the touch controllers' drivers, each a feature: a board has one controller (board/drivers.c starts one)
@@ -877,6 +883,28 @@ def load(problems=None):
             if len(supplies) != 3 or len(set(supplies)) != 3 or any(not re.fullmatch(r'[a-z0-9.]{1,7}', name) for name in supplies):
                 problems.add(f'{rel} [wifi]', 'supplies are three different names of RPMh resources, as the command database has them '
                              '("smpb7": up to 7 lower-case letters, digits and dots): the radio\'s vdd-cx-mx, 1.8 V and 1.3 V')
+        panel = data.get('panel')
+        if panel is not None:
+            supplies, millivolts = panel['supplies'], panel['supply_mv']
+            if len(supplies) != 4 or len(millivolts) != 4:
+                problems.add(f'{rel} [panel]', 'supplies and supply-mv are four each, paired: vddio, lab, ibb, vdda')
+            else:
+                for slot, name in enumerate(supplies):
+                    # lab and ibb sit behind the PMIC's LCDB (SPMI), whose design is still pending: "" there
+                    # says not yet, and the schema must not fake an RPMh name for them before it is known
+                    if not re.fullmatch(r'[a-z0-9.]{1,8}', name) and not (name == '' and slot in (1, 2)):
+                        problems.add(f'{rel} [panel]', f'supplies[{slot}]: an RPMh resource name ("ldoa13": up to 8 '
+                                     'lower-case letters, digits and dots), or "" for lab/ibb while the LCDB is undesigned')
+                for slot, mv in enumerate(millivolts):
+                    # 0 says the voltage is not said; a named one is the panel's, where it is known at all
+                    lo, hi = ((1696, 1904) if slot == 0 else (2800, 3000) if slot == 3 else (1, 6000))
+                    if mv and not lo <= mv <= hi:
+                        problems.add(f'{rel} [panel]', f'supply-mv[{slot}]: {lo} to {hi} millivolts, or 0 when it is not said')
+            pins = [panel[key] for key in ('vddi_gpio', 'vddr_gpio', 'reset', 'te')]
+            if any(not 0 <= pin <= 255 for pin in pins):
+                problems.add(f"{rel} [panel]", 'vddi-gpio, vddr-gpio, reset and te are pins of the SoC, 0 to 255')
+            if panel['reset'] == panel['te']:
+                problems.add(f"{rel} [panel]", 'reset and te are two different pins of the SoC')
         if all(chip in data.get('features', []) for chip in IMU_CHIPS):
             problems.add(rel, 'features "' + '" and "'.join(IMU_CHIPS) + '" are two chips for the one [imu]: a board has one motion '
                          'sensor, list the one it has')
@@ -1204,6 +1232,13 @@ def table_text(socs, boards):
             if 'msa_memory' in radio:      # (a WCN3990 on SNOC: written only where the board says it)
                 wifi += f', .msa_memory = {radio["msa_memory"]:#010x}, .msa_memory_size = {radio.get("msa_memory_size", 0):#010x}'
             out.append(wifi + ' },')
+        panel = board.get('panel')
+        if panel:
+            supplies = ", ".join(c_string(name) for name in panel['supplies'])
+            out.append(f'\t\t.panel = {{ .model = {c_string(panel["model"])}, .supply = {{ {supplies} }}, '
+                       f'.supply_mv = {{ {", ".join(str(mv) for mv in panel["supply_mv"])} }},\n\t\t\t'
+                       f'.vddi_gpio = {panel["vddi_gpio"]}, .vddr_gpio = {panel["vddr_gpio"]}, '
+                       f'.reset = {panel["reset"]}, .te = {panel["te"]} }},')
         cameras = board.get('camera')
         if cameras:
             names = [sensor['name'] for sensor in cameras['sensors']]

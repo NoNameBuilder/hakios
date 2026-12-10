@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan", "wifi-wcn3990";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -113,5 +113,21 @@
 		msa-memory = <0x97500000>;        // wlan_msa_region@97500000 (live.dts:17807)
 		msa-memory-size = <0x180000>;     // that region's size (live.dts:17807)
 		board-data = "bdwlan.bin";        // its board data (proprietary-files.txt:18)
+	};
+
+	// The display panel (S6E3FA9, ss_dsi_panel_S6E3FA9_AMB667UM06.c): only recorded so far, no panel
+	// driver reads it yet. Its supplies in order vddio, lab, ibb, vdda: vddio and vdda by their RPMh
+	// names, lab and ibb "" while the PMIC's LCDB (SPMI) that feeds them is undesigned -- no RPMh name
+	// is faked for them. The voltages are doc-silent: 0 (not said) stands until a value is measured,
+	// the ranges the checker allows being 1696..1904 mV for vddio, 2800..3000 for vdda, and any
+	// 1..6000 for lab/ibb (their minimum is unknown). VDDI, VDDR, reset and TE are SoC pins.
+	panel {
+		model = "S6E3FA9_AMB667UM06";
+		supplies = "ldoa13", "", "", "ldoa18";
+		supply-mv = <0 0 0 0>;
+		vddi-gpio = <69>;
+		vddr-gpio = <64>;
+		reset = <11>;
+		te = <10>;
 	};
 };
