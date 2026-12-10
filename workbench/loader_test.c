@@ -646,9 +646,9 @@ clock_as_seconds(void)
 	CHECK(epoch_of(2025, 1, 1, 0, 0, 0, 0x7ff) == 1735689600ULL, "the first day after a leap year");
 	CHECK(epoch_of(2028, 12, 31, 23, 59, 59, 0x7ff) == 1861919999ULL, "the last second of a leap year");
 	CHECK(epoch_of(2099, 1, 1, 0, 0, 0, 0x7ff) == 4070908800ULL, "the last year taken");
-	/* local time is UTC less the zone's minutes: 12:30 at +3 h is said with a zone of -180 */
-	CHECK(epoch_of(2026, 11, 11, 15, 30, 45, -180) == 1794400245ULL, "a clock that keeps local time, east of Greenwich");
-	CHECK(epoch_of(2026, 11, 11, 7, 30, 45, 300) == 1794400245ULL, "... and west of it");
+	/* UEFI: timezone is local minus UTC, in minutes -- 15:30 at +180 and 7:30 at -300 are both 12:30 UTC */
+	CHECK(epoch_of(2026, 11, 11, 15, 30, 45, 180) == 1794400245ULL, "a clock that keeps local time, east of Greenwich");
+	CHECK(epoch_of(2026, 11, 11, 7, 30, 45, -300) == 1794400245ULL, "... and west of it");
 	CHECK(epoch_of(2026, 11, 11, 12, 30, 45, 0) == 1794400245ULL, "... and one that says it keeps UTC");
 	CHECK(epoch_of(2023, 6, 1, 0, 0, 0, 0x7ff) == 0 && epoch_of(1980, 1, 6, 0, 0, 0, 0x7ff) == 0, "a clock that was never set is no clock");
 	CHECK(epoch_of(2100, 1, 1, 0, 0, 0, 0x7ff) == 0 && epoch_of(2026, 0, 1, 0, 0, 0, 0x7ff) == 0 && epoch_of(2026, 13, 1, 0, 0, 0, 0x7ff) == 0,
