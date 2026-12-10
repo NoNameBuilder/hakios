@@ -10867,3 +10867,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   2732561ef788719c1a3d16d6bd3d96debd262581b1242510d3973181f3f131c1
   Payload a71-35 68b53fcd... Verify ok x2. Audit
   delegated; flash on exact-sha go after YES.
+- CAND43 FLASHED (2026-12-10): user go, TWRP adb
+  live (RZ8N71R3BSA recovery a71 transport 56).
+  Push sha, dd, sync, readback sha identical
+  2732561e... Temp removed. No reboot sent.
+  Independent audit still running at flash time
+  (user go). Awaiting manual reboot: software
+  render core count (fb_threads=8), fps/us line,
+  any UI starvation, last screen line.
