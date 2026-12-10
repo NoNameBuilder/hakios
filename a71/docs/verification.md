@@ -8462,3 +8462,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   dtb stock verdict ok (rerun this cycle, appended
   tree stock verbatim 451e5946). No rebuild, no
   tree change except verification.md.
+- STOCK DTB splash regions measured (dtc decompile
+  this cycle): cont_splash_region@9c000000 reg
+  0x9C000000+0x1700000; disp_rdump_region@9c000000
+  0x9C000000+0x1800000 (= FB MemoryMap region
+  verbatim, a2a33e42); dfps_data_region named
+  @9d700000 reg 0x9E300000+0x100000. Frame
+  1080x2400x4=0x9E3600 fits all. No overlap with
+  Payload 0xF0000000 / Kernel windows. DTB splash
+  nodes feed stock kernel MDSS + dead DisplayDxe
+  SetProperty path only (81a5be58); our XNU takes
+  Apple DT from loader. Zero new cause.
