@@ -10121,3 +10121,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   5s us/frame with fb_filter=0/fb_threads=1,
   echoed kernel log single-layer (loader
   funnel clear, cand21+21670acc).
+- CONSOLE_WRITE LOCK AUDIT (2026-12-10, general
+  subagent, host-only): console_write_
+  unbuffered SAFE for cand26 in all contexts
+  (kprintf-origin, replay, panic, interrupt).
+  Chain takes only vcputc_lock per char after
+  outer unlock, never kprintf_lock/log locks,
+  no sleep (poll=true), recursion depth <=2
+  with vc_t_printing guard intact, emits after
+  console_suspend in panic. Residuals all
+  pre-existing (interrupt reentry, multi-CPU
+  bool race cosmetic). No blocker to cand26.
+  Cand27 fb_direct=1 cmdline variant build
+  delegated as preparation only.
