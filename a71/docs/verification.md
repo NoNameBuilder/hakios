@@ -7832,3 +7832,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   lacks a stock or device-proven counterpart -
   hang-before-DisplayDxe hypothesis has no
   unaccounted entry.
+- ENVDXE CENSUS (12616 insns, 111 backedges): 37
+  cmp-imm, 20 cmp-reg, 3 subs-counter, 2 test-and;
+  45 plain-b joins - ZERO conditional without
+  counter. ULOGDXE CENSUS (16361 insns, 246
+  backedges): 72 cmp-imm, 44 cmp-reg, 18
+  subs-counter, 4 test-and; 102 plain-b joins -
+  ZERO conditional without counter. SHMBRIDGEDXE
+  CENSUS (6146 insns, 56 backedges): 17 cmp-imm,
+  12 cmp-reg, 1 subs-counter, 1 test-and; 23
+  plain-b joins - ZERO conditional without
+  counter. All three pre-Display apriori Binaries
+  entries (EnvDxe idx1/2, ULogDxe 15/16,
+  ShmBridgeDxe 21/22 stock/cand9) cannot deadwait
+  in own code; their PE32 identical stock.
