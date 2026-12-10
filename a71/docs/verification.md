@@ -7524,3 +7524,26 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   [x8+0x30]/[x8+0x60] b.lo - register-count bounded.
   No counterless poll at depth-3; PLL subtree fully
   closed host-side.
+- PLL SUBTREE DEPTH-4 CLOSED (llvm-objdump): FUN_22924
+  is a 1-insn ret stub; real fn 0x22958 loops
+  @0x22b54 (x10 init 0 @0x229d0, add @0x22b58,
+  cmp x10,#0xf b.ne - max 15) and @0x22ba4
+  (x12=0 @0x22b94, add @0x22bac, cmp x12,#0xe
+  b.ne - max 14), ret @0x22bd0. FUN_25dd4 zero
+  backedges ret @0x25e24; FUN_25e28 zero backedges
+  ret @0x25fe8; FUN_246ac zero backedges in own
+  span (ret @0x24788). FUN_21980 second loop
+  @0x21f80 same shape as @0x21b2c: w21 init 0
+  @0x21f74, add in body, cmp w21,w19 b.ne.
+  Library helpers decoded: FUN_28bf4 = memset
+  (subs x2 counter loop @0x28bfc-0x28c04);
+  FUN_28c14/FUN_28c7c region = checked
+  memcpy/memmove wrappers - on NULL/overflow args
+  print assert via FUN_3984 then self-branch
+  `b .` fatal trap (@0x28c50/@0x28c74/@0x28cc4/
+  @0x28ce8/@0x28d04). These are the ONLY true
+  self-loops in the subtree: unreachable with
+  valid args (all PLL-path callers pass stack/
+  static buffers), intentional fatal-assert, not
+  a hardware wait. No counterless hardware poll
+  at depth-4.
