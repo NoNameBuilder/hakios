@@ -10087,3 +10087,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Proof signals: panel scan boot line present,
   tl late counter baseline, 5s us/frame drop.
   Implementation delegated (default off).
+- CAND26 KERNEL PATCH EXPORT AUDIT (2026-12-10,
+  general subagent, host-only): c6aee225 export
+  faithful. All 23 video_console.c hunks match
+  current tree at stated offsets, no kprintf in
+  timing block, snprintf+console_write_
+  unbuffered present, branch guards present.
+  No fresh-assemble drift risk. Kernel build
+  pending fb_direct driver edit completion.
