@@ -38,7 +38,7 @@
 
 extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 
-static vm_offset_t tlmm, gcc, se, rsc, cmd_db;
+static vm_offset_t tlmm, gcc, se;
 
 #include "kernel.h"
 #include "board.h"
@@ -60,16 +60,6 @@ static vm_offset_t tlmm, gcc, se, rsc, cmd_db;
  */
 static bool leaving;
 static bool busy;               /* the poll thread is reading the chip: the run's end waits for it, a little */
-
-static void
-goodix_wait_us(uint32_t us)
-{
-	if (__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
-		spin_us(us);
-	} else {
-		sleep_us(us);
-	}
-}
 
 /* ---- pins (TLMM) ------------------------------------------------------------------------------- */
 
@@ -103,61 +93,7 @@ goodix_wait_us(uint32_t us)
 
 /* ---- the I/O supply (RPMh) ----------------------------------------------------------------------- */
 
-#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)           /* the SoC file's rpmh { } */
-#define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
-#define RSC_PHYS                (hakios_board()->rpmh.rsc)      /* the application processor's "DRV 2" */
-#define RSC_SIZE                0x10000UL
-#define TCS(reg)                (rsc + hakios_board()->rpmh.tcs_offset + (reg))           /* command slot set 0, an "active" one */
-#define sleep_us goodix_wait_us
-#include "rpmh.h"                    /* a slot set's registers, and one request through it */
-#undef sleep_us
-
-#define VRM_VOLTAGE             0               /* a regulator's registers, from its address: millivolts */
-#define VRM_ENABLE              4
-#define VRM_MODE                8
-#define VRM_MODE_LDO_HPM        7
-
-#include "cmd_db.h"
-
-/* The RPMh address of a resource by its name in the command database the boot loader left; 0 = none. */
-static uint32_t
-rpmh_address(const char *name)
-{
-	const struct cmd_db_header *db = (const struct cmd_db_header *)cmd_db;
-
-	if (db == NULL) {
-		printf("goodix: the command database is not mapped\n");
-		return 0;
-	}
-	if (!hakios_cmd_db_valid(db)) {
-		printf("goodix: no command database (magic %02x %02x %02x %02x)\n", db->magic[0], db->magic[1], db->magic[2],
-		    db->magic[3]);
-		return 0;
-	}
-	return hakios_cmd_db_address(db, CMD_DB_SIZE, name);
-}
-
-/* Send up to three register writes to RPMh and wait until they are done (board/rpmh.h); NULL, or what went wrong, said. */
-static const char *
-rpmh_write(const uint32_t *address, const uint32_t *data, unsigned count)
-{
-	const char *problem;
-	bool locked = !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST);
-
-	/* (the slots are shared: the memory's vote, Bluetooth's supplies, the audio DSP's may be sent at the same time) */
-	if (locked) {
-		hakios_rpmh_lock();
-	}
-	problem = hakios_rpmh_send_rsc(rsc, hakios_board()->rpmh.tcs_offset, address, data, count);
-	if (locked) {
-		hakios_rpmh_unlock();
-	}
-
-	if (problem != NULL) {
-		printf("goodix: RPMh: %s\n", problem);
-	}
-	return problem;
-}
+#include "regulator.h"               /* the chip's I/O supply asked by name (board/regulator.c) */
 
 static uint32_t io_supply;      /* the regulator's RPMh address, once the supply has been asked for */
 static bool io_voted;           /* ... and the request sent: it is withdrawn when the chip is powered down */
@@ -166,20 +102,9 @@ static bool io_voted;           /* ... and the request sent: it is withdrawn whe
 static bool
 io_supply_on(void)
 {
-	uint32_t base = rpmh_address(WIRED->io_supply);
-	uint32_t address[3] = { base + VRM_VOLTAGE, base + VRM_ENABLE, base + VRM_MODE };
-	uint32_t data[3] = { 1800, 1, VRM_MODE_LDO_HPM };
-	const char *problem;
+	const char *problem = hakios_regulator_vote(WIRED->io_supply, 1800, &io_supply,
+	    __atomic_load_n(&leaving, __ATOMIC_SEQ_CST));
 
-	/* addresses of regulators ("VRM") have 4 in bits 19:16; anything else is not what we are looking for */
-	if (base == 0 || (base >> 16 & 0xf) != 4) {
-		printf("goodix: RPMh: no regulator \"%s\" (address %#x)\n", WIRED->io_supply, base);
-		return false;
-	}
-	printf("goodix: RPMh: %s is at %#x; slot status %#x, control %#x, irq enable %#x status %#x\n", WIRED->io_supply, base,
-	    rd(TCS(TCS_STATUS)), rd(TCS(TCS_CONTROL)), rd(TCS(TCS_IRQ_ENABLE)), rd(TCS(TCS_IRQ_STATUS)));
-	io_supply = base;
-	problem = rpmh_write(address, data, 3);
 	/* (a request without an answer was triggered all the same and may be in force: withdrawn like one that was answered, as board/ddr.c does) */
 	io_voted = problem == NULL || strcmp(problem, RPMH_SAYS_NO_ANSWER) == 0;
 	if (problem != NULL) {
@@ -193,9 +118,7 @@ io_supply_on(void)
 static bool
 io_supply_off(void)
 {
-	uint32_t address = io_supply + VRM_ENABLE, off = 0;
-
-	if (rpmh_write(&address, &off, 1) != NULL) {
+	if (hakios_regulator_withdraw(WIRED->io_supply, &io_supply, __atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) != NULL) {
 		return false;
 	}
 	io_voted = false;
@@ -763,11 +686,12 @@ static bool
 focaltech_read(uint8_t address, uint8_t *data, uint32_t length)
 {
 	const uint32_t data_offset = 7;
-	uint32_t transfer_length = data_offset + length + 2;
+	uint32_t transfer_length;
 
-	if (length == 0 || transfer_length > sizeof(focaltech_tx)) {
+	if (length == 0 || length > sizeof(focaltech_tx) - data_offset - 2) {
 		return false;
 	}
+	transfer_length = data_offset + length + 2;
 	for (int attempt = 0; attempt < 3; attempt++) {
 		memset(focaltech_tx, 0, transfer_length);
 		memset(focaltech_rx, 0, transfer_length);
@@ -810,10 +734,10 @@ focaltech_write(uint8_t address, const uint8_t *data, uint32_t length)
 	if (length == 0) {
 		transfer_length = 4;
 	} else {
+		if (length > sizeof(focaltech_tx) - 7) {
+			return false;
+		}
 		transfer_length = 7 + length;
-	}
-	if (transfer_length > sizeof(focaltech_tx)) {
-		return false;
 	}
 	memset(focaltech_tx, 0, transfer_length);
 	focaltech_tx[0] = address;
@@ -1457,11 +1381,9 @@ goodix_thread(__unused void *parameter, __unused wait_result_t result)
 		return;
 	}
 	se = ml_io_map(SE_PHYS, SE_SIZE);
-	rsc = ml_io_map(RSC_PHYS, RSC_SIZE);
-	cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);      /* memory, not registers: no alignment rules */
 
-	if (!se || !rsc || !cmd_db) {
-		printf("goodix: the serial engine, RPMh or its command database could not be mapped\n");
+	if (!se) {
+		printf("goodix: the serial engine could not be mapped\n");
 		thread_terminate(current_thread());
 		return;
 	}

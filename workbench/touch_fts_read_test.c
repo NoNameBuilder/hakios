@@ -57,6 +57,7 @@ void hakios_rpmh_unlock(void) { }
 #define KERNEL 1
 #define HAKIOS_MMIO_TEST 1
 #include "board/board.c"
+#include "board/regulator.c"
 #include "board/fts.c"
 #undef printf
 

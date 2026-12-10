@@ -296,6 +296,7 @@ void hakios_ft5x06_quiesce(void) __attribute__((weak));        /* (a driver with
 #define KERNEL 1
 #define HAKIOS_MMIO_TEST 1
 #include "board/board.c"
+#include "board/regulator.c"
 #include "board/ft5x06.c"
 
 static int failures;
@@ -637,7 +638,7 @@ brought_up_in_steps(void)
 {
 	static const char *const steps_said[] = { "ft5x06: step 1: the pins as they were found",
 		"ft5x06: step 2: the chip held in reset, its supplies switched on (I/O ldoa8, analog ldoa17)",
-		"ft5x06: regulator ldoa8 at 0x40800: 1800 mV", "ft5x06: regulator ldoa17 at 0x41100: 3008 mV",
+		"regulator ldoa8 at 0x40800: 1800 mV", "regulator ldoa17 at 0x41100: 3008 mV",
 		"ft5x06: step 3: the reset let go after 10 ms, the chip given 200 ms",
 		"ft5x06: step 4: the first transfers on the I2C bus (gpio42, gpio43): the chip's identity",
 		"ft5x06: the chip at 0x38 answers identity 0x5422, an FT5x46; firmware 0x1e, mode 0x00",
@@ -772,7 +773,7 @@ supply_refused(void)
 	refused_supply = ANALOG_SUPPLY;
 	start("touchscreen=1");
 	WAIT_FOR(logged("powered off"), 10000);
-	CHECK(logged("ft5x06: RPMh: no answer to the request") && logged("unavailable") && !logged("step 3"), "said: %s", log_text);
+	CHECK(logged("regulator: RPMh: no answer to the request") && logged("unavailable") && !logged("step 3"), "said: %s", log_text);
 	CHECK(boots == 0 && device.starts == 0, "the reset not let go, the bus not used");
 	CHECK(ask_of(IO_SUPPLY + 4, 0, true) > ask_of(IO_SUPPLY + 4, 1, true) && ask_of(ANALOG_SUPPLY + 4, 0, true) > 0,
 	    "both votes withdrawn, the one that may have gone through too");
@@ -1148,7 +1149,8 @@ interrupt_line_stuck_high(void)
 	WAIT_FOR(logged("touch screen ready"), 10000);
 	began = real_ns();
 	looks = seen.looks;
-	usleep(200000);
+	/* (a loaded host can miss the 200 ms window: wait for two looks, then judge the interval) */
+	WAIT_FOR(seen.looks - looks >= 2, 3000);
 	elapsed_ms = (unsigned)((real_ns() - began) / 1000000);
 	/* (a look every 8 ms, 1.6 ms here: of ten, one asks the chip) */
 	CHECK(seen.looks - looks >= 2 && seen.looks - looks <= elapsed_ms * 10 / 16 / 10 + 3, "the chip asked on every tenth look: %u "
