@@ -10503,3 +10503,10 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   72de888dfe46d49178ec000c9053. Verify ok x2.
   NOT flashed: device still hung on cand32,
   TWRP rescue first, then go on exact sha.
+- CAND33 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand30 + cpus=2
+  single byte. Front/DTB/entries equal except
+  cmdline. Harness ok rerun. Ready for exact-
+  sha go from TWRP (device still hung on
+  cand32). On-disk sm7150 dpu catalog search
+  delegated for intf flush bit measured source.
