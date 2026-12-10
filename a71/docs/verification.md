@@ -10732,3 +10732,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   CAND19 state injections. Paused via automation.pause;
   status=paused, settings kept, resumable. No longer
   injects. Other projects automations untouched.
+- SMP ENTRY CONTRACT AUDIT (2026-12-10, host-only
+  subagent A, source evidence):
+  (b) TRAMPOLINE hang mechanism: secondary_cpu_entry
+  (othercore.c:112-123) makes nested PSCI_VERSION
+  SMC/HVC from woken core while boot cpu CPU_ON SMC
+  still in flight. Working other_cpu_entry makes NO
+  firmware call. Matches cand37 never-returned SMC.
+  (a) DIRECT hang mechanism: no PAC key preload on
+  direct path (boot core pac.c:284, othercore_boot
+  othercore.c:172-176 preload; direct: none,
+  context 0). common_start loads keys late
+  (start.s:974) after enabling PAC; signed/unsigned
+  LR mismatch + post-VBAR-switch fault blind spot
+  (start.s:933) = silent stage-1 freeze.
+  Fix design: remove nested SMC block from
+  trampoline; restore kernel loader-entry use
+  (undo psci_smp.c:178 zeroing). Map/freeze
+  audit (subagent B) still running.
