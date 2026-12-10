@@ -32,6 +32,10 @@
 		// path's CTL_FLUSH, and that control path (qcom,sde-ctl-off); display_probe=1 says which pipe fetches the framebuffer
 		scanout-pipe = <0x0ae05000>;
 		scanout-flush-bit = <0>;
+		intf-flush-bit = <0>;         // the interface's bit number, 0 to 31, in the control path's
+		                                // CTL_INTF_FLUSH (written 1u << bit with each flipped frame);
+		                                // needed with scanout-pipe and ctl0 for frames shown by
+		                                // address: measured on this board, never guessed
 		ctl0 = <0x0ae16000>;
 	};
 
