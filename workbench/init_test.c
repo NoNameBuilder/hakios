@@ -6,7 +6,7 @@
  * As with var_store_test.c, the program is compiled against libmini's header and the host's C library
  * answers the calls it declares. What must not reach the host is the test's: a path under /private (or
  * /jb) is taken to a directory of the test's, with Darwin's open flags turned into Linux's; fork, execve
- * and wait4 only note what they were asked, and so do usleep, settimeofday and mount; gettimeofday and
+ * and wait4 only note what they were asked, and so do usleep, settimeofday, mount and unmount; gettimeofday and
  * getdirentries hand out what a scenario wants; sysctlbyname answers with a boot line and a kernel version of
  * the test's choosing. What init says is kept, to be looked at.
  */
@@ -33,6 +33,7 @@
 #define settimeofday t_settimeofday
 #define gettimeofday t_gettimeofday
 #define mount t_mount
+#define unmount t_unmount
 #include "../init/init.c"
 #undef main
 #undef errno
@@ -54,6 +55,7 @@
 #undef settimeofday
 #undef gettimeofday
 #undef mount
+#undef unmount
 
 int init_errno;
 
@@ -429,6 +431,14 @@ t_mount(const char *type, const char *dir, int flags, void *data)
 	(void)dir;
 	(void)flags;
 	(void)data;
+	return 0;
+}
+
+int
+t_unmount(const char *dir, int flags)
+{
+	(void)dir;
+	(void)flags;
 	return 0;
 }
 
