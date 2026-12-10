@@ -19,6 +19,8 @@ static void wr(vm_offset_t address, uint32_t value) { pdc_model_wr(address, valu
 #define KERNEL 1
 static vm_offset_t pdc_block;
 #define HAKIOS_PDC pdc_block
+#define PDC_BASE                0xb220000UL     /* sdmmagpie.dtsi: interrupt-controller@b220000 */
+#define PDC_SPI_CFG_BASE        0x17c000f0UL    /* sdmmagpie-pinctrl.dtsi: the pinctrl node's second register */
 #include "board/pdc.h"
 
 static int failures;
