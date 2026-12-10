@@ -809,6 +809,7 @@ apfs_sysctl_edt_fstab SYSCTL_HANDLER_ARGS
 	return SYSCTL_OUT(req, entry, sizeof(entry));
 }
 
+SYSCTL_DECL(_vfs_generic);
 SYSCTL_NODE(_vfs_generic, OID_AUTO, apfs, CTLFLAG_RD | CTLFLAG_LOCKED, 0,
     "apfs vfs parameters");
 SYSCTL_PROC(_vfs_generic_apfs, OID_AUTO, edt_fstab, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
