@@ -7898,3 +7898,24 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cand9 49/50/51) plus ours-only apriori Vib
   (45, device-proven slot) cannot deadwait in
   own code; PE32 identical stock where present.
+- USBFNDWC3DXE CENSUS (23941 insns, 269
+  backedges): 80 cmp-imm, 47 cmp-reg, 10
+  test-and, 11 subs-counter; 115 plain-b joins -
+  ZERO conditional without counter. USBCONFIGDXE
+  CENSUS (12374 insns, 91 backedges): 31 cmp-imm,
+  7 cmp-reg, 2 test-and, 1 subs-counter; 47
+  plain-b joins - ZERO conditional without
+  counter. USBMSDDXE CENSUS (9779 insns, 73
+  backedges): 25 cmp-imm, 5 cmp-reg, 2 test-and,
+  1 subs-counter; 34 plain-b joins - ZERO
+  conditional without counter. USBDEVICEDXE
+  CENSUS (9227 insns, 99 backedges): 34 cmp-imm,
+  18 cmp-reg, 5 test-and, 1 subs-counter; 33
+  plain-b joins - ZERO conditional without
+  counter. Last four named pre-Display Binaries
+  drivers (stock UsbfnDwc3 54 / UsbConfig 55;
+  ours-only apriori UsbMsd 56 / UsbDevice 57 at
+  device-proven identical slots) cannot deadwait
+  in own code. With cycles 74-77, every named
+  pre-Display Binaries apriori driver now has a
+  clean whole-file backedge census.
