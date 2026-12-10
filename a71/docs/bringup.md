@@ -7,9 +7,11 @@ is resting. Nothing here is device-proven beyond the cand60 boot residue
 class. Cand64-cand66 below are host images only; none was flashed. Cand65
 PASS and cand66 VERIFIED PASS are host verification only; the boot
 partition still carries cand60.
-Git heads at writing: hakios `common` ahead 6 (`403394e4`), devices
-`devices` ahead 17 (`21a3a238`), xnu `hakios` branch `ed4ee3b`; pushes
-blocked on credentials.
+Git heads snapshot at writing (2026-12-11; concurrent agents were still
+landing, so these move): hakios `common` ahead 16 (`fe3c1087`, working
+tree dirty — regulator/PDC work in flight), devices `devices` ahead 30
+(`732392bb`, dirty only by this file), xnu `hakios` branch `ed4ee3b`
+(clean). Pushes blocked on credentials.
 Hardware values come from `docs/hardware-baseline.md`; **UNKNOWN** means the
 audits found no reliable value. Test results cite host logs in
 `/home/signalss/a71/tmp/` only where they exist.
@@ -41,9 +43,9 @@ audits found no reliable value. Test results cite host logs in
 - HakiOS loader UFS gate: `hakios/arch/arm64/boot/src/ufs_block.c`,
   `logstore.c` write gate `hc_list_is_uefis()`.
 - Loader mirror: `hakios-devices/arch/arm64/boot/src` is now fully
-  identical to `hakios/arch/arm64/boot/src` (`diff -rq` empty; commits
-  through `add09acc`, incl. safety batch `667d7c6`, othercore `775c331`,
-  run/base `4b4f9c7`).
+  identical to `hakios/arch/arm64/boot/src` (`diff -rq` empty, re-verified;
+  commits through `21a3a238` incl. `loader.c` LOADER_START/ALIVE sync, and
+  `6a3c5c6` incl. logstore `console_clear` declaration, hakios `7438745`).
 
 ### Host-proven
 - `tmp/harness-hc/harness2.py` (v2, exact cand64 take-back code):
@@ -51,11 +53,21 @@ audits found no reliable value. Test results cite host logs in
   `gate == early-return or BA-sticks`; the pre-loop gate makes the retry
   loop unreachable when BA sticks. (v1 `harness.py` A1-A6 superseded.)
   Hardware-only objections below are unchanged.
-- `tmp/hakios-check/make-check.log`: lint, links (51 docs), boards check,
-  kconfig and gen_headers passed; then FAILED at `docs-check`
-  (`Documentation/boot-args.md` stale, `make docs` needed), Error 1.
-- `tmp/hakios-check/make-test.log` is mixed (several suites `OK`, boards /
-  mkboot / boot-args / porting / init / loader failures recorded). Not a pass.
+- `make check` docs-check FIXED: `Documentation/boot-args.md` regenerated
+  (322 args incl. `fb_clean`/`fb_direct`; hakios `ac30bd0`, devices
+  `a7d3482`). The earlier `tmp/hakios-check/make-check.log` failure at
+  `docs-check` is superseded.
+- Loader tests fixed stale (hakios `582af6c7`, devices `d6da9814`): clock
+  tz sign, `format_lines` `%u`; logstore test 10/10
+  (`tmp/logpartfix/run2.log`, `SCENARIOS_FAILED=0`). PSCI test now expects
+  the AFFINITY_INFO probe (2 HVC; hakios `985b1b16`) — the diagnostic probe
+  is KEPT by decision. `init_test` unmount stub (hakios `6617bc92`):
+  1910 checks PASS (`tmp/initfix/`).
+- Remaining `make test` failures (boards / porting / drivers_list / mkboot)
+  were untrusted — concurrent edits in flight, notably the regulator
+  agent still landing in the hakios working tree. Rerun PENDING; the
+  `tmp/hakios-check/make-test.log` mixed result is not a pass and not
+  citable either way.
 
 ### Blocked on
 - Slack-gate objections, hardware-only: S1 BA rewritten while controller
@@ -63,10 +75,12 @@ audits found no reliable value. Test results cite host logs in
   under UEFI 1-slot list, controller masking unmodelled (harness S1/S2).
 - Runtime unknowns: `UTRLCNR` write effect, DSP carve-outs needed before
   either DSP is started (baseline: Memory map, Vendor cross-check).
+- Guard disposition: a third-restriction audit is RUNNING. Do not claim
+  cand66's two exemptions are sufficient (or insufficient) until it lands.
 
 ### Next host step
-Re-run `verify.py fw` / `payload` / `map` on the current tree and refresh
-`boot-args.md` (`make docs`) so `make check` is citable. No device run.
+Re-run `make test` once the regulator agent lands, so the boards /
+porting / drivers_list / mkboot results are citable. No device run.
 
 ## Display
 
@@ -96,12 +110,23 @@ Re-run `verify.py fw` / `payload` / `map` on the current tree and refresh
   comment 120 ms; the discrepancy is preserved, not resolved. Source is
   GPLv2-only (`ss_dsi_panel_S6E3FA9_AMB667UM06.c:17-19`); the extraction
   stays in `tmp/`, not imported into a shipped tree.
+- DCS export DONE: `hakios_dsi_send` (HS/LP) + pure `dsi_dcs_words`
+  packing (hakios `c3d28ab`, devices `9d0c436`).
+- DSI clocks-off: skeleton in `tmp/paneldcs/dsi_clocksoff_skeleton.c`
+  plus `tmp/clockofftest/` PASS; in-tree impl since landed
+  (`hakios_dsi_clocks_off`, hakios `fe3c1087`, devices `f9b4af6f` —
+  snapshot at writing).
+- `panel {}` schema DESIGNED, not implemented: feature bit 25
+  (`panel-s6e3fa9`), RPMh supply names `ldoa13`/`ldoa18` for
+  pm6150_l13/l18; lab/ibb are SPMI-LCDB (`lcdb_ldo`/`lcdb_ncp`), not RPMh.
+  Implementation pending after the regulator helper lands. SPMI LCDB
+  design audit RUNNING.
 
 ### Host-proven
 - Candidate with `USE_CUSTOM_DISPLAY_DRIVER = 1` built 2026-12-09, not
   flashed (baseline: Display).
-- Generic `backlight_test: 10164 checks, 0 failed` in
-  `tmp/hakios-check/make-test.log` (generic driver, not A71 panel proof).
+- Generic `backlight_test: 10180 checks, 0 failed` + 33 driver scenarios
+  (`tmp/dcstest/`, re-run live; generic driver, not A71 panel proof).
 - `tmp/paneldcs/verify_s6e3fa9_init.py`: `RESULT: MATCH` vs DTSI +
   stock overlay, byte-for-byte. `tmp/paneldcs/panel_state_harness.py`:
   `RESULT: PASS` (22 pass/warn, 0 fail; sleep-out 10-vs-120 WARN),
@@ -117,8 +142,10 @@ Re-run `verify.py fw` / `payload` / `map` on the current tree and refresh
   relies on bootloader splash state (baseline: Vendor cross-check).
 
 ### Next host step
-Produce the panel XML from the embedded stock DisplayDxe XML (authoritative)
-and diff it host-side against the hand XML; keep lab/ibb min **UNKNOWN**.
+Implement the designed `panel {}` (bit 25) once the regulator helper
+lands; produce the panel XML from the embedded stock DisplayDxe XML
+(authoritative) and diff it host-side against the hand XML; keep
+lab/ibb min **UNKNOWN**.
 
 ## Touch
 
@@ -130,20 +157,27 @@ and diff it host-side against the hand XML; keep lab/ibb min **UNKNOWN**.
 ### Implemented
 - `hakios/drivers/board/sec_ts.c`, feature `touch-sec-ts`, listed in
   `board.dts` (`touch-i2c {}` mirrors the baseline values; driver active
-  only with `touchscreen=1`). Polling-only: reads touches, never uploads
-  firmware, so it works iff the resident flash firmware is valid.
+  only with `touchscreen=1`). Latch-gated polling DONE (hakios `2e9410a`:
+  level gate + 80 ms fallback): reads touches, never uploads firmware,
+  so it works iff the resident flash firmware is valid.
+- IRQ type level-low in baseline (`irq_type 0x2008`, devices `ebde236`).
+- TLMM interrupt helpers host-only (hakios `6ee4681`, devices `9b4b045`:
+  route / level-low / enable / ack); `tlmm_test` 8/8 (`tmp/tlmmtest/`).
 
 ### Host-proven
-- `tmp/touchtest/`: `touch_sec_ts_test` 12 scenarios listed in `build.log`,
-  each reproduced rc=0 on host (12/12). Model of the chip only.
+- `tmp/touchtest2/` + `tmp/tlmmtest/`: `touch_sec_ts_test` 15/15 and
+  `tlmm_test` 8/8, ALL PASS on host. Model of the chip only.
 
 ### Blocked on
 - Firmware `tsp_sec/y771_a71_1l.bin` lives in chip flash; no upload path.
   Chip in boot mode (`0x10`) is reported and not used (baseline).
 - Real I2C/power/IRQ behaviour is runtime-only; no device run since cand60.
+- IRQ routing via PDC undecided: stock-exact dirconn pin 57 -> INTID 569
+  vs aggregator INTID 240 passthrough; pick after device readback. PDC
+  dirconn helpers RUNNING host-only (pending).
 
 ### Next host step
-Keep the 12-scenario model green on any `sec_ts.c` change. Nothing
+Keep the 15-scenario model green on any `sec_ts.c` change. Nothing
 host-side proves the physical chip.
 
 ## GPU
@@ -184,18 +218,20 @@ After `extract-files.py` exists, header-check the zap blob on host
   four regulators per `ath10k snoc.c:54-57` (baseline: WLAN).
 
 ### Implemented
-- Generic `hakios/drivers/board/wifi.c` and `wlfw.c` (QMI WLFW) present in
-  HakiOS. A71 `board.dts` carries only a commented `wifi {}`: the schema
-  has no key for the SNOC reg/SID/regulator voltages and there is no
-  `wifi-wcn3990` feature listed for A71. Schema extension is landing
-  in the working tree: `board.h` has gained `HAKIOS_HAS_WIFI_WCN3990`
-  (`1u << 24`), `radio_model` 2 and MSA fields; the A71 `wifi {}` block
-  and feature list are not yet live.
+- Schema DONE and live in both repos (hakios `2d2f61e`, devices
+  `5df496b`): feature `wifi-wcn3990` (`HAKIOS_HAS_WIFI_WCN3990`,
+  `1u << 24`), `radio-model` 2, MSA `msa-memory 0x97500000` /
+  `msa-memory-size 0x180000`; A71 `board.dts` carries the live `wifi {}`
+  and the feature. NO driver: `hakios/drivers/board/wifi.c` (and
+  `wlfw.c`, QMI WLFW) remain WCN6750-only, gated on
+  `HAKIOS_HAS_WIFI_WCN6750`; the boot-arg text says so honestly
+  (`wifi=1` on a non-WCN6750 board refuses). SNOC reg / SID / regulator
+  voltages are still omitted-from-schema (no keys).
 
 ### Host-proven
 - Devices `workbench/board_test.c` `a71_wifi_profile` scenario asserts
-  the A71 row is known, its features are its own, its commented
-  `wifi {}` is not parsed, and no Wi-Fi driver is claimed (suite 12/12).
+  radio-model 2, the MSA region, board data `bdwlan.bin`, feature
+  `wifi-wcn3990` listed, and no WCN6750 driver claimed (suite 12/12).
   Generic QMI suite results in `tmp/hakios-check/make-test.log` are not
   A71 proof.
 
@@ -205,22 +241,33 @@ After `extract-files.py` exists, header-check the zap blob on host
 - SNOC/QMI runtime path unproven.
 
 ### Next host step
-Write `scripts/extract-files.py` (pending, list in
-`proprietary-files.txt`) host-side; no WiFi enable claim until blobs exist.
+Write `scripts/extract-files.py` (pending; pull list prepared, see
+Cross-cutting) host-side; no WiFi enable claim until blobs exist and
+the SNOC schema keys land with a driver.
 
 ## Cross-cutting blockers
 
 - Firmware blobs not on host (`/vendor/firmware_mnt/image` on device only);
-  `scripts/extract-files.py` pending. Affects GPU, WiFi, ADSP/CDSP/modem.
+  `scripts/extract-files.py` pending. Pull list prepared:
+  `tmp/fwextract/-needed.txt` — 18 blobs (11 under
+  `/vendor/firmware_mnt/image/`, rest UNKNOWN-dir, no dir invented);
+  absence re-verified on host 2026-12-11 (0 hits). Extraction is
+  device-gated (revoked). Affects GPU, WiFi, ADSP/CDSP/modem.
 - Panel lab/ibb min **UNKNOWN** (malformed in decompile).
-- Guard: both Enhanced-V2 restrictions now exempted host-side (xnu
+- Guard: both Enhanced-V2 restrictions exempted host-side (xnu
   `ed4ee3b` extends the task-control exemption to the OOL array count
   check); kernel relinked `ab7021db5b0f...1bda73`, packed into cand66
-  host image, VERIFIED PASS; no device proof.
+  host image, VERIFIED PASS host-side. A third-restriction audit is
+  RUNNING — sufficiency of the two exemptions is pending their verdict;
+  no device proof.
 - Slack gate hardware-only objections: BA-write-while-running (S1) and
   doorbell masking (S2) above.
-- `make check` currently blocked host-side by stale generated
-  `Documentation/boot-args.md` (see Boot).
+- `make check` docs-check FIXED (322 args; see Boot). `make test` rerun
+  PENDING until the regulator agent lands (see Boot).
+- Mirrors: libmini + `init.c` + `init_test.c` synced identical
+  (devices `53dc5fa`, `5d006de`; `usleep` busy-wait deliberate);
+  `boards.py`/`board.h` synced identical (devices `b19f6292`, re-verified
+  `diff -q` empty). Mirror build equivalence retry RUNNING — pending.
 
 ## Candidate lineage
 
@@ -244,4 +291,7 @@ No claim any image past cand60 was flashed.
 `tmp/hakios-check/make-check.log`, `tmp/hakios-check/make-test.log`,
 `tmp/mk64.py` / `mk65.py` / `mk66.py`, `tmp/harness-hc/harness2.py`,
 `tmp/paneldcs/s6e3fa9_init.inc` / `verify_s6e3fa9_init.py` /
-`panel_state_harness.py`.
+`panel_state_harness.py`, `tmp/fwextract/-needed.txt`,
+`tmp/dcstest/`, `tmp/clockofftest/`, `tmp/tlmmtest/run.log`,
+`tmp/touchtest2/`, `tmp/logpartfix/run2.log`, `tmp/initfix/`,
+`tmp/pscifix2/run.log`.
