@@ -59,4 +59,64 @@ gpio_output(unsigned pin, bool high, unsigned pull, unsigned ma)
 	gpio_configure(pin, 0, pull, ma, true);
 }
 
+/* A pin's interrupt detector (Linux pinctrl-msm.c, pinctrl-sdmmagpie.c: intr_cfg +8, intr_status +0xc in the pin's
+ * 0x1000; the layout goodix.c keeps for itself at its GPIO_INTR_*). The caller says the tile -- the helpers do not
+ * turn a pin number into one (no such rule is known beyond gpio9's tile), and a mapping wider than the pins
+ * contiguous at HAKIOS_TLMM is a separate, device-gated step. */
+#define TLMM_INTR_CFG(tile)     ((HAKIOS_TLMM) + 0x1000UL * (tile) + 8)
+#define TLMM_INTR_STATUS(tile)  ((HAKIOS_TLMM) + 0x1000UL * (tile) + 0xc)
+#define TLMM_INTR_ENABLE        (1u << 0)
+#define TLMM_INTR_POLARITY      (1u << 1)
+#define TLMM_INTR_DETECTION_MASK (3u << 2)
+#define TLMM_INTR_RAW_STATUS_EN (1u << 4)
+#define TLMM_INTR_TARGET_MASK   (7u << 5)
+#define TLMM_INTR_TARGET_KPSS   (3u << 5)     /* intr_target_kpss_val 3, in place */
+
+/* route this tile's interrupt to the KPSS (the application processors), raw status latched either way */
+static inline void __attribute__((unused))
+tlmm_intr_route(unsigned tile)
+{
+	uint32_t val = rd(TLMM_INTR_CFG(tile));
+
+	val &= ~TLMM_INTR_TARGET_MASK;
+	val |= TLMM_INTR_TARGET_KPSS | TLMM_INTR_RAW_STATUS_EN;
+	wr(TLMM_INTR_CFG(tile), val);
+}
+
+/* a low level is the event: detection and polarity both 0 */
+static inline void __attribute__((unused))
+tlmm_intr_level_low(unsigned tile)
+{
+	uint32_t val = rd(TLMM_INTR_CFG(tile));
+
+	val &= ~(TLMM_INTR_POLARITY | TLMM_INTR_DETECTION_MASK);
+	wr(TLMM_INTR_CFG(tile), val);
+}
+
+static inline uint32_t __attribute__((unused))
+tlmm_intr_status(unsigned tile)
+{
+	return rd(TLMM_INTR_STATUS(tile));
+}
+
+/* clear the latched status, bit 0 only */
+static inline void __attribute__((unused))
+tlmm_intr_ack(unsigned tile)
+{
+	wr(TLMM_INTR_STATUS(tile), rd(TLMM_INTR_STATUS(tile)) & ~1u);
+}
+
+/* enabling clears the status first, so a pulse latched before it is not taken as one after it */
+static inline void __attribute__((unused))
+tlmm_intr_enable(unsigned tile, bool on)
+{
+	uint32_t val;
+
+	if (on) {
+		tlmm_intr_ack(tile);
+	}
+	val = rd(TLMM_INTR_CFG(tile));
+	wr(TLMM_INTR_CFG(tile), on ? val | TLMM_INTR_ENABLE : val & ~TLMM_INTR_ENABLE);
+}
+
 #endif /* HAKIOS_TLMM_H */
