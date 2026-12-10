@@ -10203,3 +10203,22 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   late-self distinguishes driver-bound from
   WM-render-bound; threads=1 may raise us-each
   yet raise fps (contention relief).
+- USERSPACE LOG ON SCREEN - MECHANISM (2026-12-10,
+  general subagent, host-only): same GOP FB, two
+  writers, late handoff. Kernel printf and
+  userspace /dev/console writes funnel into same
+  vc text console (cnwrite->kmwrite->console_write
+  ->vcputc_options->v_baseaddr). Presenter start()
+  takes NO ownership; handoff (PE_initialize_
+  console graphics+release screen, gc_enabled=FALSE)
+  fires only at first drawn frame in show().
+  Until then init pid1 dup2s /dev/console to 0/1/2
+  and mkjobs.py gives EVERY Darwin job
+  StandardOut/ErrorPath=/dev/console, so daemon
+  flood paints over/interleaves kernel log on vc.
+  After first frame both kernel and userspace
+  screen output gated off (msgbuf/loader log only).
+  No shared lock presenter vs vc; in-flight batch
+  races handoff window. Fix delegated: job
+  stdout/stderr off /dev/console (launchd own fd2
+  stays), kernel log sole screen until WS frame.
