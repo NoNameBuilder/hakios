@@ -10529,3 +10529,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   measured; recorded in hardware-baseline.md FIRST.
   Slice B queued after cand34 kernel build (same
   tree, no concurrent kernel builds).
+- CAND34 built (2026-12-10, preparation): cand33
+  payload + diagnostic kernel babbde74... (psci_smp.c
+  +2 screen printf around SMC CPU_ON, xnu cf30ea9).
+  Only kernel entry changed vs cand33. Image
+  boot-phoenix34.img sha256 bc823fdd0041194975c3
+  372b4e6be53bbbc7161ace5ea99ec568b43af13a4dda.
+  Verify ok x2. Readout: freeze after "-> firmware"
+  = SMC never returns; "returned" line = SMC back,
+  hang later. NOT flashed (device still hung).
+  Slice B (intf_flush_bit=1) build delegated next.
