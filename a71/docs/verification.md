@@ -7325,3 +7325,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   continuation labels 0x688c/0x6930 (error paths forward
   to epilogue), not re-entries. No unbounded loop in
   entry callee set measured host-side.
+- CLOCKDXE BACKEDGE CLASSIFICATION (llvm-objdump whole
+  file, 39533 insns, 250 backedges): 126 unconditional
+  joins to continuation/epilogue labels, 24 conditional
+  loops cmp against immediate, 91 conditional loops cmp
+  against register bound (table-entry counts loaded from
+  static config arrays inside the identical stock binary;
+  PE32 == stock FV proven cycle 23-era), 9 loops with no
+  cmp in prior 8 insns = subs-counter helpers (memset
+  family at 0x80a8/0x8108/0x8158/0x81a8/0x81c8 subs x1,#0x40
+  b.hi; string compare at 0x9958 sub len/cbz). No poll-
+  style backedge without counter found in ClockDxe.
+  Stock last_kmsg proves ClockDxe entry completes on
+  this hardware in stock chain; binary+tables identical
+  ours. No new host-provable suspect here.
