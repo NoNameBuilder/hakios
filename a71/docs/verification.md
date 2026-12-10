@@ -10287,3 +10287,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   small image. Ramdisk regen delegated:
   mk-ramdisk-userdata.py + repack-userdata.py
   -> cand29 payload candidate (no kernel rebuild).
+- CAND28 built (2026-12-10, preparation): cand26
+  payload in DisplayDxe FD front. FD uefi Build
+  SILICIUM_UEFI.fd sha b6444955... (DisplayDxe+
+  CPR proven FVMAIN.inf:64,74; == cand11/12 uefi;
+  verify.py fd ok). Swap via mkboot.pack(shim464,
+  newFD, dtb26, payload26) inverse of boot_image_
+  with. boot-phoenix28.img sha256
+  100ba02acdbd477c8edd98c8435321fb3ed8fc0c216a1
+  c2cb6de18ca08ca026e (8656896 B). Payload a71-19
+  byte-identical, DTB identical, shim identical.
+  Verify bootimg ok with b6444955 FD; with
+  simplefb_proven.fd 4 mismatches (proves swap).
+  NOT flashed: awaiting user decision/go for
+  100ba02a exact sha. Risk: different firmware
+  display path than proven SimpleFb - test only
+  after cand26 outcome read.
