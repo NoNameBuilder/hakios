@@ -269,8 +269,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	ba->memSize = win_size - PANIC_LOG_RESERVE;
 	ba->memSizeActual = win_size - PANIC_LOG_RESERVE;
 	ba->topOfKernelData = top;
-	/* any display the firmware has set up: the phone's panel, or QEMU's ramfb */
-	if (SCREEN.base != 0) {
+	/* any display the firmware has set up: the phone's panel, or QEMU's ramfb.
+	 * stride 0 means the GOP info is not the layout it claims (stock DisplayDxe:
+	 * Info is a shifted copy, PixelsPerScanLine slot holds mask0 == 0): the kernel
+	 * maps v_height*v_rowBytes bytes of framebuffer, so passing rowBytes 0 maps
+	 * nothing and the first glyph write faults. No video block: serial fallback. */
+	if (SCREEN.base != 0 && SCREEN.stride != 0) {
 		/*
 		 * v_display is how iBoot says "graphics mode": the kernel then keeps
 		 * its text off the screen. A verbose boot (-v) wants the text.
