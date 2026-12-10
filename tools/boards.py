@@ -170,7 +170,8 @@ BOARD_SCHEMA = {
     'screen': {'statusbar_leading_shift': (int, True), 'flip_region': (int, False)},
     'wifi': {'radio_model': (int, True), 'early_pool_mb': (int, False), 'dsp_memory': (int, False),
              'board_data': (str, False), 'regdb': (str, False),
-             'dsp_memory_size': (int, False), 'pins': ([int], False), 'supplies': ([str], False)},
+             'dsp_memory_size': (int, False), 'pins': ([int], False), 'supplies': ([str], False),
+             'msa_memory': (int, False), 'msa_memory_size': (int, False)},
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
                 'write_first': (U64, True)},
     'loader': {'fb_base': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False)},
@@ -220,6 +221,7 @@ FEATURE_BOOTARGS = {
     'torch-pm8350c': 'torch=1 looks; torch=3 is the light for Darwin',
     'camera-sm7325': 'cam=N',
     'wifi-wcn6750': 'wifi=1',
+    'wifi-wcn3990': 'nothing yet: no driver for this radio',
     'mic-wcd938x': 'mic=N with adsp=1',
     'modem-sm7325': 'modem=1',
     'bluetooth-wcn6750': 'bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin',
@@ -245,6 +247,8 @@ IMU_FULL_SCALES = (2, 4, 8, 16)
 IMU_CHIPS = ('imu-lsm6dso', 'imu-bmi160')
 # one of Darwin's axes as the chip's: "x", "-y", ... (imu { } mount; board/sensor_axes_core.h)
 IMU_AXIS = re.compile(r'([+-]?)([xyz])')
+# the Wi-Fi radios a board can list: one radio, so one feature (wifi { } radio_model says which)
+WIFI_CHIPS = ('wifi-wcn6750', 'wifi-wcn3990')
 
 
 def imu_mounting(mount):
@@ -343,6 +347,8 @@ def feature_needs(feature, board, soc):
     radio = board.get('wifi')
     if feature == 'wifi-wcn6750' and not (isinstance(radio, dict) and 'dsp_memory' in radio and 'dsp_memory_size' in radio):
         needs.append('dsp_memory and dsp_memory_size in [wifi] of the board file')
+    if feature == 'wifi-wcn3990' and not (isinstance(radio, dict) and 'msa_memory' in radio and 'msa_memory_size' in radio):
+        needs.append('msa_memory and msa_memory_size in [wifi] of the board file')
     return needs
 
 
@@ -365,6 +371,8 @@ def feature_requirements(feature):
         of_board[section] = [key for key, (_, needed) in BOARD_SCHEMA[section].items() if needed] + list(TOUCH_NEEDS.get(feature, ()))
     if feature == 'wifi-wcn6750':
         of_board['wifi'] = ['radio_model', 'dsp_memory', 'dsp_memory_size']
+    if feature == 'wifi-wcn3990':
+        of_board['wifi'] = ['radio_model', 'msa_memory', 'msa_memory_size']
     return of_soc, of_board
 
 
@@ -820,13 +828,18 @@ def load(problems=None):
             problems.add(f'{rel} [mic]', 'codec_reset is a pin of the SoC, 0 to 255')
         radio = data.get('wifi')
         if radio is not None:
-            if radio['radio_model'] not in (0, 1):
-                problems.add(f'{rel} [wifi]', 'radio_model: 0 (a WCN6750 on the SoC\'s own bus) or 1 (a WCN6855 on PCIe)')
+            if radio['radio_model'] not in (0, 1, 2):
+                problems.add(f'{rel} [wifi]', 'radio_model: 0 (a WCN6750 on the SoC\'s own bus), 1 (a WCN6855 on PCIe) '
+                             'or 2 (a WCN3990 on SNOC)')
             if radio.get('early_pool_mb', 0) > 512:
                 problems.add(f'{rel} [wifi]', 'early_pool_mb is in megabytes: some tens')
             if ('dsp_memory' in radio) != ('dsp_memory_size' in radio) or radio.get('dsp_memory', 0x1000) & 0xfff or \
                     radio.get('dsp_memory_size', 0x1000) & 0xfff or 0 in (radio.get('dsp_memory', 1), radio.get('dsp_memory_size', 1)):
                 problems.add(f'{rel} [wifi]', 'dsp_memory and dsp_memory_size go together: an address and a size in whole pages')
+            if ('msa_memory' in radio) != ('msa_memory_size' in radio) or radio.get('msa_memory', 0x1000) & 0xfff or \
+                    radio.get('msa_memory_size', 0x1000) & 0xfff or 0 in (radio.get('msa_memory', 1), radio.get('msa_memory_size', 1)):
+                problems.add(f'{rel} [wifi]', 'msa_memory and msa_memory_size go together: an address and a size in whole pages '
+                             '(a WCN3990 on SNOC: its fixed MSA region, not a DSP\'s memory)')
             pins = radio.get('pins', [0, 1, 2])
             if len(pins) != 3 or len(set(pins)) != 3 or any(not 0 <= pin <= 255 for pin in pins):
                 problems.add(f'{rel} [wifi]', 'pins are three different pins of the SoC, 0 to 255: the radio\'s enable, Bluetooth\'s reset, '
@@ -838,6 +851,9 @@ def load(problems=None):
         if all(chip in data.get('features', []) for chip in IMU_CHIPS):
             problems.add(rel, 'features "' + '" and "'.join(IMU_CHIPS) + '" are two chips for the one [imu]: a board has one motion '
                          'sensor, list the one it has')
+        if sum(chip in data.get('features', []) for chip in WIFI_CHIPS) > 1:
+            problems.add(rel, 'features "' + '", "'.join(chip for chip in WIFI_CHIPS if chip in data['features']) +
+                         '" are two radios for the one [wifi]: a board has one Wi-Fi radio, list the one it has')
         if sum(chip in data.get('features', []) for chip in TOUCH_CHIPS) > 1:
             problems.add(rel, 'features "' + '", "'.join(chip for chip in TOUCH_CHIPS if chip in data['features']) +
                          '" are drivers of different touch controllers: a board has one, list the one it has')
@@ -1147,11 +1163,14 @@ def table_text(socs, boards):
         radio = board.get('wifi')
         if radio:
             supplies = ", ".join(c_string(name) for name in radio.get("supplies", ["", "", ""]))
-            out.append(f'\t\t.wifi = {{ .radio_model = {radio["radio_model"]}, .early_pool_mb = {radio.get("early_pool_mb", 0)}, '
-                       f'.dsp_memory = {radio.get("dsp_memory", 0):#010x}, .dsp_memory_size = {radio.get("dsp_memory_size", 0):#010x},\n\t\t\t'
-                       f'.pin = {{ {", ".join(str(pin) for pin in radio.get("pins", [-1, -1, -1]))} }}, '
-                       f'.supply = {{ {supplies} }},\n\t\t\t'
-                       f'.board_data = {c_string(radio.get("board_data", "board.bin"))}, .regdb = {c_string(radio.get("regdb", "regdb.bin"))} }},')
+            wifi = (f'\t\t.wifi = {{ .radio_model = {radio["radio_model"]}, .early_pool_mb = {radio.get("early_pool_mb", 0)}, '
+                    f'.dsp_memory = {radio.get("dsp_memory", 0):#010x}, .dsp_memory_size = {radio.get("dsp_memory_size", 0):#010x},\n\t\t\t'
+                    f'.pin = {{ {", ".join(str(pin) for pin in radio.get("pins", [-1, -1, -1]))} }}, '
+                    f'.supply = {{ {supplies} }},\n\t\t\t'
+                    f'.board_data = {c_string(radio.get("board_data", "board.bin"))}, .regdb = {c_string(radio.get("regdb", "regdb.bin"))}')
+            if 'msa_memory' in radio:      # (a WCN3990 on SNOC: written only where the board says it)
+                wifi += f', .msa_memory = {radio["msa_memory"]:#010x}, .msa_memory_size = {radio.get("msa_memory_size", 0):#010x}'
+            out.append(wifi + ' },')
         cameras = board.get('camera')
         if cameras:
             names = [sensor['name'] for sensor in cameras['sensors']]

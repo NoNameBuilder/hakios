@@ -435,7 +435,7 @@ class Check(Sandbox):
             (self.board, 'floor-mhz = <1000 1100 1100>;', 'floor-mhz = <1000 1100>;', 'one value for each of the 3 groups'),
             (self.soc, 'psci = "smc";', 'psci = "telepathy";', 'one of smc, hvc'),
             (self.board, '"cpufreq-epss"', '"cpufreq-epss", "virtio"', 'feature "virtio" is an emulator'),
-            (self.board, '\tloader {', '\twifi {\n\t\tradio-model = <2>;\n\t};\n\tloader {', 'radio-model: 0 (a WCN6750'),
+            (self.board, '\tloader {', '\twifi {\n\t\tradio-model = <3>;\n\t};\n\tloader {', 'radio-model: 0 (a WCN6750'),
             (self.board, '\tloader {', '\twifi {\n\t\tradio-model = <1>;\n\t\tearly-pool-mb = <80>;\n\t};\n\tloader {', None),
             (self.board, '\tloader {', '\twifi {\n\t\tradio-model = <0>;\n\t\tpins = <84 85 86>;\n\t\tsupplies = "smpb7", "smpb1", "smpb8";\n\t};\n\tloader {', None),
             (self.board, '\tloader {', '\twifi {\n\t\tradio-model = <0>;\n\t\tpins = <84 85 85>;\n\t};\n\tloader {', 'pins are three different pins'),

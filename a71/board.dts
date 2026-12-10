@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -102,15 +102,16 @@
 	// regulators are vdd-0.8-cx-mx 800000, vdd-1.8-xo 1800000, vdd-1.3-rfa 1304000 and
 	// vdd-3.3-ch0 3312000 uV (ath10k snoc.c:54-57). Its blobs are wlanmdsp.mbn and bdwlan.bin
 	// (proprietary-files.txt:18; host-absent, not packaged here).
-	// Not enabled: the wifi { } schema (arch/arm64/boot/dts/_template/board.dts) has no key for
-	// the chip, the SNOC reg, the SID or the regulator voltages -- radio-model is 0 (a WCN6750)
-	// or 1 (a WCN6855 on PCIe), and supplies are RPMh names of three rails, none measured for
-	// this phone -- and board/board.h has no "wifi-wcn3990" feature for features to list.
-	// dsp-memory below is the MSA fixed region, a key the schema names for the WPSS DSP's
-	// memory: uncomment only with a driver for this radio and a feature for it.
-	// wifi {
-		// dsp-memory = <0x97500000>;      // wlan_msa_region@97500000 (live.dts:17807)
-		// dsp-memory-size = <0x180000>;   // that region's size (live.dts:17807)
-		// board-data = "bdwlan.bin";      // its board data (proprietary-files.txt:18)
-	// };
+	// The schema (arch/arm64/boot/dts/_template/board.dts) now says this radio: radio-model 2
+	// with the feature "wifi-wcn3990", and msa-memory/-size for the fixed region above -- not
+	// dsp-memory, which is the WPSS DSP's memory for a WCN6750, and not the 0x100000 placeholder,
+	// which is a size the probe is handed, not a region. No driver reads this yet (board/wifi.c
+	// is a WCN6750's, gated on its feature). Omitted, no schema key: the SNOC reg, the SID and
+	// the regulator names/voltages (supplies there are three RPMh names, none measured here).
+	wifi {
+		radio-model = <2>;                // a WCN3990 on SNOC (feature "wifi-wcn3990")
+		msa-memory = <0x97500000>;        // wlan_msa_region@97500000 (live.dts:17807)
+		msa-memory-size = <0x180000>;     // that region's size (live.dts:17807)
+		board-data = "bdwlan.bin";        // its board data (proprietary-files.txt:18)
+	};
 };

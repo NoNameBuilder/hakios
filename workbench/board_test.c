@@ -204,9 +204,9 @@ gpu_a618_rejected(void)
 	CHECK(adreno_profile_for_board() == NULL, "chip %#x gets no profile", fake.gpu.chip_id);
 }
 
-/* the A71's Wi-Fi (WCN3990 SNOC, hardware-baseline.md WLAN): its board file carries the radio as a
- * commented wifi { } -- the schema has no radio-model for it and there is no "wifi-wcn3990" feature --
- * so its row is known, its listed features are its own, and no Wi-Fi driver is claimed for it */
+/* the A71's Wi-Fi (WCN3990 SNOC, hardware-baseline.md WLAN): its board file's wifi { } says the radio
+ * (radio-model 2, the fixed MSA region, its board data) and lists "wifi-wcn3990" -- parsed into the row,
+ * with no WCN6750 driver claimed for it: board/wifi.c is that radio's and stays gated on its feature */
 static void
 a71_wifi_profile(void)
 {
@@ -215,12 +215,16 @@ a71_wifi_profile(void)
 	board = "a71";
 	b = hakios_board();
 	CHECK(b != NULL && strcmp(b->name, "a71") == 0 && strcmp(b->soc, "sm7150") == 0, "the A71's row");
-	CHECK(hakios_board_has(HAKIOS_HAS_DISPLAY_SCAN), "its listed features");
+	CHECK(hakios_board_has(HAKIOS_HAS_DISPLAY_SCAN) && hakios_board_has(HAKIOS_HAS_WIFI_WCN3990),
+	    "its listed features");
 	CHECK(!hakios_board_has(HAKIOS_HAS_WIFI_WCN6750), "no WCN6750 driver claimed for its WCN3990");
-	CHECK(b != NULL && b->wifi.radio_model == 0 && b->wifi.early_pool_mb == 0 &&
-	    b->wifi.dsp_memory == 0 && b->wifi.dsp_memory_size == 0, "its wifi { } is not parsed (commented out)");
+	CHECK(b != NULL && b->wifi.radio_model == 2 && b->wifi.msa_memory == 0x97500000 &&
+	    b->wifi.msa_memory_size == 0x180000 && b->wifi.dsp_memory == 0 && b->wifi.dsp_memory_size == 0 &&
+	    b->wifi.board_data != NULL && strcmp(b->wifi.board_data, "bdwlan.bin") == 0,
+	    "its wifi { }: a WCN3990 on SNOC, the MSA fixed region, its board data");
 	CHECK(strstr(get_string("features"), "touch-sec-ts") != NULL &&
 	    strstr(get_string("features"), "display-scan") != NULL &&
+	    strstr(get_string("features"), "wifi-wcn3990") != NULL &&
 	    strstr(get_string("features"), "wifi-wcn6750") == NULL, "hw.board.features %s", get_string("features"));
 }
 
@@ -292,6 +296,9 @@ table(void)
 		    "%s: a driver that talks to another processor without ipc { }", b->name);
 		CHECK(!(b->features & HAKIOS_HAS_WIFI_WCN6750) || (b->wifi.dsp_memory != 0 && b->wifi.dsp_memory_size != 0),
 		    "%s: a radio on the SoC's DSP without the DSP's memory", b->name);
+		CHECK(!(b->features & HAKIOS_HAS_WIFI_WCN3990) || (b->wifi.radio_model == 2 &&
+		    b->wifi.msa_memory != 0 && b->wifi.msa_memory_size != 0),
+		    "%s: a WCN3990 on SNOC without its MSA region", b->name);
 		CHECK(!(b->features & HAKIOS_HAS_CAMERA_SM7325) || (b->camera.camcc != 0 && b->camera.ife != 0 && b->camera.csid != 0 &&
 		    b->camera.csiphy != 0), "%s: the cameras' driver without the camera subsystem's blocks", b->name);
 		CHECK(!(b->features & HAKIOS_HAS_MIC_WCD938X) || (b->lpass.tx_macro != 0 && b->lpass.va_macro != 0 &&
