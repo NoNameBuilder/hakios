@@ -163,6 +163,46 @@ test_dcs(void)
 	CHECK(bl_dcs_brightness_words(1, 3, false, 0, w, &length) == 0, "three bytes are not a thing");
 }
 
+static void
+test_dsi_words(void)
+{
+	uint32_t w[4] = { 0 }, length = 0;
+	unsigned n;
+
+	/* short (DT 0x15): a command and one parameter -- the one-byte brightness, word for word */
+	n = dsi_dcs_words((const uint8_t[]){ 0x51, 200 }, 2, w, &length);
+	CHECK(n == 2 && length == 4, "short: n %u length %u", n, length);
+	CHECK(w[0] == 0x8015c851u && w[1] == 0, "short: %08x %08x", w[0], w[1]);
+	n = dsi_dcs_words((const uint8_t[]){ 0x2a, 0x0c }, 2, w, &length);
+	CHECK(n == 2 && w[0] == 0x80150c2au, "short, another command: %08x", w[0]);
+	/* long (DT 0x39), odd length padded with 0xff: the two-byte brightness, word for word */
+	n = dsi_dcs_words((const uint8_t[]){ 0x51, 0x07, 0xff }, 3, w, &length);
+	CHECK(n == 2 && length == 8, "long: n %u length %u", n, length);
+	CHECK(w[0] == 0xc0390003u && w[1] == 0xffff0751u, "long: %08x %08x", w[0], w[1]);
+	/* long, even length: no padding byte */
+	n = dsi_dcs_words((const uint8_t[]){ 0x20, 1, 2, 3 }, 4, w, &length);
+	CHECK(n == 2 && length == 8 && w[0] == 0xc0390004u && w[1] == 0x03020120u, "even: n %u %08x %08x", n, w[0], w[1]);
+	/* long, five bytes: padded to 12, three words, then the zero word to an even count */
+	memset(w, 0xaa, sizeof(w));
+	n = dsi_dcs_words((const uint8_t[]){ 0x10, 1, 2, 3, 4 }, 5, w, &length);
+	CHECK(n == 4 && length == 12, "five: n %u length %u", n, length);
+	CHECK(w[0] == 0xc0390005u && w[1] == 0x03020110u && w[2] == 0xffffff04u && w[3] == 0,
+	    "five: %08x %08x %08x %08x", w[0], w[1], w[2], w[3]);
+	/* the cap (4 words): 12 bytes fit exactly, 13 do not; nothing under 2 bytes either */
+	{
+		uint8_t pkt[16] = { 0x99 };
+
+		CHECK(dsi_dcs_words(pkt, 12, w, &length) == 4 && length == 16, "12 bytes fit: length %u", length);
+		CHECK(dsi_dcs_words(pkt, 13, w, &length) == 0, "13 bytes are beyond the cap");
+		CHECK(dsi_dcs_words(pkt, 100, w, &length) == 0, "100 bytes are beyond the cap");
+	}
+	CHECK(dsi_dcs_words((const uint8_t[]){ 0x51 }, 1, w, &length) == 0, "a command alone is neither kind");
+	CHECK(dsi_dcs_words((const uint8_t[]){ 0x51 }, 0, w, &length) == 0, "empty");
+	CHECK(dsi_dcs_words(NULL, 2, w, &length) == 0, "no packet");
+	CHECK(dsi_dcs_words((const uint8_t[]){ 0x51, 1 }, 2, NULL, &length) == 0, "no words");
+	CHECK(dsi_dcs_words((const uint8_t[]){ 0x51, 1 }, 2, w, NULL) == 0, "no length");
+}
+
 int
 main(void)
 {
@@ -172,6 +212,7 @@ main(void)
 	test_lux();
 	test_step();
 	test_dcs();
+	test_dsi_words();
 	printf("backlight_test: %d checks, %d failed\n", checks, failures);
 	return failures != 0;
 }

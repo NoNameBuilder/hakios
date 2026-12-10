@@ -253,4 +253,66 @@ bl_dcs_brightness_words(uint32_t raw, unsigned bytes, bool little_endian, unsign
 	return n;
 }
 
+/*
+ * Any packet that way, for whoever else has a DSI panel to talk to (the panel driver, through
+ * hakios_dsi_send() in backlight.c): `pkt` is the command byte and its parameters together.
+ * Two bytes (a command with one parameter) are a short write with one parameter (DT 0x15),
+ * as the one-byte brightness above; more are a long write (DT 0x39) of `len` bytes. The header
+ * word, the 0xff padding to a whole word and the even word count are as above. Channel 0.
+ *
+ * Returns the number of words to put in the FIFO (`words`, at most DSI_DCS_WORDS_MAX -- the cap
+ * the brightness command's words[4] here has always had), 0 if `pkt`, `words` or `length_out`
+ * is NULL, if `len` is under 2 (a command with no parameter is neither packet kind above), or
+ * if the packet does not fit the cap (13 bytes and more); `*length_out` is as above.
+ */
+#define DSI_DCS_WORDS_MAX               4
+
+static inline unsigned
+dsi_dcs_words(const uint8_t *pkt, unsigned len, uint32_t words[], uint32_t *length_out)
+{
+	uint8_t header[4];
+	unsigned total, n, i;
+
+	if (pkt == NULL || words == NULL || length_out == NULL || len < 2) {
+		return 0;
+	}
+	if (len == 2) {
+		header[0] = pkt[0];
+		header[1] = pkt[1];
+		header[2] = DSI_DT_DCS_SHORT_WRITE_1;
+		header[3] = DSI_CMD_LAST;
+	} else {
+		header[0] = (uint8_t)len;
+		header[1] = (uint8_t)(len >> 8);
+		header[2] = DSI_DT_DCS_LONG_WRITE;
+		header[3] = DSI_CMD_LAST | DSI_CMD_LONG;
+	}
+	total = len == 2 ? 4 : (4 + len + 3) & ~3u;	/* (the short packet's parameter is in its header word) */
+	n = total / 4;
+	if (n > DSI_DCS_WORDS_MAX || ((n & 1) != 0 && n + 1 > DSI_DCS_WORDS_MAX)) {
+		return 0;
+	}
+	for (i = 0; i < total; i++) {
+		uint8_t byte = i < 4 ? header[i] : i - 4 < len ? pkt[i - 4] : 0xff;
+
+		if ((i & 3) == 0) {
+			words[i / 4] = 0;
+		}
+		words[i / 4] |= (uint32_t)byte << (8 * (i & 3));
+	}
+	*length_out = total;
+	if (n & 1) {
+		words[n++] = 0;
+	}
+	return n;
+}
+
+/*
+ * Send one such packet to the DSI panel through the controller the brightness commands go
+ * through (backlight.c): `high_speed` false asks for low power (DMA_CTRL_LOW_POWER). Thread
+ * context only -- the send polls with delays and takes a lock; never from an interrupt.
+ * Declared here, with the packing it sends, though the FIFO itself is the driver's.
+ */
+bool hakios_dsi_send(const uint8_t *pkt, unsigned len, bool high_speed);
+
 #endif /* _HAKIOS_BACKLIGHT_CORE_H */

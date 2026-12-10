@@ -107,6 +107,8 @@ static bool chosen;
 /* (the display driver asks, from its own thread, while the drivers are started: the second to ask waits for the first's answer) */
 static LCK_GRP_DECLARE(bl_lock_group, "backlight");
 static LCK_MTX_DECLARE(bl_choose_lock, &bl_lock_group);
+/* the DSI command FIFO: one send at a time, whoever sends (the brightness thread or a panel driver) */
+static LCK_MTX_DECLARE(bl_dsi_lock, &bl_lock_group);
 
 static void
 bl_choose(void)
@@ -364,23 +366,26 @@ int_clear(uint32_t bits)
 static bool found_known, found_cmd_mode;
 static uint32_t found_dma_control;
 
-static bool
-dcs_send(uint32_t raw)
+/*
+ * One packet, already packed into FIFO words, through the controller: 1 sent, 0 not sent in
+ * time, -1 not sent at all (its registers unreachable, or the controller off -- which stops the
+ * brightness backend for the run, as it always has). The caller holds bl_dsi_lock; thread
+ * context only (the waits here poll with delay(), up to 40 ms for a frame's end).
+ */
+static int
+dsi_fifo_send(const uint32_t *words, unsigned n, uint32_t length, bool high_speed)
 {
-	uint32_t words[4], length = 0, control, dma_control;
-	unsigned n = bl_dcs_brightness_words(raw, profile.bytes, profile.little_endian, 0, words, &length);
-	bool sent, error;
-	uint64_t began = now_us();
+	uint32_t control, dma_control;
+	bool sent;
 
-	/* (`broken' is the caller's to look at: the run's end tries once more even so) */
-	if (n == 0 || !dsi_reachable(true)) {
-		return false;
+	if (!dsi_reachable(true)) {
+		return -1;
 	}
 	control = rd(dsi + DSI_CTRL);
 	if (!(control & DSI_CTRL_ENABLE)) {
 		say("backlight: dcs: the controller has been switched off: no more commands this run\n");
 		broken = true;
-		return false;
+		return -1;
 	}
 	if (profile.video_mode) {
 		/* between two frames: the end of one, then the command in the blanking after it */
@@ -412,13 +417,15 @@ dcs_send(uint32_t raw)
 	wr(dsi + DSI_TPG_DMA_FIFO_RESET, 1);
 	delay(1);
 	wr(dsi + DSI_TPG_DMA_FIFO_RESET, 0);
-	/* the command into the FIFO, then the length, embedded mode, high speed, this controller alone, and go */
+	/* the command into the FIFO, then the length, embedded mode, high or low speed, this controller alone, and go */
 	wr(dsi + DSI_TEST_PATTERN_GEN_CTRL, TPG_CMD_DMA_FIFO);
 	for (unsigned i = 0; i < n; i++) {
 		wr(dsi + DSI_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL, words[i]);
 	}
 	dma_control = found_dma_control;
-	wr(dsi + DSI_COMMAND_MODE_DMA_CTRL, (dma_control & ~(DMA_CTRL_BROADCAST | DMA_CTRL_LOW_POWER)) | DMA_CTRL_EMBEDDED);
+	wr(dsi + DSI_COMMAND_MODE_DMA_CTRL,
+	    (dma_control & ~(DMA_CTRL_BROADCAST | DMA_CTRL_LOW_POWER)) | DMA_CTRL_EMBEDDED |
+	    (high_speed ? 0 : DMA_CTRL_LOW_POWER));
 	wr(dsi + DSI_DMA_CMD_LENGTH, length);
 	wr(dsi + DSI_CMD_MODE_DMA_SW_TRIGGER, 1);
 	sent = int_wait(INT_CMD_DMA_DONE, 20000);
@@ -432,11 +439,39 @@ dcs_send(uint32_t raw)
 		wr(dsi + DSI_CTRL, rd(dsi + DSI_CTRL) & ~DSI_CTRL_CMD_MODE);
 	}
 	int_clear(INT_CMD_DMA_DONE);
+	return sent ? 1 : 0;
+}
+
+/*
+ * The brightness command (0x51 packing stays bl_dcs_brightness_words(), above in the core header):
+ * high speed, as it always was, and the brightness backend's own account of failures -- commands
+ * not sent in time stop it for the run, an error bit is said once. (`broken' is the caller's to
+ * look at: the run's end tries once more even so.)
+ */
+static bool
+dcs_send(uint32_t raw)
+{
+	uint32_t words[4], length = 0;
+	unsigned n = bl_dcs_brightness_words(raw, profile.bytes, profile.little_endian, 0, words, &length);
+	bool sent, error;
+	int result;
+
+	if (n == 0) {
+		return false;
+	}
+	lck_mtx_lock(&bl_dsi_lock);
+	result = dsi_fifo_send(words, n, length, true);
+	if (result < 0) {
+		lck_mtx_unlock(&bl_dsi_lock);
+		return false;
+	}
+	sent = result == 1;
 	if (!sent) {
 		/* (one may be lost to a moment's trouble; more in a row and the controller is not listening) */
 		broken = broken || ++unsent >= DCS_UNSENT_MAX;
 		say("backlight: dcs: brightness %u NOT SENT in 20 ms (int %#x, status %#x)%s\n", raw, rd(dsi + DSI_INT_CTRL),
 		    rd(dsi + DSI_STATUS), broken ? ": no more commands this run" : "");
+		lck_mtx_unlock(&bl_dsi_lock);
 		return false;
 	}
 	unsent = 0;
@@ -446,8 +481,43 @@ dcs_send(uint32_t raw)
 		say("backlight: dcs: the controller reports an error after brightness %u (int %#x)\n", raw, rd(dsi + DSI_INT_CTRL));
 	}
 	error_said = error;
-	(void)began;
+	lck_mtx_unlock(&bl_dsi_lock);
 	return true;
+}
+
+/*
+ * A DSI packet to the panel, for whoever else has one to talk to (a panel driver): the command
+ * byte and its parameters in `pkt` (`len` bytes, at most what dsi_dcs_words() packs -- its
+ * 4-word cap), channel 0, high speed or low power as asked. Serialized with the brightness
+ * thread's sends on bl_dsi_lock, so the two never have the FIFO at once. Thread context only:
+ * the send polls with delay() (20 ms for the command, up to 40 ms for a frame's end in video
+ * mode) under that lock -- never call it from an interrupt. False when the packet does not fit
+ * the cap, when there is no DCS panel here (no complete profile, or hakios_backlight_init()
+ * has not started one: it maps the controller), or when the controller did not send it in
+ * time. The brightness backend's failure account (broken/unsent) is its own and not touched
+ * here, beyond a controller found switched off.
+ */
+bool
+hakios_dsi_send(const uint8_t *pkt, unsigned len, bool high_speed)
+{
+	uint32_t words[DSI_DCS_WORDS_MAX], length = 0;
+	unsigned n = dsi_dcs_words(pkt, len, words, &length);
+	int result;
+
+	if (n == 0) {
+		return false;
+	}
+	bl_choose();
+	if (profile.backend != BL_DCS || dsi == 0) {
+		return false;
+	}
+	lck_mtx_lock(&bl_dsi_lock);
+	result = dsi_fifo_send(words, n, length, high_speed);
+	lck_mtx_unlock(&bl_dsi_lock);
+	if (result == 0) {
+		say("backlight: dcs: command %#x NOT SENT in 20 ms\n", pkt[0]);
+	}
+	return result == 1;
 }
 
 /* ---- the light, followed ------------------------------------------------------------------------- */
