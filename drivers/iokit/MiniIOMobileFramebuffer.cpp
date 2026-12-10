@@ -992,6 +992,11 @@ IOMobileFramebuffer::flipStart(void)
 	fPending = FLIP_NONE;
 	if (!gFlip || board == NULL || board->display.scanout_pipe == 0 || board->display.ctl0 == 0 || board->display.flip_region == 0 ||
 	    vinfo.v_physaddr == 0) {
+		IOLog("MiniIOMobileFramebuffer: flipping: off (fb_flip %u, board %p, pipe %#x, ctl %#x, region %#x, "
+		    "the framebuffer's physical address %#llx)\n",
+		    gFlip, (void *) board, board != NULL ? board->display.scanout_pipe : 0,
+		    board != NULL ? board->display.ctl0 : 0, board != NULL ? board->display.flip_region : 0,
+		    (unsigned long long) vinfo.v_physaddr);
 		return;
 	}
 	/* the display block's registers have a clock only once it is turned on (the firmware takes it away: a read of the
