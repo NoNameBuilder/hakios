@@ -9063,3 +9063,20 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (SerialIo.c:492-510). No hardware-UART wait
   anywhere on print path; identical proven binary.
   No code change.
+- BOOT LOGO path traced host-side (this cycle):
+  GetBootGraphic scan i<ARRAY_SIZE(BootGraphics)
+  static table (BootGraphicsProvider.c:20-28 full
+  read). DisplayBootGraphic GOP via ConsoleOutHandle
+  (BootGraphicsLib.c:65-72) = ConSplitter virtual
+  800x600: background VideoFill is one forwarded
+  Blt inside DisplayDxe slot bounds; logo dims
+  checked vs screen-percentage (oversize ->
+  INVALID_PARAMETER cleanup :168-174), else one
+  BltBufferToVideo at centered DestX/DestY (:179-192);
+  BootLogo2 SetBootLogo error ignored (:205-210).
+  TranslateBmpToGopBlt (BaseBmpSupportLib):
+  header validation size/fields/compression
+  (:116-131), conversion loops bounded by BMP
+  PixelHeight x PixelWidth (:344-352) of fixed
+  FV-resident asset, same in proven FD. No hang
+  mechanism. No code change.
