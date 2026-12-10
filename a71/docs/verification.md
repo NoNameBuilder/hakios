@@ -8834,3 +8834,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   arm_vm_init FB reserve adds round_page(0).
   No kernel hang/fault mechanism on cand12
   no-video path. No code change.
+- CAND12 ATTESTATION re-run (host, this cycle):
+  img 8b1b536b... / payload a71-6 d446fdde... /
+  FD b6444955... hashes unchanged on disk;
+  verify.py fd verdict ok, bootimg verdict ok,
+  payload verdict ok (explicit loader path);
+  devices a71.dsc == uefi checkout copy
+  (diff identical, install sync intact since
+  fa0c6756); hakios + hakios-devices trees
+  clean. Cand12 NOT flashed, awaiting explicit
+  user go for sha 8b1b536b...
