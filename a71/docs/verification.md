@@ -8082,3 +8082,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   ConSplitter QueryMode scans over MaxMode=1
   (cycle 78b5a84a) therefore cost 1 bounded
   call each.
+- SETMODE FUN_1d64 wrapper traced (llvm-objdump):
+  fail-fast validation, no retry: null This ->
+  error @0x1da0; ModeNumber==0 -> current-mode
+  path @0x1dac; cache-lock FUN_3328 nonzero ->
+  error @0x1dc0; state [ctx]==1 && [ctx+0x30]==0
+  -> error return (tbnz @0x1dec); refcount
+  [ctx+0x1e8] cmp #1 b.hi -> error. FB backing
+  alloc memset sizes from mode HRes*VRes*4
+  ([x22+0x5c] ldp @0x1e50). Only two backedges
+  in body: display loop cmp x21,#2 b.ne @0x1ef0
+  (<=2 displays) and pipe loop cmp x22,#3 b.ne
+  @0x1ff8 (<=3). MDPSetMode FUN_7160 callees
+  audited cycles 1-33 (bounded 2/3/10). GOP
+  SetMode(0) from GraphicsConsole/ConSplitter/
+  loader therefore executes bounded work then
+  returns success or error - cannot deadwait.
