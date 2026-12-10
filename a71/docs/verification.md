@@ -8844,3 +8844,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   fa0c6756); hakios + hakios-devices trees
   clean. Cand12 NOT flashed, awaiting explicit
   user go for sha 8b1b536b...
+- PcdConOutColumn/Row check (host, this cycle):
+  defaults 80/25 (MdeModulePkg.dec:1953-1958),
+  no override in a71.dsc or SiliciumPkg.dsc.inc
+  (grep zero hits either). GraphicsConsole
+  PreferMode loop (GraphicsConsole.c:535-555)
+  Index<MaxMode(<=7): first branch matches
+  ModeData[0]={80,25} -> PreferMode=0 break
+  iteration 0. Identical to SimpleFb-era proven
+  behaviour. Loader console_fullscreen later
+  SetMode(largest) bounded (<=7 modes, prior
+  cycle). No code change.
