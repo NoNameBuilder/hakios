@@ -328,7 +328,7 @@ fb_command(char *cmd)
 			fb_reply("OKAY", "");
 			log_len = 0;
 			kernel_part_len = 0;            /* the last run's kernel log is not this one's */
-			print("== XNULOADER run (usb) ==\n");
+			print("XNULOADER run (usb)\n");
 			if (!run_kernel(have_cp, cp)) {
 				set_result("not-started", 0, 0);
 				compose_logs(NULL, 0);
