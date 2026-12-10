@@ -36,6 +36,7 @@ static int block_dsu_part = -1;         /* the DSU image's entry (BLOCK_PART_DSU
 static uint64_t block_writes, block_writes_refused, block_write_bytes;
 
 /* the bytes of a device path before its end node */
+#define DEVICE_PATH_MAX_BYTES 1024u       /* sanity bound: firmware paths are a few dozen bytes */
 static uint64_t
 device_path_bytes(const efi_device_path *dp)
 {
@@ -43,10 +44,14 @@ device_path_bytes(const efi_device_path *dp)
 	uint64_t n = 0;
 
 	for (int nodes = 0; nodes < 64; nodes++) {
-		uint64_t len = p[n + 2] | (uint64_t)p[n + 3] << 8;
+		uint64_t len;
 
-		if (p[n] == 0x7f || len < 4) {
+		if (n + 4 > DEVICE_PATH_MAX_BYTES) {
 			break;
+		}
+		len = p[n + 2] | (uint64_t)p[n + 3] << 8;
+		if (p[n] == 0x7f || len < 4 || len > DEVICE_PATH_MAX_BYTES - n) {
+			break;			/* not believed past here: never walk out of the bound */
 		}
 		n += len;
 	}
@@ -115,6 +120,7 @@ device_path_print(uint64_t unit, const efi_device_path *dp)
 static uint8_t hc_area[HC_AREA_SIZE] __attribute__((aligned(0x2000)));
 static int hc_requested;                /* ufs_native= on the command line */
 static int hc_known;                    /* UEFI's list address is kept here: check it, put it back */
+static int hc_stuck;                    /* a take-back left a doorbell set: do not write through this controller */
 static uint32_t hc_uefi_lo, hc_uefi_hi;
 static int hc_refused_reads;
 
@@ -138,21 +144,36 @@ hc_ms_since(uint64_t then)
 	return (READ_SYSREG(CNTVCT_EL0) - then) * 1000 / READ_SYSREG(CNTFRQ_EL0);
 }
 
-/* UEFI's list in, and running: what UEFI's driver needs to read or write */
+/*
+ * UEFI's list in, and running: what UEFI's driver needs to read or write.
+ * No DBR term: after a kernel run the kernel is quiesced (take_back set, polls
+ * waited out in hc_take_back) and firmware is not executing meanwhile, so stale
+ * DBR bits >=1 -- slots only the kernel's 32-slot list ever had; UEFI's list is
+ * one slot (:95) -- are inert. BA+RSR equality is the firmware-state requirement,
+ * the same criterion the kernel's own put-back uses (ufshc.c hc_put_back: ok =
+ * BA match && RSR=1, DBR read back but not judged). hc_stuck still gates all
+ * writes until hc_take_back's full cycle below proves BA+RSR back.
+ */
 static int
 hc_list_is_uefis(void)
 {
-	return !hc_known || (hc_rd(HC_UTRLBA) == hc_uefi_lo && hc_rd(HC_UTRLBAU) == hc_uefi_hi &&
-	       (hc_rd(HC_UTRLRSR) & 1) != 0);
+	if (hc_stuck) {
+		return 0;
+	}
+	if (!hc_known) {
+		return 1;               /* UEFI's own BlockIo is doing the write */
+	}
+	return hc_rd(HC_UTRLBA) == hc_uefi_lo && hc_rd(HC_UTRLBAU) == hc_uefi_hi &&
+	       (hc_rd(HC_UTRLRSR) & 1) != 0;
 }
 
 static void
 hc_print_state(const char *when)
 {
 	print("ufs: %s: list %x:%x (UEFI's %x:%x), run %x, doorbell %x, HCS %x, IS %x, IE %x, completion %x, "
-	    "task doorbell %x\n", when, (uint64_t)hc_rd(HC_UTRLBAU), (uint64_t)hc_rd(HC_UTRLBA), (uint64_t)hc_uefi_hi,
+	    "task doorbell %x, stuck %d, known %d\n", when, (uint64_t)hc_rd(HC_UTRLBAU), (uint64_t)hc_rd(HC_UTRLBA), (uint64_t)hc_uefi_hi,
 	    (uint64_t)hc_uefi_lo, (uint64_t)hc_rd(HC_UTRLRSR), (uint64_t)hc_rd(HC_UTRLDBR), (uint64_t)hc_rd(HC_HCS),
-	    (uint64_t)hc_rd(HC_IS), (uint64_t)hc_rd(HC_IE), (uint64_t)hc_rd(HC_UTRLCNR), (uint64_t)hc_rd(HC_UTMRLDBR));
+	    (uint64_t)hc_rd(HC_IS), (uint64_t)hc_rd(HC_IE), (uint64_t)hc_rd(HC_UTRLCNR), (uint64_t)hc_rd(HC_UTMRLDBR), hc_stuck, hc_known);
 }
 
 /*
@@ -174,7 +195,7 @@ hc_take_back(const char *when)
 	hi = hc_rd(HC_UTRLBAU);
 	rsr = hc_rd(HC_UTRLRSR);
 	db = hc_rd(HC_UTRLDBR);
-	if (lo == hc_uefi_lo && hi == hc_uefi_hi && (rsr & 1)) {
+	if (lo == hc_uefi_lo && hi == hc_uefi_hi && (rsr & 1) && db == 0 && !hc_stuck) {
 		print("ufs: %s: UEFI's transfer list is in the controller (%x), running, doorbell %x\n", when, (uint64_t)lo,
 		    (uint64_t)db);
 		return;
@@ -190,13 +211,11 @@ hc_take_back(const char *when)
 	}
 	if (db != 0) {
 		print("ufs: %s: doorbell %x still set after 1 s\n", when, (uint64_t)db);
-		if (hc_rd(HC_UTRLBA) != hc_uefi_lo || hc_rd(HC_UTRLBAU) != hc_uefi_hi) {
-			print("ufs: %s: clearing the kernel's slots (UTRLCLR)\n", when);
-			hc_wr(HC_UTRLCLR, 0);
-			for (t = READ_SYSREG(CNTVCT_EL0); (db = hc_rd(HC_UTRLDBR)) != 0 && hc_ms_since(t) < 1000;) {
-			}
-			print("ufs: %s: doorbell %x after the clear\n", when, (uint64_t)db);
+		print("ufs: %s: clearing the kernel's slots (UTRLCLR)\n", when);
+		hc_wr(HC_UTRLCLR, 0);
+		for (t = READ_SYSREG(CNTVCT_EL0); (db = hc_rd(HC_UTRLDBR)) != 0 && hc_ms_since(t) < 1000;) {
 		}
+		print("ufs: %s: doorbell %x after the clear\n", when, (uint64_t)db);
 	}
 	/* the completion notifications the kernel's requests left (it says what there was when its list went in) */
 	flush_dcache((uint64_t)(uintptr_t)&block_shared.kernel_native,
@@ -210,6 +229,9 @@ hc_take_back(const char *when)
 		print("ufs: %s: completion %x, at the kernel's switch %x: cleared %x, now %x\n", when, (uint64_t)cnr,
 		    (uint64_t)block_shared.kernel_native.cnr_at_switch, (uint64_t)ours, (uint64_t)hc_rd(HC_UTRLCNR));
 	}
+	/* DBR!=0 after the CLR poll does not latch hc_stuck: kernel put-back (ufshc.c:1303-1306)
+	 * stores db_after_clear, prints it, and success at :1326 ignores DBR (ok = BA match
+	 * && RSR=1). hc_stuck latches below only on a failed post-rewrite BA/BAU/RSR readback. */
 	hc_wr(HC_UTRLRSR, 0);
 	for (t = READ_SYSREG(CNTVCT_EL0); (hc_rd(HC_UTRLRSR) & 1) && hc_ms_since(t) < 100;) {
 	}
@@ -217,6 +239,38 @@ hc_take_back(const char *when)
 	hc_wr(HC_UTRLBAU, hc_uefi_hi);
 	hc_wr(HC_UTRLRSR, 1);
 	for (t = READ_SYSREG(CNTVCT_EL0); hc_ms_since(t) < 50;) {
+	}
+	/* Bounded re-try of the restore above, mirroring its pre-loop semantics: the halt poll
+	 * (100 ms) result is ignored and BA/BAU are rewritten unconditionally, RSR=1, 50 ms
+	 * settle, then BA+RSR read back -- the same shape as the unconditional halt-poll-ignored
+	 * rewrite above. No halt-success gating of the match, and DBR is not judged (see
+	 * hc_list_is_uefis; kernel put-back ufshc.c:1303-1306 stores db_after_clear and :1326
+	 * succeeds on BA match && RSR=1 alone). Cap 10, fail-closed: hc_stuck latches on a
+	 * failed post-rewrite readback and remains set after the cap; cleared only on a match. */
+	if (!hc_list_is_uefis()) {
+		for (unsigned n = 0; n < 10; n++) {
+			uint32_t cur_lo, cur_hi, cur_rsr;
+
+			if (hc_rd(HC_UTRLDBR) != 0) {
+				hc_wr(HC_UTRLCLR, 0);	/* while running: UTRLCLR is valid only with UTRLRSR=1 */
+			}
+			hc_wr(HC_UTRLRSR, 0);
+			for (t = READ_SYSREG(CNTVCT_EL0); (hc_rd(HC_UTRLRSR) & 1) && hc_ms_since(t) < 100;) {
+			}
+			hc_wr(HC_UTRLBA, hc_uefi_lo);
+			hc_wr(HC_UTRLBAU, hc_uefi_hi);
+			hc_wr(HC_UTRLRSR, 1);
+			for (t = READ_SYSREG(CNTVCT_EL0); hc_ms_since(t) < 50;) {
+			}
+			cur_lo = hc_rd(HC_UTRLBA);
+			cur_hi = hc_rd(HC_UTRLBAU);
+			cur_rsr = hc_rd(HC_UTRLRSR);
+			if (cur_lo == hc_uefi_lo && cur_hi == hc_uefi_hi && (cur_rsr & 1) != 0) {
+				hc_stuck = 0;
+				break;
+			}
+			hc_stuck = 1;
+		}
 	}
 	hc_print_state(when);
 	print("ufs: %s: UEFI's list %s\n", when, hc_list_is_uefis() ? "put back" : "NOT PUT BACK: the storage is not used");

@@ -7,30 +7,37 @@ find_log_partition(void)
 {
 	static const efi_guid part_guid = EFI_PARTITION_INFO_GUID;
 	static const efi_guid blk_guid = EFI_BLOCK_IO_GUID;
-	static const char16 want[] = LOG_PARTITION;
+	/* Only the build-time name: a board whose log partition is called "logfs" passes
+	 * -DLOG_PARTITION='u"logfs"'. Naming it here as well would make every Samsung board
+	 * write its log over that partition, whose format is the vendor's own (A71: never write logfs). */
+	static const char16 *const wants[] = { LOG_PARTITION };
 	efi_handle *handles;
 	uint64_t count;
 
 	if (EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &part_guid, NULL, &count, &handles))) {
 		return NULL;
 	}
-	for (uint64_t i = 0; i < count; i++) {
-		efi_partition_info *info;
-		efi_block_io *bio;
-		int match = 1;
+	for (unsigned w = 0; w < sizeof(wants) / sizeof(wants[0]); w++) {
+		const char16 *want = wants[w];
 
-		if (EFI_ERROR(BS->handle_protocol(handles[i], &part_guid, (void **)&info)) || info->type != 2) {
-			continue;
-		}
-		for (unsigned k = 0; k < sizeof(want) / sizeof(want[0]); k++) {
-			if (info->name[k] != want[k]) {
-				match = 0;
-				break;
+		for (uint64_t i = 0; i < count; i++) {
+			efi_partition_info *info;
+			efi_block_io *bio;
+			int match = 1;
+
+			if (EFI_ERROR(BS->handle_protocol(handles[i], &part_guid, (void **)&info)) || info->type != 2) {
+				continue;
 			}
-		}
-		if (match && !EFI_ERROR(BS->handle_protocol(handles[i], &blk_guid, (void **)&bio))) {
-			BS->free_pool(handles);
-			return bio;
+			for (unsigned k = 0; k < sizeof(info->name) / sizeof(info->name[0]) && (want[k] != 0 || info->name[k] != 0); k++) {
+				if (info->name[k] != want[k]) {
+					match = 0;
+					break;
+				}
+			}
+			if (match && !EFI_ERROR(BS->handle_protocol(handles[i], &blk_guid, (void **)&bio))) {
+				BS->free_pool(handles);
+				return bio;
+			}
 		}
 	}
 	BS->free_pool(handles);
@@ -62,7 +69,7 @@ static uint64_t kernel_part_at, kernel_part_len;
 static void
 compose_logs(const char *klog, uint64_t klog_len)
 {
-	static const char sep[] = "\n== KERNEL LOG ==\n", end[] = "\n== END OF LOG ==\n";
+	static const char sep[] = "\nKERNEL LOG:\n", end[] = "\nEND OF LOG:\n";
 	uint64_t n = log_len;
 
 	staged_data = out_buf;
@@ -103,49 +110,117 @@ static int hc_log_skips;                /* logs not written this run (said twice
 static void hc_print_state(const char *when);
 static void hc_take_back(const char *when);
 
+/* Echo the returned kernel log on the console: the only copy a reader of the
+ * screen gets when the log could not (or had nowhere to) be written. */
+static void
+echo_kernel_log(const char *klog, uint64_t klog_len)
+{
+	uint64_t saved_len = log_len;
+
+	if (klog == NULL) {
+		return;
+	}
+	/* The kernel drew its log into the same framebuffer this console prints
+	 * over. Without a clear the echo lands on those glyphs: two text layers
+	 * at different offsets, scrolling apart. Clear first; the echo is the
+	 * only copy on screen from here on. */
+	console_clear();
+	print("\nKERNEL LOG:\n");
+	for (uint64_t i = 0; i < klog_len && i < sizeof(out_buf); i++) {      /* (as much as is staged, no more) */
+		put_char(klog[i]);
+	}
+	print("\nEND OF LOG:\n");
+	log_len = (uint32_t)saved_len;	/* the echo is screen-only: the kernel text is not loader log */
+}
+
+static int kernel_panicked;	/* set when a returned kernel log holds a panic (see log_hold_requested) */
+
+static int
+log_hold_requested(void)
+{
+	return kernel_panicked;
+}
+
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
 	efi_block_io *bio = find_log_partition();
 
-
+	if (bio != NULL && bio->media == NULL) {
+		bio = NULL;	/* (no media: no partition to write, echo path below) */
+	}
+	if (klog != NULL) {
+		kernel_panicked = 0;	/* (each returned kernel log judged on its own) */
+	}
+	if (klog != NULL && klog_len >= 6) {
+		for (uint64_t i = 0; i + 6 <= klog_len; i++) {
+			if (memcmp(klog + i, "PANIC:", 6) == 0) {
+				kernel_panicked = 1;
+				break;
+			}
+		}
+	}
 	compose_logs(klog, klog_len);
 	if (bio == NULL) {
 		/* No log partition (QEMU): echo the returned kernel log on the console instead. */
-		if (klog != NULL) {
-			print("\n== KERNEL LOG ==\n");
-			for (uint64_t i = 0; i < klog_len && i < sizeof(out_buf); i++) {      /* (as much as is staged, no more) */
-				put_char(klog[i]);
-			}
-			print("\n== END OF LOG ==\n");
-		}
+		echo_kernel_log(klog, klog_len);
 		return;
 	}
 	uint64_t bs = bio->media->block_size, len;
 	efi_status ws, fs = 0, rs = 0;
-	int same = 0;
+	int same = 0, slack_verified = 0, kernel_copy_verified = 0;
+
+	/* only through UEFI's own transfer list (see hc_take_back): no write at all until the controller is known to be
+	 * in the state UEFI believes it is in, and that includes the panic log below. */
+	if (!hc_list_is_uefis()) {
+		if (hc_log_skips++ < 2) {
+			hc_print_state("log not written");
+			print("log: NOT WRITTEN to the log partition: UEFI's transfer list is not the one in the controller\n");
+		}
+		compose_logs(klog, klog_len);
+		echo_kernel_log(klog, klog_len);	/* not written is no reason to hide a panic from the screen */
+		return;
+	}
+
+	/*
+	 * The last kernel log goes to a fixed offset first: the loader writes its own log from block 0 again on the next
+	 * run, so a panic's text saved just before a reset would otherwise be overwritten. The panic log is small (well
+	 * under KERNEL_LOG_MAX), so it fits between that offset and the partition's end.
+	 */
+	if (klog != NULL && klog_len != 0 && bs != 0 && (LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET) % bs != 0) {
+		print("log: the panic log is not written: its offset is not a block boundary on this medium\n");
+	} else if (klog != NULL && klog_len != 0 && bs != 0 && bio->media->last_block < ~0ULL / bs) {
+		uint64_t klen = klog_len < KERNEL_LOG_MAX ? klog_len : KERNEL_LOG_MAX;
+		uint64_t kblocks = (klen + bs - 1) / bs;
+		uint64_t kbytes = kblocks * bs;
+
+		if (kbytes <= sizeof(block_buffer) && LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET + kbytes <= (bio->media->last_block + 1) * bs) {
+			memcpy(block_buffer, klog, klen);
+			memset(block_buffer + klen, 0, kbytes - klen);
+			if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, (LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET) / bs, kbytes, block_buffer)) &&
+			    !EFI_ERROR(bio->flush_blocks(bio))) {
+				efi_status krs = bio->read_blocks(bio, bio->media->media_id, (LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET) / bs, kbytes, block_buffer);
+
+				kernel_copy_verified = !EFI_ERROR(krs) && memcmp(block_buffer, klog, klen) == 0;
+			}
+		}
+	}
 
 	/*
 	 * Nothing past the partition's end: the log is written from its first block, and a logdump smaller than the
 	 * log (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
 	 */
-	if (bs == 0 || bio->media->last_block >= ~0ULL / bs ||
-	    (len = (staged_len + 1 + bs - 1) / bs * bs) > (bio->media->last_block + 1) * bs) {
-		print("log: NOT WRITTEN to logdump: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
+	len = bs != 0 ? (staged_len + 1 + bs - 1) / bs * bs : 0;
+	if (bs == 0 || LOG_PARTITION_OFFSET % bs != 0 || bio->media->last_block >= ~0ULL / bs ||
+	    LOG_PARTITION_OFFSET + len > (bio->media->last_block + 1) * bs || len > sizeof(out_buf)) {
+		print("log: NOT WRITTEN to the log partition: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
 		    bio->media->last_block + 1, bs);
 		compose_logs(klog, klog_len);
+		echo_kernel_log(klog, klog_len);	/* same reason as above: a refused write must not hide the panic */
 		return;
 	}
 	/* only through UEFI's own transfer list (see hc_take_back) */
-	if (!hc_list_is_uefis()) {
-		if (hc_log_skips++ < 2) {
-			hc_print_state("log not written");
-			print("log: NOT WRITTEN to logdump: UEFI's transfer list is not the one in the controller\n");
-		}
-		compose_logs(klog, klog_len);
-		return;
-	}
-	ws = bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf);
+	ws = bio->write_blocks(bio, bio->media->media_id, LOG_PARTITION_OFFSET / bs, len, out_buf);
 
 	if (!EFI_ERROR(ws)) {
 		/*
@@ -161,13 +236,17 @@ write_logs(const char *klog, uint64_t klog_len)
 		 * the copy the host fetches over USB, not into the partition, which already has the rest.
 		 */
 		if (len <= sizeof(block_buffer)) {
-			rs = bio->read_blocks(bio, bio->media->media_id, 0, len, block_buffer);
+			rs = bio->read_blocks(bio, bio->media->media_id, LOG_PARTITION_OFFSET / bs, len, block_buffer);
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
+			slack_verified = same && kernel_copy_verified;
 		}
 	}
-	print("log: %d bytes written to logdump (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
+	print("log: %d bytes written to the log partition (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
 	    EFI_ERROR(ws) ? "not tried" : EFI_ERROR(fs) ? "not tried: the flush FAILED" : same ? "the same" : "DIFFERENT", rs);
 	compose_logs(klog, klog_len);
+	if (kernel_panicked && !slack_verified) {
+		echo_kernel_log(klog, klog_len);	/* unverified write: a panic is shown before the hold, below (verified: the slack copy is the copy, no second screen) */
+	}
 }
 
 static void

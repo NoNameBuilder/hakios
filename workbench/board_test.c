@@ -204,6 +204,26 @@ gpu_a618_rejected(void)
 	CHECK(adreno_profile_for_board() == NULL, "chip %#x gets no profile", fake.gpu.chip_id);
 }
 
+/* the A71's Wi-Fi (WCN3990 SNOC, hardware-baseline.md WLAN): its board file carries the radio as a
+ * commented wifi { } -- the schema has no radio-model for it and there is no "wifi-wcn3990" feature --
+ * so its row is known, its listed features are its own, and no Wi-Fi driver is claimed for it */
+static void
+a71_wifi_profile(void)
+{
+	const struct hakios_board *b;
+
+	board = "a71";
+	b = hakios_board();
+	CHECK(b != NULL && strcmp(b->name, "a71") == 0 && strcmp(b->soc, "sm7150") == 0, "the A71's row");
+	CHECK(hakios_board_has(HAKIOS_HAS_DISPLAY_SCAN), "its listed features");
+	CHECK(!hakios_board_has(HAKIOS_HAS_WIFI_WCN6750), "no WCN6750 driver claimed for its WCN3990");
+	CHECK(b != NULL && b->wifi.radio_model == 0 && b->wifi.early_pool_mb == 0 &&
+	    b->wifi.dsp_memory == 0 && b->wifi.dsp_memory_size == 0, "its wifi { } is not parsed (commented out)");
+	CHECK(strstr(get_string("features"), "touch-sec-ts") != NULL &&
+	    strstr(get_string("features"), "display-scan") != NULL &&
+	    strstr(get_string("features"), "wifi-wcn6750") == NULL, "hw.board.features %s", get_string("features"));
+}
+
 static void
 emulator(void)
 {
@@ -355,7 +375,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "known_phone", known_phone }, { "every_feature_said", every_feature_said }, { "features_cut_short", features_cut_short }, { "gpu_a642", gpu_a642 }, { "gpu_a642l", gpu_a642l }, { "gpu_a618_rejected", gpu_a618_rejected },
+		{ "known_phone", known_phone }, { "every_feature_said", every_feature_said }, { "features_cut_short", features_cut_short }, { "gpu_a642", gpu_a642 }, { "gpu_a642l", gpu_a642l }, { "gpu_a618_rejected", gpu_a618_rejected }, { "a71_wifi_profile", a71_wifi_profile },
 		{ "emulator", emulator }, { "unknown", unknown }, { "unnamed", unnamed }, { "almost_named", almost_named }, { "table", table },
 	};
 
