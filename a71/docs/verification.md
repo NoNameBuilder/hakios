@@ -8519,3 +8519,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cand9 apriori GUID has a module in cand9 FV;
   zero dead entries ours (stock has 1 dead).
   No new delta vs prior records 68b638d1/83e5c885.
+- FULL HOST SUITE RE-RUN #7 (after cycles
+  8d3d2fbe..380e555b): 67 ok / 0 fail verbatim
+  (66 *_audit_test.py incl stock_fv + gop_ref
+  plus display_candidate_diff, cand78_fd_diff,
+  simplefb_cand9_diff). Suite tmpdirs cleaned
+  after run. Cand9 sha256 unchanged
+  844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84d
+  dc2954161b95b399. Host-side display space now
+  exhausted incl. abl/XBL session structure,
+  console stack source census, GOP ref census,
+  proven-FD delta harness, full apriori diff.
+  Sole remaining unknown = runtime double-init
+  interaction (8d3d2fbe). No further host-provable
+  suspect known; further cycles only re-verify.
