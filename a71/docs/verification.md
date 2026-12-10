@@ -8350,3 +8350,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   SetProperty path). No unknown GOP consumer
   can newly bind/hang on DisplayDxe install.
   Suite now 66 harnesses.
+- CONPLATFORMDXE loops closed (ConPlatform.c census
+  this cycle): IsGopSibling DP walks advance
+  NextDevicePathNode (node Length) to EndType
+  (:734/:747); USB shortform walk same (:1002);
+  TableSize/sizeof(UINT16) bounded scan (:954);
+  multi-instance search while(DevicePathInst!=NULL)
+  (:1111) advances via GetNextDevicePathInstance
+  (&DevicePath) each iter + FreePool. Zero-length
+  node infinite-walk requires malformed DP bytes;
+  DisplayDxe DP node built by identical stock
+  binary in both chains (stock chain completes
+  with ConPlatformDxe 51CCF399 present, proven by
+  last_kmsg boots), Length field code-deterministic
+  (Vendor node 20B class). Same ConPlatform binary
+  in proven SimpleFb FD. Zero new cause.
