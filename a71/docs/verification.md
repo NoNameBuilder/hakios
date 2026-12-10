@@ -9155,3 +9155,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   bounded no-ops under stride 0), othercore.c:262
   comment only. No other stride-0 consumer.
   No code change.
+- KERNEL FB CONSUMER grep exhaustive (host, this
+  cycle): v_rowBytes/v_baseAddr/v_width/v_height
+  readers outside video_console.c +
+  MiniIOMobileFramebuffer are exactly 3, all safe
+  under zeroed video block: arm_vm_init.c:2282 and
+  arm64/sptm/arm_init_sptm.c:2096 add
+  round_page(v_height*v_rowBytes)=0 to va_l1_end
+  (pure mem_segments sizing, no deref);
+  IOHibernateIO.cpp:1205-1214 copies consoleInfo
+  (zeroed dims under no-video) and guards
+  ProgressInit on consoleMapping!=0, hibernate-
+  preview path only, not boot. No other consumer
+  in osfmk/iokit. No code change.
