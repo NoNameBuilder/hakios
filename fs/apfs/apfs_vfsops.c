@@ -773,6 +773,48 @@ out:
 	return error;
 }
 
+/*
+ * The answers libignition (in the dyld launchd runs) asks for before it mounts preboot:
+ * which device holds the volume mounted at /private/preboot, asked two ways. There is no
+ * preboot-role volume here -- hakios_switch_root moved the ramdisk Boot volume there -- so
+ * the mount table is the only truthful answer there is. Role 0x10 is APFS preboot.
+ */
+int
+apfs_preboot_devnode(char *buf, size_t len)
+{
+	mount_t mp = vfs_getvfs_by_mntonname("/private/preboot");
+
+	if (mp == NULL) {
+		return ENOENT;
+	}
+	strlcpy(buf, mp->mnt_vfsstat.f_mntfromname, len);
+	mount_iterdrop(mp);
+	return 0;
+}
+
+static int
+apfs_sysctl_edt_fstab SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char entry[236];	/* devnode[32], mountpoint[200] at 0x20, role (u32) at 0xe8 */
+	int error;
+
+	bzero(entry, sizeof(entry));
+	error = apfs_preboot_devnode(entry, 32);
+	if (error) {
+		return error;
+	}
+	strlcpy(entry + 0x20, "/private/preboot", 200);
+	*(uint32_t *)(entry + 0xe8) = 0x10;
+	return SYSCTL_OUT(req, entry, sizeof(entry));
+}
+
+SYSCTL_NODE(_vfs_generic_apfs, OID_AUTO, apfs, CTLFLAG_RD | CTLFLAG_LOCKED, 0,
+    "apfs vfs parameters");
+SYSCTL_PROC(_vfs_generic_apfs, OID_AUTO, edt_fstab, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, apfs_sysctl_edt_fstab, "A",
+    "one entry: the device and mount point of the preboot volume, and its APFS role");
+
 SYSCTL_PROC(_kern, OID_AUTO, apfs_synthetic, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, apfs_sysctl_synthetic, "A",
     "write PATH: an empty synthetic directory on an APFS volume (a mount point)");

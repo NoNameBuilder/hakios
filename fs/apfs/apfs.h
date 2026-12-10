@@ -225,6 +225,7 @@ int apfs_mountroot(mount_t mp, vnode_t devvp, vfs_context_t ctx);
 int apfs_node_vnode(struct apfs_mount *am, uint64_t obj_id, vnode_t dvp,
     struct componentname *cnp, vnode_t *vpp);
 void apfs_node_detach(struct apfs_node *an);
+int apfs_preboot_devnode(char *buf, size_t len);    /* the /private/preboot mount's device, or ENOENT */
 
 /* the breakdown of where the time went, straight to the log (apfs_vfsops.c) */
 void apfs_stats_print(void);
