@@ -9252,3 +9252,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cycle). Worst case under cand12: slower first
   graphics in userland, no boot block. No code
   change.
+- FB DRIVER START call-site traced (host, this
+  cycle): sole caller GenericARMPE.cpp:374 in
+  platform-expert start, synchronous direct call
+  with provider=this, no matching/wait-for-device
+  step; surrounded by other Mini* stand-in starts
+  (:373-378) all unconditional. Preceding
+  MiniIOSurfaceStart (MiniIOSurface.cpp:1282-1304)
+  never reads vinfo/v_baseaddr (grep: comment
+  only) and starts independently, so surface root
+  exists under cand12 while FB start cleanly
+  returns false. No ordering dependence, no
+  hang. No code change.
