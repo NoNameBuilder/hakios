@@ -10550,3 +10550,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Payload a71-27 e302b24b... Verify ok x2. NOT
   flashed: device still hung on cand32. TWRP order:
   cand34 (SMP answer) then cand35 (flipping readout).
+- CAND35 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand30 + kernel-only
+  swap (5bc6fb3a...). Front/DTB/other entries
+  identical. Generated board_table (deps+tree
+  copies): A71 .intf_flush_bit = 1; hakios/build
+  copy stale without field. Kernel strings:
+  unmeasured guard 1x, psci CPU_ON prints 2x.
+  Harness ok rerun. Cand36 prep delegated:
+  cand35 kernel + cmdline cpus=8 (next step
+  after cand34 readout). Device still hung.
