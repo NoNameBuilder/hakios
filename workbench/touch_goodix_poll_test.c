@@ -54,6 +54,7 @@ void hakios_rpmh_unlock(void) { }
 #define KERNEL 1
 #define HAKIOS_MMIO_TEST 1
 #include "board/board.c"
+#include "board/regulator.c"
 #include "board/goodix.c"
 #undef printf
 
@@ -973,14 +974,13 @@ wired_phone(bool present)
 	described(LISTS_END + 144, 1080, 2400);
 }
 
-/* the driver's own mappings, for a scenario that calls one step of its bring-up itself */
+/* the driver's own mappings, for a scenario that calls one step of its bring-up itself
+ * (RPMh and its command database are mapped by board/regulator.c, on the first ask) */
 static void
 mapped(void)
 {
 	tlmm = TLMM_PHYS;
 	gcc = GCC_PHYS;
-	rsc = RSC_PHYS;
-	cmd_db = (vm_offset_t)&database;
 }
 
 static bool

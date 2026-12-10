@@ -422,6 +422,8 @@ F:	drivers/board/fts.c
 F:	drivers/board/fts_protocol.h
 F:	drivers/board/ft5x06.c
 F:	drivers/board/ft5x06_report.h
+F:	drivers/board/regulator.c
+F:	drivers/board/regulator.h
 F:	drivers/board/sec_ts.c
 F:	drivers/board/synaptics_report.h
 T:	workbench/touch_goodix_wiring_test.c

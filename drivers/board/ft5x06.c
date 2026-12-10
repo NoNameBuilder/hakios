@@ -78,7 +78,7 @@
 #include "log.h"
 #include "ft5x06_report.h"
 
-static vm_offset_t tlmm, rsc, cmd_db;
+static vm_offset_t tlmm;
 
 /*
  * The thread and the run's end (hakios_ft5x06_quiesce()): the thread holds `busy' around everything it does with the
@@ -95,17 +95,6 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #include "time.h"
 
 #define wait_ms(ms)             hakios_wait_ms((ms), __atomic_load_n(&leaving, __ATOMIC_SEQ_CST))   /* (spun on the way out) */
-
-/* On the way out every wait spins: interrupts are off and the other cores stopped (as in board/fts.c). */
-static void __attribute__((unused))    /* (not where a test stands in for board/rpmh.h) */
-ft5x06_wait_us(uint32_t us)
-{
-	if (__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
-		spin_us(us);
-	} else {
-		sleep_us(us);
-	}
-}
 
 #define POLL_MS                 8       /* the interrupt line is looked at 125 times a second */
 #define IDLE_LOOKS              10      /* ... and the chip asked on every tenth look whatever the line says */
@@ -162,91 +151,11 @@ show_pins(void)
 
 /* ---- the supplies (RPMh) ---------------------------------------------------------------------------------- */
 
-#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)           /* the SoC file's rpmh { } */
-#define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
-#define RSC_PHYS                (hakios_board()->rpmh.rsc)      /* the application processor's "DRV 2" */
-#define RSC_SIZE                0x10000UL
-#define sleep_us ft5x06_wait_us
-#include "rpmh.h"                    /* a slot set's registers, and one request through it */
-#undef sleep_us
-
-#define VRM_VOLTAGE             0               /* a regulator's registers, from its address: millivolts */
-#define VRM_ENABLE              4
-#define VRM_MODE                8
-#define VRM_MODE_LDO_HPM        7
-
-#include "cmd_db.h"
-
-/* The RPMh address of a regulator by its name in the command database the boot loader left; 0 = none. */
-static uint32_t
-rpmh_address(const char *name)
-{
-	const struct cmd_db_header *db = (const struct cmd_db_header *)cmd_db;
-
-	if (db == NULL || rsc == 0) {
-		say("ft5x06: RPMh or its command database is not mapped\n");
-		return 0;
-	}
-	if (!hakios_cmd_db_valid(db)) {
-		say("ft5x06: no command database (magic %02x %02x %02x %02x)\n", db->magic[0], db->magic[1], db->magic[2],
-		    db->magic[3]);
-		return 0;
-	}
-	return hakios_cmd_db_address(db, CMD_DB_SIZE, name);
-}
-
-/* (without the lock on the way out: the other cores are stopped, one of them perhaps holding it -- as board/fts.c) */
-static bool
-rpmh_write(const uint32_t *address, const uint32_t *data, unsigned count)
-{
-	bool locking = !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST);
-	const char *problem;
-
-	if (locking) {
-		hakios_rpmh_lock();
-	}
-	problem = hakios_rpmh_send_rsc(rsc, hakios_board()->rpmh.tcs_offset, address, data, count);
-	if (locking) {
-		hakios_rpmh_unlock();
-	}
-	if (problem != NULL) {
-		say("ft5x06: RPMh: %s\n", problem);
-	}
-	return problem == NULL;
-}
+#include "regulator.h"               /* a regulator asked of RPMh by name (board/regulator.c): its votes are
+                                        * asked and withdrawn there, without the lock on the way out */
 
 /* each supply's RPMh address once it has been asked for, whether the request went through or not; 0: not asked */
 static uint32_t io_supply_at, analog_supply_at;
-
-static bool
-supply_on(const char *name, uint32_t millivolts, uint32_t *asked)
-{
-	uint32_t base = rpmh_address(name);
-	uint32_t address[3] = { base + VRM_VOLTAGE, base + VRM_ENABLE, base + VRM_MODE };
-	uint32_t data[3] = { millivolts, 1, VRM_MODE_LDO_HPM };
-
-	if (base == 0 || (base >> 16 & 0xf) != 4) {
-		say("ft5x06: no RPMh regulator %s (address 0x%x)\n", name, base);
-		return false;
-	}
-	say("ft5x06: regulator %s at 0x%x: %u mV\n", name, base, millivolts);
-	*asked = base;
-	return rpmh_write(address, data, 3);
-}
-
-/* this driver's vote for a supply withdrawn, if it voted (only the enable: another may want the regulator on) */
-static void
-supply_off(const char *name, uint32_t *asked)
-{
-	uint32_t address = *asked + VRM_ENABLE, off = 0;
-
-	if (*asked == 0) {
-		return;
-	}
-	*asked = 0;
-	say("ft5x06: regulator %s: vote withdrawn\n", name);
-	(void)rpmh_write(&address, &off, 1);
-}
 
 /* ---- I2C by hand (as in board/imu.c) ------------------------------------------------------------------- */
 
@@ -503,10 +412,10 @@ power_off(void)
 	}
 	gpio_output(PIN_RESET, false, PULL_NONE, 2);
 	if (WIRED->analog_supply != NULL) {
-		supply_off(WIRED->analog_supply, &analog_supply_at);
+		hakios_regulator_off(WIRED->analog_supply, &analog_supply_at, __atomic_load_n(&leaving, __ATOMIC_SEQ_CST));
 	}
 	if (WIRED->io_supply != NULL) {
-		supply_off(WIRED->io_supply, &io_supply_at);
+		hakios_regulator_off(WIRED->io_supply, &io_supply_at, __atomic_load_n(&leaving, __ATOMIC_SEQ_CST));
 	}
 	for (unsigned i = 0; i < pins_kept; i++) {
 		if (pin_number[i] != PIN_RESET) {
@@ -594,10 +503,12 @@ bring_up(void)
 	gpio_output(PIN_RESET, false, PULL_NONE, 2);
 	gpio_configure(PIN_INT, 0, PULL_UP, 2, false);
 	wait_ms(1);
-	if (WIRED->io_supply != NULL && !supply_on(WIRED->io_supply, IO_MILLIVOLTS, &io_supply_at)) {
+	if (WIRED->io_supply != NULL && !hakios_regulator_on(WIRED->io_supply, IO_MILLIVOLTS, &io_supply_at,
+	        __atomic_load_n(&leaving, __ATOMIC_SEQ_CST))) {
 		return NO_CHIP;
 	}
-	if (WIRED->analog_supply != NULL && !supply_on(WIRED->analog_supply, WIRED->analog_mv, &analog_supply_at)) {
+	if (WIRED->analog_supply != NULL && !hakios_regulator_on(WIRED->analog_supply, WIRED->analog_mv, &analog_supply_at,
+	        __atomic_load_n(&leaving, __ATOMIC_SEQ_CST))) {
 		return NO_CHIP;
 	}
 	if (HAS_AVDD) {
@@ -736,7 +647,6 @@ poll_once(unsigned tick)
 static void
 ft5x06_thread(__unused void *parameter, __unused wait_result_t result)
 {
-	bool supplied = WIRED->io_supply != NULL || WIRED->analog_supply != NULL;
 	enum bring_up made;
 
 	tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
@@ -753,20 +663,11 @@ ft5x06_thread(__unused void *parameter, __unused wait_result_t result)
 		thread_terminate(current_thread());
 		return;
 	}
-	if (supplied) {
-		rsc = ml_io_map(RSC_PHYS, RSC_SIZE);
-		cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);
-	}
 	if (!begin()) {
 		thread_terminate(current_thread());
 		return;
 	}
-	if (supplied && (rsc == 0 || cmd_db == 0)) {
-		say("ft5x06: RPMh or its command database could not be mapped\n");
-		made = NO_CHIP;
-	} else {
-		made = bring_up();
-	}
+	made = bring_up();                /* (RPMh and its command database are mapped by board/regulator.c, on the first ask) */
 	if (made != READY) {
 		if (made == STEPS_MADE) {
 			say("ft5x06: stopping here (ft5x06_steps=%u)\n", steps);

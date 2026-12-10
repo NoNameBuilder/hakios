@@ -40,6 +40,7 @@ void hakios_rpmh_unlock(void) { }
 #define HAKIOS_MMIO_TEST 1
 #include "board/board.c"
 #include "board/fts_protocol.h"      /* (by its name here: fts.c's own include of it is then the same file) */
+#include "board/regulator.c"
 #include "board/fts.c"
 #undef printf
 

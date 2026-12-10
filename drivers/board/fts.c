@@ -26,7 +26,7 @@
 #include <sys/board/input.h>
 #include <sys/systm.h>
 
-static vm_offset_t tlmm, gcc, se, rsc, cmd_db;
+static vm_offset_t tlmm, gcc, se;
 
 /*
  * The thread and the run's end (hakios_fts_quiesce()): the thread holds `busy' around each transaction with the
@@ -86,101 +86,14 @@ fts_sleep_ms(uint32_t ms)
 #define PIN_RESET               ((unsigned)WIRED->reset)        /* low = in reset */
 #define PIN_FUNCTION_SPI        1       /* the serial engine's function on its pins */
 
-/* ---- the I/O supply (RPMh) ----------------------------------------------------------------------- */
+/* ---- the supplies (RPMh) ----------------------------------------------------------------------- */
 
-#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)           /* the SoC file's rpmh { } */
-#define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
-#define RSC_PHYS                (hakios_board()->rpmh.rsc)      /* the application processor's "DRV 2" */
-#define RSC_SIZE                0x10000UL
-#define TCS(reg)                (rsc + hakios_board()->rpmh.tcs_offset + (reg))           /* command slot set 0, an "active" one */
-#include "rpmh.h"                    /* a slot set's registers, and one request through it */
-
-#define VRM_VOLTAGE             0               /* a regulator's registers, from its address: millivolts */
-#define VRM_ENABLE              4
-#define VRM_MODE                8
-#define VRM_MODE_LDO_HPM        7
-
-#include "cmd_db.h"
-
-/* The RPMh address of a resource by its name in the command database the boot loader left; 0 = none. */
-static uint32_t
-rpmh_address(const char *name)
-{
-	const struct cmd_db_header *db = (const struct cmd_db_header *)cmd_db;
-
-	if (db == NULL) {
-		printf("fts: the command database is not mapped\n");
-		return 0;
-	}
-	if (!hakios_cmd_db_valid(db)) {
-		printf("fts: no command database (magic %02x %02x %02x %02x)\n", db->magic[0], db->magic[1], db->magic[2],
-		    db->magic[3]);
-		return 0;
-	}
-	return hakios_cmd_db_address(db, CMD_DB_SIZE, name);
-}
-
-/* Send up to three register writes to RPMh and wait until they are done (board/rpmh.h); what went wrong is said. */
-static bool
-rpmh_write_locked(const uint32_t *address, const uint32_t *data, unsigned count)
-{
-	const char *problem = hakios_rpmh_send_rsc(rsc, hakios_board()->rpmh.tcs_offset, address, data, count);
-
-	if (problem != NULL) {
-		printf("fts: RPMh: %s\n", problem);
-	}
-	return problem == NULL;
-}
-
-/* (not on the way out: the other cores are stopped, one of them perhaps holding the lock -- as in board/bt_uart.c) */
-static bool
-rpmh_write(const uint32_t *address, const uint32_t *data, unsigned count)
-{
-	bool locking = !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST), ok;
-
-	if (locking) {
-		hakios_rpmh_lock();
-	}
-	ok = rpmh_write_locked(address, data, count);
-	if (locking) {
-		hakios_rpmh_unlock();
-	}
-	return ok;
-}
+#include "regulator.h"               /* the board's two regulators asked by name (board/regulator.c):
+                                        * I/O at 1.8 V, analog at 3.3 V, the votes asked and withdrawn
+                                        * there, without RPMh's lock on the way out */
 
 /* each supply's RPMh address once it has been asked for, whether the request went through or not; 0: not asked */
 static uint32_t io_supply_at, analog_supply_at;
-
-/* The board's two regulators (hakios: L2C = I/O at 1.8 V, L7C = analog at 3.3 V). */
-static bool
-supply_on(const char *name, uint32_t millivolts, uint32_t *asked)
-{
-    uint32_t base = rpmh_address(name);
-    uint32_t address[3] = { base + VRM_VOLTAGE, base + VRM_ENABLE, base + VRM_MODE };
-    uint32_t data[3] = { millivolts, 1, VRM_MODE_LDO_HPM };
-
-    if (base == 0 || (base >> 16 & 0xf) != 4) {
-        printf("fts: no RPMh regulator %s (address %#x)\n", name, base);
-        return false;
-    }
-    printf("fts: regulator %s at %#x: %u mV\n", name, base, millivolts);
-    *asked = base;
-    return rpmh_write(address, data, 3);
-}
-
-/* this driver's vote for a supply withdrawn, if it voted (only the enable, as board/bt_uart.c does: another may want it on) */
-static void
-supply_off(const char *name, uint32_t *asked)
-{
-    uint32_t address = *asked + VRM_ENABLE, off = 0;
-
-    if (*asked == 0) {
-        return;
-    }
-    *asked = 0;
-    printf("fts: regulator %s: vote withdrawn\n", name);
-    (void)rpmh_write(&address, &off, 1);
-}
 
 /* ---- clocks (GCC) -------------------------------------------------------------------------------- */
 
@@ -471,8 +384,8 @@ fts_power_off(void)
         return;                         /* (nothing was touched, or it has been done already) */
     }
     gpio_output(PIN_RESET, false, PULL_UP, 8);
-    supply_off(WIRED->analog_supply, &analog_supply_at);
-    supply_off(WIRED->io_supply, &io_supply_at);
+    hakios_regulator_off(WIRED->analog_supply, &analog_supply_at, __atomic_load_n(&leaving, __ATOMIC_SEQ_CST));
+    hakios_regulator_off(WIRED->io_supply, &io_supply_at, __atomic_load_n(&leaving, __ATOMIC_SEQ_CST));
     if (dropped != 0) {
         wr(GCC_VOTE, rd(GCC_VOTE) & ~dropped);
         added_votes = 0;
@@ -496,9 +409,9 @@ fts_bring_up(void)
     gpio_output(PIN_RESET, false, PULL_UP, 8);
     gpio_configure(PIN_INT, 0, PULL_UP, 8, false);
     fts_sleep_ms(1);
-    if (!supply_on(WIRED->io_supply, 1800, &io_supply_at)) { return false; }
+    if (!hakios_regulator_on(WIRED->io_supply, 1800, &io_supply_at, __atomic_load_n(&leaving, __ATOMIC_SEQ_CST))) { return false; }
     fts_sleep_ms(1);
-    if (!supply_on(WIRED->analog_supply, 3300, &analog_supply_at)) { return false; }
+    if (!hakios_regulator_on(WIRED->analog_supply, 3300, &analog_supply_at, __atomic_load_n(&leaving, __ATOMIC_SEQ_CST))) { return false; }
     fts_sleep_ms(15);
     const char *problem = "SPI clocks unavailable";
     if (clocks_on(spi_hz)) {
@@ -659,13 +572,11 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
         return;
     }
     se = ml_io_map(SE_PHYS, SE_SIZE);
-    rsc = ml_io_map(RSC_PHYS, RSC_SIZE);
-    cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);
     if (!fts_begin()) {
         thread_terminate(current_thread());
         return;
     }
-    if (!tlmm || !gcc || !se || !rsc || !cmd_db || !fts_bring_up()) {
+    if (!tlmm || !gcc || !se || !fts_bring_up()) {
         printf("fts: touchscreen unavailable\n");
         fts_power_off();
         fts_done();

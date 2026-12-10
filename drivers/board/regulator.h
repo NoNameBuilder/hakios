@@ -1,0 +1,53 @@
+/*
+ * A regulator asked of RPMh by name, and its vote given back: the one place the touch
+ * drivers (board/ft5x06.c, board/fts.c, board/goodix.c) ask for a supply.
+ *
+ * The semantics are board/ft5x06.c's ft5x06 supply_on/supply_off as they were: the
+ * command database and RPMh's sequencer are mapped here, lazily, on first use (from
+ * the SoC file's rpmh { }, board/board.h); the resource must be a regulator (its
+ * address has 4 in bits 19:16); the voltage is asked verbatim, with the enable and
+ * the LDO high-performance mode, in one request; *asked is set to the regulator's
+ * address before the request is sent (whether it goes through or not), and cleared
+ * before the withdrawal is sent; a withdrawal when *asked is 0 is a no-op; and the
+ * request is sent without RPMh's lock when `leaving' (the run's end: the other
+ * cores are stopped, one of them perhaps holding it).
+ */
+#ifndef HAKIOS_REGULATOR_H
+#define HAKIOS_REGULATOR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* a regulator's registers, from its address: millivolts, enable, mode */
+#ifndef VRM_VOLTAGE
+#define VRM_VOLTAGE             0
+#define VRM_ENABLE              4
+#define VRM_MODE                8
+#define VRM_MODE_LDO_HPM        7
+#endif
+
+/* what board/rpmh.h says when RPMh does not answer (a triggered request may be in force) */
+#ifndef RPMH_SAYS_NO_ANSWER
+#define RPMH_SAYS_NO_ANSWER     "no answer to the request"
+#endif
+
+/*
+ * Ask for the regulator `name' at `millivolts'. *asked is that regulator's RPMh
+ * address once the request has been sent (set before it is sent); 0 (unchanged)
+ * when there is no such regulator. True when RPMh said the request is done.
+ */
+bool hakios_regulator_on(const char *name, uint32_t millivolts, uint32_t *asked, bool leaving);
+
+/* Withdraw this driver's vote for `name', if it asked (`*asked' != 0): only the enable. */
+void hakios_regulator_off(const char *name, uint32_t *asked, bool leaving);
+
+/*
+ * The same asking and withdrawing, saying what went wrong instead of true/false: NULL
+ * when RPMh has said done, else its words (board/rpmh.h). For board/goodix.c, whose
+ * vote is withdrawn when the request was only not answered: a triggered request may
+ * be in force. The withdrawal clears *asked only when RPMh has said done.
+ */
+const char *hakios_regulator_vote(const char *name, uint32_t millivolts, uint32_t *asked, bool leaving);
+const char *hakios_regulator_withdraw(const char *name, uint32_t *asked, bool leaving);
+
+#endif /* HAKIOS_REGULATOR_H */
