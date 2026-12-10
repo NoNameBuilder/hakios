@@ -7732,3 +7732,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   charger/HAL set - none called synchronously
   during DisplayDxe entry (publisher/entry audits
   cycles 1-62).
+- NPADXE CENSUS (15387 insns, 118 backedges): 24
+  cmp-imm, 23 cmp-reg, 6 subs-counter, 2 test-and;
+  all 63 no-counter-near plain `b` joins - ZERO
+  conditional without counter. PDCDXE CENSUS
+  (5480 insns, 56 backedges): 22 cmp-imm, 7 cmp-reg,
+  1 test-and, 1 subs-counter; all 25
+  no-counter-near plain `b` joins - ZERO
+  conditional without counter. Power-domain/NPA
+  callees underneath Clock/CPR cannot deadwait in
+  own code. Binaries census series now complete
+  for every driver on or under the DisplayDxe/
+  CPRDxe/ClockDxe entry call trees (13 drivers),
+  remaining 29 Binaries drivers off-tree per
+  cycle 65 - none called synchronously during
+  DisplayDxe entry by publishers/entry audits.
