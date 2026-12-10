@@ -8389,3 +8389,43 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   init on live MDP after XBL-phase init, recorded
   8b837eb1) - not host-provable, no guess fix.
   Cand9 stays verified-not-flashed pending user go.
+- ABL FV vs XBL FV measured (abl-fvmain.bin walk,
+  this cycle): abl FVMAIN = 3 type9 apps ONLY
+  (Odin ABA3B456 2207788B, LinuxLoader F536D559
+  2854968B, QuestSOD 1F6EE9C8 41012B) - NO DxeCore,
+  NO drivers, NO DisplayDxe file GUID (count 0).
+  XBL FVMAIN = 104 files incl DxeCore type5,
+  DisplayDxe type7, QcomBds. Stock chain = ONE DXE
+  session in XBL: DisplayDxe inits MDP/DSI once,
+  installs GOP; LinuxLoader/Odin apps run in same
+  session on that GOP (GOP GUID hits in abl-fvmain
+  = 4, DisplayDxe GUID hits = 0).
+- Our chain: XBL session DisplayDxe#1 runs, then
+  LinuxLoader jumps to BootShim in boot.img; our FD
+  starts a FRESH SEC/PEI/DXE session; DisplayDxe#2
+  re-inits live MDP/DSI/PLL hardware already
+  programmed by #1, clocks never gated in between
+  (LinuxLoader jump identical stock-vs-ours: same
+  abl binary reads boot.img kernel entry both).
+  SimpleFb#2 (proven FD) never reprograms MDP -
+  writes FB memory only - so proven boots do NOT
+  cover second-init MDP programming.
+- Host-side status of double-init: every DisplayDxe
+  hardware poll on #2 path is counter-bounded
+  (PLL 150x3 variants, GDSC 250, delays via Stall/
+  cntpct) and fail-soft (cycles 1-33 + depth4) -
+  worst host-provable outcome = error returns,
+  GOP absent/degraded, NOT deadwait. A hang or
+  black-only outcome therefore requires runtime
+  hardware-state interaction with #1 programming
+  (PLL already locked, MDP rev reads, splash FB
+  hand-off) - not host-provable from binaries we
+  ship. No stock-faithful host fix exists: XBL
+  init cannot be skipped (xbl.elf stock), patching
+  DisplayDxe PE32 violates stock-PE32 rule and
+  would be guesswork. Recorded runtime-only
+  residual; cand9 differs from cand7/8 only by CPR
+  apriori removal, so cand9 boot result on explicit
+  user go remains the decisive experiment - host
+  cannot substitute for it. Probe deleted after
+  record; abl-fvmain.bin evidence kept on disk.
