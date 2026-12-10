@@ -10324,3 +10324,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   NOT flashed: next safe incremental test after
   cand26 outcome (kernel log should stay sole
   screen until WS first frame).
+- CAND28 DO NOT FLASH (2026-12-10, general
+  subagent, host-only): DisplayDxe GOP mode
+  info broken in stock binary - QueryMode/Mode
+  copy shifted one dword (entry stride4096/
+  w1080/h2400/PF1 read externally as 4096x1080,
+  PF=2400, PPL=0). Loader reads current mode
+  only -> SCREEN stride 0 -> kernel zeroed video,
+  serial fallback, no UART on A71. flipStart
+  never reached (start returns false first).
+  Same FD b6444955 already failed on device as
+  cand12 (user ban outcome, no resolution).
+  ConOut also degraded (clear rejected, glyph
+  clip). DisplayDxe does init MDP/DSI/GDSC, but
+  geometry break makes cand28 untestable. Real
+  fix alternatives audit delegated: (a) binary-
+  patch DisplayDxe mode copy, (b) kernel-side
+  GDSC-on + VIG0 fetch programming on SimpleFb
+  path. Do not flash boot-phoenix28.img.
