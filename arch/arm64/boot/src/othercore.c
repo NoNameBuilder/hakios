@@ -109,17 +109,7 @@ __asm__ (
         "  mov x17, x14\n  pacib x17, x15\n  str x17, [x16, #48]\n"
         "  movz x17, #0x5ec0\n  str x17, [x16, #56]\n"
         "  dsb sy\n"
-        /* one call into the firmware (PSCI_VERSION) with the keys in place: the hypervisor takes the
-         * core's registers as they are now, keys included, instead of what it held from CPU_ON */
         "3: mov x20, x0\n"
-        "  adrp x10, psci_by_hvc\n"
-        "  ldr x9, [x10, :lo12:psci_by_hvc]\n"
-        "  movz x0, #0x0000\n"
-        "  movk x0, #0x8400, lsl #16\n"
-        "  cbnz x9, 1f\n"
-        "  smc #0\n"
-        "  b 2f\n"
-        "1: hvc #0\n"
         "2: isb\n"
         "  mov x9, x20\n"
         "  mov x0, #0\n"
