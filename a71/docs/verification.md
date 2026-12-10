@@ -9489,3 +9489,29 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   default-path bind + kernel MDP flip/scanout.
   Expected: flipping log lines, launchd past
   dyld. Outcome pending user report.
+- CAND15 built (2026-12-10): kernel console
+  scroll slowness root cause host-proven.
+  gc_scroll_up/down buffered branch repainted
+  EVERY cell (135x150 = ~20k glyph paints to
+  uncached FB, ~1 s/line once screen fills);
+  the pixel-copy branch (gc_ops.scroll_up =
+  vc_scroll_up/video_scroll_up bcopy) was dead
+  because gc_buffer_rows always == v_rows.
+  Fix (xnu bcbc7ba): buffered scroll now
+  memmoves the cell/attr/colorcode arrays,
+  gc_ops pixel-copies rows, gc_clear_screen
+  clears freed lines; repaint stays fallback.
+  Firmware (Mu GraphicsConsole) scrolls by
+  row copy, hence fast - same approach now in
+  kernel. Kernel rebuilt 1dfaef32... EXIT=0.
+  Payload a71-8 9056cee5... (only kernel
+  swapped vs a71-7, rest byte-identical
+  asserted). boot-phoenix15.img sha256
+  b8a3f18fef2d29ccc6abf4d07eed978424c65e8075c
+  cb562d6426591b9376736 (8556544 B), SimpleFb
+  FD c7a3a013... unchanged. verify.py bootimg
+  ok, payload ok; independent parse byte-exact.
+  NOT flashed: awaiting explicit user go for
+  b8a3f18f exact sha. Note: pixel copy still
+  moves ~10 MB/line over uncached FB; speed
+  gain is device-measurable only.
