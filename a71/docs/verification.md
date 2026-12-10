@@ -8068,3 +8068,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   pass logo dims (<=40% screen enforced
   BootGraphicsLib.c:167) or text rects. Blt
   cannot deadwait at any legal call site.
+- QUERYMODE FUN_1c80 traced (llvm-objdump):
+  straight-line, ZERO backedges. Null This/
+  SizeOfInfo/Info -> EFI_INVALID_PARAMETER
+  (preset 0x8000000000000002). Display helper
+  FUN_1d30 loop cmp w0,#2 b.ls (<=3 iters,
+  first-populated-slot finder). ModeIndex >=
+  mode count [ctx+0x178] -> invalid param.
+  Alloc 36B via FUN_360c, null -> error return;
+  memcpy 36B mode info via FUN_b128; stores
+  SizeOfInfo=36 + Info ptr. No loop over
+  hardware, no wait. GraphicsConsole/
+  ConSplitter QueryMode scans over MaxMode=1
+  (cycle 78b5a84a) therefore cost 1 bounded
+  call each.
