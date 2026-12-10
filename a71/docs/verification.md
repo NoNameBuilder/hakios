@@ -10778,3 +10778,10 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   09c2d239ef1bc8d97e51b09cceac9f2e2bc980a60b1955a81136d617e73f7313
   Payload a71-33 157b31e8... Verify ok x2. Audit
   delegated; flash on exact-sha go after YES.
+- CAND41 INDEPENDENT AUDIT (2026-12-10, general
+  subagent, host-only): YES = cand40 + loader+
+  kernel swap only. Front/DTB/cmdline/identity/
+  ramdisk identical. Trampoline disasm: no smc/
+  hvc in secondary_cpu_entry. delay_for_interval
+  absent in psci_smp.c. Harness ok x2. Ready for
+  flash on user exact-sha go.
