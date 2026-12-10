@@ -10577,3 +10577,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cpus=1), cand36 (cpus=8). All await user manual
   TWRP rescue from hung cand32; flash each only
   on exact-sha go, assistant never reboots.
+- CAND34 FLASHED (2026-12-10): user go, TWRP adb
+  RZ8N71R3BSA recovery confirmed (twrp_a71).
+  Push sha, dd to boot, sync, readback sha all
+  identical bc823fdd... Temp files removed.
+  No reboot sent by assistant. Awaiting user
+  manual reboot outcome: psci CPU_ON screen
+  lines (freeze after "-> firmware" = SMC never
+  returns; "returned" line = hang after SMC),
+  cpu registered lines, how far boot reaches.
