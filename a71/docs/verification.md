@@ -7676,3 +7676,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   inside ChipInfoDxe. Publisher downstream series
   now: I2C, TLMM, PMIC, SPMI, SMEM, CHIPINFO clean;
   PlatformInfoDxe remains.
+- PLATFORMINFODXE WHOLE-FILE BACKEDGE CENSUS (4716
+  insns, 38 backedges): 14 cmp-imm, 5 cmp-reg,
+  1 test-and, 1 subs-counter. All 17
+  no-counter-near are plain `b` joins - ZERO
+  conditional backedges without cmp/test/subs
+  within 14 insns. No counterless poll in
+  PlatformInfoDxe; DisplayDxe FUN_15664
+  PlatformInfo iface+8 reads downstream cannot
+  deadwait inside it. PUBLISHER CENSUS SERIES
+  COMPLETE: all 7 DisplayDxe runtime-located
+  protocol publishers (PlatformInfo, ChipInfo,
+  TLMM, I2C, Pmic, Smem, Clock - Clock audited
+  cycles 16/23/28/33) plus SPMI downstream are
+  census-clean; every synchronous call
+  DisplayDxe makes into another driver is
+  loop-bounded host-side.
