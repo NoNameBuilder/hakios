@@ -8106,3 +8106,32 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   844ecf160eff9bcf5ef0b80736fe1188387c68fd42e87c84d
   dc2954161b95b399. No tree changes this cycle
   except verification.md.
+- DISPLAY DEVICEPATH / CONOUT VAR PATH measured:
+  Silicium BootManager writes ConOut/ErrOut vars
+  with DisplayDevicePath = Vendor DP wrapping
+  EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID
+  (BootDevices.h:64-84). DisplayDxe.efi GUID
+  hits for GOP GUID = 4, static Vendor(GOP) DP
+  byte pattern (04 03 14 00 + GUID) = 0 hits;
+  entry installs DevicePath protocol (GUID
+  @0x3e130) with runtime-built node on stack
+  (x3 = x29-0x48 @0x18b4; node content not
+  fully decoded this cycle). SAME static
+  pattern count in device-proven SimpleFb FD
+  (boot-dyldenv.img): 0 hits, GOP GUID 11 hits
+  (cand9 FV: 0 / 13). So absence of static
+  pattern is not a DisplayDxe deviation from
+  the proven configuration. Operative binding
+  mechanism is protocol-driven: ConSplitter
+  Supported opens GOP BY_DRIVER, TextOutAdd
+  pairs each TextOut with its GraphicsOutput
+  per handle (ConSplitter.c:3050-3100), loops
+  bounded by CurrentNumberOfConsoles; BdsDxe
+  ConnectAll binds GraphicsConsole by protocol
+  regardless of ConOut var path match. Worst
+  case if runtime nodes differ: ConOut var
+  preseed misses but ConnectAll aggregation
+  still installs GOP TextOut into splitter.
+  Runtime node bytes remain device-only
+  observable; mechanism class identical to
+  proven SimpleFb boots.
