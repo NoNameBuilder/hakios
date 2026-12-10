@@ -8855,3 +8855,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   behaviour. Loader console_fullscreen later
   SetMode(largest) bounded (<=7 modes, prior
   cycle). No code change.
+- FULL HOST SUITE #11 (2026-12-10, incl new
+  cand1112_payload_diff_test.py): OK=70 FAIL=0
+  verbatim (65 *_audit_test.py + display_
+  candidate_diff + cand78_fd_diff +
+  simplefb_cand9_diff + cand911_pcd_diff +
+  cand1112_payload_diff). Zero code/image
+  changes since suite #10 except docs commits.
+  Cand12 sha 8b1b536b... unchanged, NOT
+  flashed, awaiting explicit user go.
