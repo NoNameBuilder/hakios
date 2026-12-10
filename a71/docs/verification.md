@@ -10180,3 +10180,9 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   unreachable in A71 config. Optional hardening
   noted (head-reset fBackBuffer if fComposing),
   not required.
+- CAND27 INDEPENDENT IMAGE AUDIT (2026-12-10,
+  general subagent, host-only): YES = cand26 +
+  cmdline-only (+12 B, fb_direct=1). Front/DTB
+  identical, kernel/loader/identity/ramdisk
+  identical. Harness payload ok, bootimg ok
+  rerun. Ready when user asks.
