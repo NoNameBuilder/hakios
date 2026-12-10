@@ -9181,3 +9181,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   points return on v_depth==0 (:1335,1618,1706,
   1739,1773,1804,1914). Per-char bounded, output
   discarded, no hang. No code change.
+- A71 PLAT uart resolved (host, this cycle): a71
+  soc.dtsi platform node (soc.dtsi:49-65) has NO
+  uart property, board.dts loader node only
+  fb-base=0x9C000000 (:74-76) -> generated
+  PLAT.uart==0. So loader adds NO serial=3
+  (run.c:316) and no uart0 DT node (:716) on A71;
+  kernel console = VC ops, and under cand12
+  no-video the depth0 guards + zero-dim clamps
+  (prior cycle) are the operative discard path.
+  PLAT match by fb_base 0x9C000000 = stock FB
+  region DisplayDxe reports. No code change.
