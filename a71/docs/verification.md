@@ -9527,3 +9527,10 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (xnu bcbc7ba). Outcome pending user report:
   scroll speed after screen fills, flipping
   log lines, launchd past dyld.
+- STALE automation text corrected again
+  (2026-12-10): fired pre-cand14 ban/cand13
+  text. Current: cand15 b8a3f18f flashed on
+  user go (devices 416ceb78), awaiting user
+  reboot report. Automation aut_260293e4...
+  replaced by aut_2603716d2001mZU8ig49AqETl3
+  active every 5 min Europe/Chisinau.
