@@ -7435,3 +7435,23 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cycle 33 now fully loop-audited: every callee loops
   bounded or linear. No remaining host-provable
   entry-path suspect in DisplayDxe.
+- APRIORI RELATIVE-ORDER DIFF (fresh probe + permanent
+  harness check in stock_fv_audit_test.py, verdict ok):
+  stock apriori n=73, cand9 n=71, common 56 GUIDs. Exactly
+  10 inversions, ALL10 pairs include GpiDxe (569EA0DE):
+  stock idx63 (immediately after DisplayDxe idx62) vs
+  cand9 idx46. Crossed set = I2CDxe, AdcDxe, UsbPwrCtrl,
+  ChargerEx, UsbfnDwc3, UsbConfig, Buttons, Tsens,
+  DisplayDxe + 4BCE7F36. GpiDxe.efi (Binaries,
+  PE32==stock) contains NONE of DisplayDxe's located
+  protocol GUIDs (TLMM/I2C/Clock measured absent);
+  its entry completes at idx46 in device-proven
+  SimpleFb FDs sharing our APRIORI.inc. Sole apriori
+  ordering deviation vs stock; no entry-timing impact
+  on DisplayDxe measured. Stock-only apriori named =
+  Qcom set (FvSimpleFileSystem, VariableDxe Qcom,
+  QcomWDog, ResetRuntime, ASN1/SecRSA/VerifiedBoot,
+  Font, QcomBds, Samsung Ccic/Muic/RidAdc/Chg/GpioExp,
+  dead 88ABF42E, SimpleTextInOutSerial stock GUID);
+  cand9-only = generic EDK2 equivalents + ours-only
+  five (already assessed, elapsed-proven).
