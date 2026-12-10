@@ -8785,3 +8785,23 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cand911_pcd_diff). Cand12 sha 8b1b536b...
   unchanged, NOT flashed, awaiting explicit
   user go. Cand11 superseded do-not-flash.
+- LOADER console_fullscreen re-read fresh
+  (console.c:36-60): loops ST con_out TEXT
+  MaxMode, not GOP MaxMode. Text MaxMode bound
+  traced: GraphicsConsole Start assigns
+  SimpleTextOutputMode.MaxMode =
+  InitializeGraphicsConsoleTextMode count
+  (GraphicsConsole.c:510-525); count =
+  ValidCount <= 2 + predefined table (5 entries
+  :42-52) = <=7; at shifted 4096x1080 all
+  predefined fit (MaxCols 512, MaxRows 56) ->
+  exactly 7. ConSplitter TextOutMode.MaxMode
+  starts at first TextOut MaxMode (:2277) and
+  intersection only decrements (:2390).
+  Loader loop <=8 QueryMode (error -> continue
+  :49-51), at most one SetMode (:57-59).
+  Bounded; runs at console_banner (loader.c:87)
+  between LOADER_START flush (:84) and
+  LOADER_ALIVE (:119) - staged log with START
+  but no ALIVE would indict here, firmware hang
+  would show neither. No code change.
