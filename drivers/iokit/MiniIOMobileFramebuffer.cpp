@@ -1049,6 +1049,10 @@ IOMobileFramebuffer::flipStart(void)
 	fIntfPhys = board->display.intf;
 	/* (the interface's number in CTL_INTF_FLUSH: DPU 7's interfaces 0x1000 apart from 0x34000 in the display block) */
 	fIntfIndex = (board->display.intf & 0xfffff) >= 0x34000 ? ((board->display.intf & 0xfffff) - 0x34000) >> 12 : 1;
+	if (fIntfIndex > 31) {
+		IOLog("MiniIOMobileFramebuffer: flipping: the interface's flush bit (%u) is unmeasured: off\n", fIntfIndex);
+		return;
+	}
 	if (fPipeRegs == NULL || fCtlRegs == NULL) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the pipe's or the control path's registers not mapped: off\n");
 		return;
@@ -1056,11 +1060,20 @@ IOMobileFramebuffer::flipStart(void)
 	{
 		hakios_mmio_watch("the scanout pipe's SRC0_ADDR", fPipePhys + SSPP_SRC0_ADDR);
 		const uint32_t fetched = fPipeRegs[SSPP_SRC0_ADDR / 4];
-		hakios_mmio_watch(NULL, 0);
 
 		if (fetched != (uint32_t) vinfo.v_physaddr) {
-			IOLog("MiniIOMobileFramebuffer: flipping: the pipe at %#x fetches %#x, not the framebuffer at %#llx: off\n",
+			IOLog("MiniIOMobileFramebuffer: flipping: the pipe at %#x fetches %#x, not the framebuffer at %#llx\n",
 			    board->display.scanout_pipe, fetched, (unsigned long long) vinfo.v_physaddr);
+		}
+		__builtin_arm_dsb(0xf);
+		fPipeRegs[SSPP_SRC0_ADDR / 4] = (uint32_t) vinfo.v_physaddr;
+		__builtin_arm_dsb(0xf);
+		const uint32_t now = fPipeRegs[SSPP_SRC0_ADDR / 4];
+		hakios_mmio_watch(NULL, 0);
+
+		if (now != (uint32_t) vinfo.v_physaddr) {
+			IOLog("MiniIOMobileFramebuffer: flipping: the pipe at %#x fetches %#x, not the framebuffer at %#llx: off\n",
+			    board->display.scanout_pipe, now, (unsigned long long) vinfo.v_physaddr);
 			return;
 		}
 	}

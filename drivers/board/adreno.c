@@ -4353,8 +4353,12 @@ hakios_display_scan_start(void)
 			return false;
 		}
 	}
-	if (!(rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR) & GDSC_POWER_ON)) {
-		return false;
+	clock = rd(dispcc.base + DISPCC_MDSS_CORE_GDSCR);
+	if (!(clock & GDSC_POWER_ON)) {
+		wr(dispcc.base + DISPCC_MDSS_CORE_GDSCR, clock & ~GDSC_SW_COLLAPSE); /* ClockDxe mdss gdsc: clear collapse, preserve rest */
+		if (!wait_for(&dispcc, DISPCC_MDSS_CORE_GDSCR, GDSC_POWER_ON, GDSC_POWER_ON, 1)) {
+			return false;
+		}
 	}
 	clock = rd(dispcc.base + DISPCC_MDSS_AHB_CBCR);
 	if (clock & CBCR_OFF) {
