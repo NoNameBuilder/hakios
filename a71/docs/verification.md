@@ -10750,3 +10750,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   trampoline; restore kernel loader-entry use
   (undo psci_smp.c:178 zeroing). Map/freeze
   audit (subagent B) still running.
+- SMP MAP/FREEZE AUDIT (2026-12-10, host-only
+  subagent B, source evidence): mapping CONFIRMED
+  phys6=logical1 (run.c DT order boot-first,
+  machine_routines.c:1265-1281, GenericARMPE). No
+  numbering fix warranted. Boot freeze top cause:
+  poll-loop delay_for_interval (psci_smp.c:315)
+  thread-blocks (cpu_idle_latency=0, clock.c:1584)
+  holding updown locks; virtual-timer wake never
+  fires under QHEE => no stage2/timeout print ever.
+  Secondary may even have arrived (RAM-only proof).
+  CAND41 design (host fixes only): (1) loader
+  trampoline nested SMC removed (othercore.c:
+  112-123), (2) kernel loader-entry restored
+  (undo psci_smp.c:178 zeroing; PAC preload via
+  trampoline probe_keys_pa filled run.c:781 after
+  kernel_pac_setup run.c:137), (3) poll loop
+  busy-wait on mach_absolute_time, no
+  delay_for_interval/thread_block. cpus=2 first.
