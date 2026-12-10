@@ -9192,3 +9192,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (prior cycle) are the operative discard path.
   PLAT match by fb_base 0x9C000000 = stock FB
   region DisplayDxe reports. No code change.
+- UART=0 generator-level proof (host, this cycle):
+  boards.py platforms_text emits .uart field only
+  if key present in platform node (boards.py:
+  1273-1275); a71 soc.dtsi platform node has no
+  uart -> omitted designated initializer -> 0.
+  Schema marks uart optional (U64,False) :87.
+  (A stray background grep hit an S931B kernel
+  tree - wrong device, disregarded; this proof
+  uses a71 soc.dtsi + boards.py directly.)
+  No code change.
