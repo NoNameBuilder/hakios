@@ -7547,3 +7547,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   static buffers), intentional fatal-assert, not
   a hardware wait. No counterless hardware poll
   at depth-4.
+- DEPEX SATISFIABILITY SWEEP (new, permanent check in
+  stock_fv_audit_test.py, verdict ok): every PUSH GUID
+  of every non-apriori module must appear in some
+  other module file of the same FV (loose publisher
+  test by GUID bytes; apriori modules exempt, DEPEX
+  never evaluated for them). Result: ZERO
+  unsatisfiable modules in stock FV and ZERO in
+  cand9 FV. No DEPEX-dispatched driver is stranded
+  waiting on a publisher absent from our FV - the
+  ours-only/stock-only module delta strands nothing.
+  Caveat: GUID-bytes presence overstates publication
+  (consumers also carry the GUID); a stricter
+  install-side proof would need per-driver install
+  analysis. No candidate change.
