@@ -60,12 +60,18 @@ console_fullscreen(void)
 }
 
 static void
-console_banner(void)
+console_clear(void)
 {
-	console_fullscreen();
 	if (ST->con_out != NULL && ST->con_out->clear_screen != NULL) {
 		ST->con_out->clear_screen(ST->con_out);
 	}
+}
+
+static void
+console_banner(void)
+{
+	console_fullscreen();
+	console_clear();
 	console_attribute(EFI_TEXT_ATTRIBUTE(EFI_TEXT_YELLOW, EFI_TEXT_BLACK));
 	print("HakiOS\n");
 	console_attribute(EFI_TEXT_ATTRIBUTE(EFI_TEXT_LIGHTGRAY, EFI_TEXT_BLACK));

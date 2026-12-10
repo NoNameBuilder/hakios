@@ -120,6 +120,11 @@ echo_kernel_log(const char *klog, uint64_t klog_len)
 	if (klog == NULL) {
 		return;
 	}
+	/* The kernel drew its log into the same framebuffer this console prints
+	 * over. Without a clear the echo lands on those glyphs: two text layers
+	 * at different offsets, scrolling apart. Clear first; the echo is the
+	 * only copy on screen from here on. */
+	console_clear();
 	print("\nKERNEL LOG:\n");
 	for (uint64_t i = 0; i < klog_len && i < sizeof(out_buf); i++) {      /* (as much as is staged, no more) */
 		put_char(klog[i]);
