@@ -10539,3 +10539,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   = SMC never returns; "returned" line = SMC back,
   hang later. NOT flashed (device still hung).
   Slice B (intf_flush_bit=1) build delegated next.
+- SLICE B implemented (2026-12-10): intf_flush_bit
+  board-named (field + boards.py fail-loud emit +
+  FB use, >31 guard kept), A71 soc.dtsi prop = 1.
+  Generated A71 table row .intf_flush_bit = 1.
+  CAND35 built: cand30 payload (cpus=1) + slice
+  A+B+diagnostic kernel 5bc6fb3a... only kernel
+  entry changed. boot-phoenix35.img sha256
+  d1bfbbbadcc21e8d77733367a33e56c7998d4eabad52abd1c491cc8d50380cad
+  Payload a71-27 e302b24b... Verify ok x2. NOT
+  flashed: device still hung on cand32. TWRP order:
+  cand34 (SMP answer) then cand35 (flipping readout).
