@@ -10614,3 +10614,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   absent. Harness ok rerun. Device confirmed in
   TWRP via adb (RZ8N71R3BSA recovery) at audit end;
   flash on user exact-sha go only.
+- CAND37 FLASHED (2026-12-10): user go, TWRP adb
+  re-verified (RZ8N71R3BSA recovery, device a71).
+  Push sha, dd to boot, sync, readback sha all
+  identical 90485236... Temp removed. No reboot
+  sent by assistant. Awaiting user manual reboot
+  outcome: AFFINITY_INFO returned value (0=on,
+  1=off, 2=on-pending, neg=error) or freeze line,
+  then CPU_ON entry/context line + returned.
