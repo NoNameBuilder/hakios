@@ -10365,3 +10365,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   cpus=1->cpus=8 single char (loader more_cores,
   kernel topology honors cpus=N; software render
   serialized on 1 core is main userspace cost).
+- CAND31 built (2026-12-10, preparation): cand30
+  + cpus=1->cpus=8 single char (229 B cmdline).
+  Payload a71-23 sha f01590c7... only cmdline
+  changed. boot-phoenix31.img sha256
+  0bed858f4836c2d543742fc6f6eeb369c3aa80d4f133
+  628526863176c5e5f010 (8558592 B). Preflight:
+  loader more_cores run.c:169,357-362; kernel
+  topology machine_routines.c:1215,1265-1270,
+  cpus=8 comment :1156-1159. FLAG: SMP on A71
+  untested on device (no cpus>=2 boot recorded).
+  Verify payload/bootimg ok. NOT flashed:
