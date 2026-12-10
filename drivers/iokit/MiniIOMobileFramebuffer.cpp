@@ -642,6 +642,7 @@ public:
 	static void presenterMain(void * self, wait_result_t result);
 	void reportFrameTimes(void);
 	void drawLayer(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
+	void hakiosGlyph(unsigned stage);
 	bool drawYUV(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
 	void drawRows(const struct RowJob * job, int32_t y0, int32_t y1, uint32_t * blendRow);
 	void drawShare(const struct RowJob * job, unsigned share, uint32_t * blendRow);
@@ -2268,6 +2269,42 @@ IOMobileFramebuffer::presenter(void)
 	}
 }
 
+/*
+ * cand45 first-frame stall glyphs: a 24x24 block at the top row, x = stage*32 (stage 1..4:
+ * red, green, blue, white; pixel 0xAARRGGBB as drawYUV writes). Written to fBase (the boot
+ * framebuffer the panel reads) and, when there is one, fBackBuffer, so the copyBackBuffer()
+ * after drawLayer() does not erase the after-draw glyph. Caller holds fLock; no allocs.
+ */
+void
+IOMobileFramebuffer::hakiosGlyph(unsigned stage)
+{
+	static const uint32_t colours[4] = { 0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu };
+	static const char hakios_glyph_1[] = "hakios_glyph_1";
+	static const char hakios_glyph_2[] = "hakios_glyph_2";
+	static const char hakios_glyph_3[] = "hakios_glyph_3";
+	static const char hakios_glyph_4[] = "hakios_glyph_4";
+	static volatile char hakiosGlyphSink;
+	const char *tag = stage == 1 ? hakios_glyph_1 : stage == 2 ? hakios_glyph_2 : stage == 3 ? hakios_glyph_3 : hakios_glyph_4;
+	uint32_t x = stage * 32u;
+
+	hakiosGlyphSink = tag[0];
+	if (stage == 0 || stage > 4 || fBase == NULL || fRowBytes < fPanelWidth * 4u || x + 24u > fPanelWidth || fPanelHeight < 24u) {
+		return;
+	}
+	for (uint32_t y = 0; y < 24u; y++) {
+		uint32_t * row = (uint32_t *) (fBase + (size_t) y * fRowBytes) + x;
+		uint32_t * to = fBackBuffer != NULL && fBackBuffer != fBase ? (uint32_t *) (fBackBuffer + (size_t) y * fRowBytes) + x : NULL;
+
+		for (uint32_t px = 0; px < 24u; px++) {
+			row[px] = colours[stage - 1u];
+			if (to != NULL) {
+				to[px] = colours[stage - 1u];
+			}
+		}
+	}
+	fbClean(fBase, (size_t) 24u * fRowBytes);
+}
+
 /* A swap's surfaces onto the panel, once the GPU is done with them. */
 void
 IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
@@ -2589,14 +2626,23 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			}
 		}
 		if (s->info.bytesPerElement == 4 && s->info.planeCount == 0) {
+			bool firstFrame = false;
+
 			if (!fGraphics) {
 				/* the first picture: the kernel's text console must stop drawing over it */
+				hakiosGlyph(1);
 				fGraphics = true;
 				PE_initialize_console(NULL, kPEGraphicsMode);
+				hakiosGlyph(2);
 				PE_initialize_console(NULL, kPEReleaseScreen);
+				hakiosGlyph(3);
+				firstFrame = true;
 			}
 			OSIncrementAtomic((volatile SInt32 *) &s->shownReading);
 			drawLayer(s, src, dst);
+			if (firstFrame) {
+				hakiosGlyph(4);
+			}
 			OSDecrementAtomic((volatile SInt32 *) &s->shownReading);
 			/*
 			 * Every layer above goes over this one by its alpha (premultiplied), as the display's planes do: the window
