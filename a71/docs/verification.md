@@ -8318,3 +8318,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Index runs StartIndex..EndIndex forward/reverse
   finite (:2044/:2152/:2216). Zero counterless
   poll. Same HiiDatabase binary in proven FD.
+- PRINTLIB format walk closed (BasePrintLib
+  PrintLibInternal.c census this cycle): value
+  loops Index<Length/Count (:112/:283/:490),
+  do-while(Value!=0) digit emit (:152) strictly
+  divides, while(Index<Count) (:1227). Format
+  for(Done=FALSE;!Done;) (:704): Format+=BytesPer
+  Char every iteration before switch; digit inner
+  loop Format+= per digit (:758); NUL falls through
+  to default Done=TRUE - terminates <= format
+  length. PrintDxe instantiates same lib for
+  ConOut Print; binary class identical in proven
+  FDs. Zero new cause.
