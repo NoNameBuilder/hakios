@@ -3,15 +3,16 @@
 Date: 2026-12-11.
 
 Scope: host-only status. Device experiments stopped by user order; the phone
-is resting. Nothing here is device-proven beyond the cand60 boot residue
-class. Cand64-cand66 below are host images only; none was flashed. Cand65
-PASS and cand66 VERIFIED PASS are host verification only; the boot
-partition still carries cand60.
+is resting, device use still revoked (adb empty). Nothing here is
+device-proven beyond the cand60 boot residue class. Cand64-cand66 below are
+host images only; none was flashed. Cand65 PASS and cand66 VERIFIED PASS are
+host verification only; the boot partition still carries cand60. A cand66
+runbook is ready host-only (`tmp/fwextract/runbook-cand66.txt`, 146 lines:
+gates, flash, slack, discriminators, rollback to cand60 `a3414431...`).
 Git heads snapshot at writing (2026-12-11; concurrent agents were still
-landing, so these move): hakios `common` ahead 16 (`fe3c1087`, working
-tree dirty — regulator/PDC work in flight), devices `devices` ahead 30
-(`732392bb`, dirty only by this file), xnu `hakios` branch `ed4ee3b`
-(clean). Pushes blocked on credentials.
+landing, so these move): hakios `common` ahead 23 (`bf44dfd7`, clean),
+devices `devices` ahead 42 (`08bb1f8a`, dirty only by this file), xnu
+`hakios` branch `ed4ee3b` (clean, no upstream). Pushes blocked on credentials.
 Hardware values come from `docs/hardware-baseline.md`; **UNKNOWN** means the
 audits found no reliable value. Test results cite host logs in
 `/home/signalss/a71/tmp/` only where they exist.
@@ -63,11 +64,14 @@ audits found no reliable value. Test results cite host logs in
   the AFFINITY_INFO probe (2 HVC; hakios `985b1b16`) — the diagnostic probe
   is KEPT by decision. `init_test` unmount stub (hakios `6617bc92`):
   1910 checks PASS (`tmp/initfix/`).
-- Remaining `make test` failures (boards / porting / drivers_list / mkboot)
-  were untrusted — concurrent edits in flight, notably the regulator
-  agent still landing in the hakios working tree. Rerun PENDING; the
-  `tmp/hakios-check/make-test.log` mixed result is not a pass and not
-  citable either way.
+- Loader rebuild at current HEAD reproduces cand66's `loader.efi`
+  byte-identical (sha256 `b65b12a1...`; proved via `git archive` rebuild —
+  the intervening logstore change is a +1 declaration, zero codegen).
+  Cand66 image sha `0a45056d...` reconfirmed on disk.
+- `make test` full rerun RUNNING at writing (`tmp/maketest/make-test.log`
+  still growing; mid-run template commit hakios `bf44dfd7` / devices
+  `a47fb3ea` communicated to the running agent). No verdict claimed yet;
+  the old `tmp/hakios-check/make-test.log` mixed result is not citable.
 
 ### Blocked on
 - Slack-gate objections, hardware-only: S1 BA rewritten while controller
@@ -75,12 +79,18 @@ audits found no reliable value. Test results cite host logs in
   under UEFI 1-slot list, controller masking unmodelled (harness S1/S2).
 - Runtime unknowns: `UTRLCNR` write effect, DSP carve-outs needed before
   either DSP is started (baseline: Memory map, Vendor cross-check).
-- Guard disposition: a third-restriction audit is RUNNING. Do not claim
-  cand66's two exemptions are sufficient (or insufficient) until it lands.
+- Guard disposition: third-restriction audit DONE. Cand66's two exemptions
+  are sufficient *inferred*: launchd sends with disposition COPY_SEND (19)
+  via the MIG types (`task.defs`/`std_types.defs`), so the disposition check
+  at `osfmk/ipc/ipc_kmsg.c:2492-2494` does not fire for it, and that check
+  carries no dest exemption. Discriminator if wrong: `EXC_GUARD` death with
+  subcode flag `0x01<<56` (disposition fired). A third-exemption recipe is
+  ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Re-run `make test` once the regulator agent lands, so the boards /
-porting / drivers_list / mkboot results are citable. No device run.
+Collect the running `make test` verdict (regulator helper has landed; see
+Display/Cross-cutting), so boards / porting / drivers_list / mkboot results
+are citable. No device run; the cand66 runbook waits on a user lift.
 
 ## Display
 
@@ -93,8 +103,8 @@ porting / drivers_list / mkboot results are citable. No device run.
   CTL_INTF_FLUSH BIT(1); CTL0 `0xAE02000`, VIG0 `0xAE05000`.
 - Supplies (`pm6150_l13` vddio 1.696-1.904 V; `pm6150_l18` vdda 2.80-3.00 V;
   fixed `vddi` gpio 69, `vddr` gpio 64). `lab-supply`/`ibb-supply`
-  (`lcdb_ldo`/`lcdb_ncp`): min **UNKNOWN** (malformed in decompile), max
-  6000000 uV both.
+  (`lcdb_ldo`/`lcdb_ncp`): min 4000000 uV both (baseline; devices `be2b5bcb`
+  supersedes the malformed decompile min), max 6000000 uV both.
 
 ### Implemented
 - `a71Pkg/a71.dsc`: `USE_CUSTOM_DISPLAY_DRIVER = 1` (stock `DisplayDxe`
@@ -113,14 +123,25 @@ porting / drivers_list / mkboot results are citable. No device run.
 - DCS export DONE: `hakios_dsi_send` (HS/LP) + pure `dsi_dcs_words`
   packing (hakios `c3d28ab`, devices `9d0c436`).
 - DSI clocks-off: skeleton in `tmp/paneldcs/dsi_clocksoff_skeleton.c`
-  plus `tmp/clockofftest/` PASS; in-tree impl since landed
-  (`hakios_dsi_clocks_off`, hakios `fe3c1087`, devices `f9b4af6f` —
-  snapshot at writing).
-- `panel {}` schema DESIGNED, not implemented: feature bit 25
-  (`panel-s6e3fa9`), RPMh supply names `ldoa13`/`ldoa18` for
-  pm6150_l13/l18; lab/ibb are SPMI-LCDB (`lcdb_ldo`/`lcdb_ncp`), not RPMh.
-  Implementation pending after the regulator helper lands. SPMI LCDB
-  design audit RUNNING.
+  plus `tmp/clockofftest/` PASS; in-tree impl landed (`hakios_dsi_clocks_off`,
+  hakios `fe3c1087`, devices `f9b4af6f`).
+- `panel {}` schema IMPLEMENTED: feature bit 25 (`panel-s6e3fa9`, hakios
+  `7a3d212d`, devices `45887cd2`); A71 `panel {}` supplies
+  `ldoa13`, `""`, `""`, `ldoa18` (vddio, lab, ibb, vdda; lab/ibb are
+  SPMI-LCDB, not RPMh) with `supply-mv` zeros. RPMh need deferred: A71 soc
+  has pins+display only for this feature (`tools/boards.py` comment).
+- SPMI LCDB helper landed (hakios `8c9426aa`, devices `33893e77`;
+  `lcdb_test` 10/10, `spmi_test` 17/17; registered in MAINTAINERS hakios
+  `0953abbe` / devices `3288a1ad`, maintainers 14 OK).
+- RPMh regulator helper landed (hakios `455f00cd`, devices `3288a1ad`):
+  shared helper, ft5x06/fts/goodix converted, 116 touch scenarios PASS;
+  devices mirror complete incl. goodix bounds + 0001 patch lines for
+  `regulator.c`/`sec_ts.c`.
+- Panel supply vote audit DONE: stock S6E vote **UNKNOWN**. Stock panel
+  supply entries list `vddi`/`vddr` only (both min/max `<0x0>`), so the
+  four rails (vddio/lab/ibb/vdda) stay firmware-left-on. Pool candidate
+  `supply-mv = <1800 4600 4600 3000>` is unproven for S6E (baseline,
+  devices `08bb1f8a`); `board.dts` keeps zeros pending device readback.
 
 ### Host-proven
 - Candidate with `USE_CUSTOM_DISPLAY_DRIVER = 1` built 2026-12-09, not
@@ -133,19 +154,26 @@ porting / drivers_list / mkboot results are citable. No device run.
   host-only panel state machine over fake supplies/GPIO.
 - `verify.py panel` passed historically against the live tree; that tree is
   lost (baseline: Display).
+- Panel driver SKELETON `tmp/paneldrv/` ALL PASS: `mv=0` fail-closed per
+  supply, clocks-present precondition (no in-tree clocks-on export; clocks
+  are firmware-left-on). No in-tree driver yet — the GPL DCS table decision
+  is pending the user.
 
 ### Blocked on
-- lab/ibb min **UNKNOWN**; cmd-mode auto-refresh / GOP op1 flush skip
-  unproven host-side; first device bootlog (`found supported panel` vs
-  `choose last panel`) is the evidence (baseline: Display).
+- Panel supply vote for vddio/lab/ibb/vdda **UNKNOWN** (stock votes only
+  `vddi`/`vddr`; `supply-mv` zeros pending device readback; lab/ibb LCDB
+  regulator min itself is recorded, see Hardware); cmd-mode auto-refresh /
+  GOP op1 flush skip unproven host-side; first device bootlog
+  (`found supported panel` vs `choose last panel`) is the evidence
+  (baseline: Display).
 - Vendor gamma table / HBM above level 255 not encoded; reset/TE not driven,
   relies on bootloader splash state (baseline: Vendor cross-check).
 
 ### Next host step
-Implement the designed `panel {}` (bit 25) once the regulator helper
-lands; produce the panel XML from the embedded stock DisplayDxe XML
-(authoritative) and diff it host-side against the hand XML; keep
-lab/ibb min **UNKNOWN**.
+Decide the GPL DCS table question before any in-tree panel driver (the
+`tmp/paneldrv/` skeleton is host-only); produce the panel XML from the
+embedded stock DisplayDxe XML (authoritative) and diff it host-side
+against the hand XML; keep `supply-mv` zeros pending device readback.
 
 ## Touch
 
@@ -163,10 +191,20 @@ lab/ibb min **UNKNOWN**.
 - IRQ type level-low in baseline (`irq_type 0x2008`, devices `ebde236`).
 - TLMM interrupt helpers host-only (hakios `6ee4681`, devices `9b4b045`:
   route / level-low / enable / ack); `tlmm_test` 8/8 (`tmp/tlmmtest/`).
+- PDC dirconn helpers IN-TREE (hakios `94dcf9a6`, devices `3d9b0db0`;
+  `pdc_test` 5/5, registered in `run.sh` hakios `021e67be` / devices
+  `357dac5d`; SCM io wrappers in `scm.h`).
+- `sec_ts` wiring in devices COMPLETE (mirror batch C `ba1490ee`:
+  Kconfig `TOUCH_SEC_TS` + `drivers.c` init branch; `kconfig_test` in
+  devices 5/5 with `HAKIOS_DEVICES` env).
 
 ### Host-proven
 - `tmp/touchtest2/` + `tmp/tlmmtest/`: `touch_sec_ts_test` 15/15 and
   `tlmm_test` 8/8, ALL PASS on host. Model of the chip only.
+- Touch IRQ wiring SKELETON `tmp/touchirq/` ALL PASS: route switch
+  NONE / AGGREGATOR INTID 240 / DIRCONN INTID 569, no tree wiring. Gaps:
+  no pin->tile rule known; dirconn trigger doc-silent. Device readback
+  must pick the route.
 
 ### Blocked on
 - Firmware `tsp_sec/y771_a71_1l.bin` lives in chip flash; no upload path.
@@ -174,7 +212,8 @@ lab/ibb min **UNKNOWN**.
 - Real I2C/power/IRQ behaviour is runtime-only; no device run since cand60.
 - IRQ routing via PDC undecided: stock-exact dirconn pin 57 -> INTID 569
   vs aggregator INTID 240 passthrough; pick after device readback. PDC
-  dirconn helpers RUNNING host-only (pending).
+  dirconn helpers are in-tree host-only; the IRQ path itself is skeleton
+  only (`tmp/touchirq/`), no tree wiring.
 
 ### Next host step
 Keep the 15-scenario model green on any `sec_ts.c` change. Nothing
@@ -253,21 +292,28 @@ the SNOC schema keys land with a driver.
   `/vendor/firmware_mnt/image/`, rest UNKNOWN-dir, no dir invented);
   absence re-verified on host 2026-12-11 (0 hits). Extraction is
   device-gated (revoked). Affects GPU, WiFi, ADSP/CDSP/modem.
-- Panel lab/ibb min **UNKNOWN** (malformed in decompile).
+- Panel supply vote **UNKNOWN** (stock votes `vddi`/`vddr` only; see
+  Display — `supply-mv` zeros pending device readback).
 - Guard: both Enhanced-V2 restrictions exempted host-side (xnu
   `ed4ee3b` extends the task-control exemption to the OOL array count
   check); kernel relinked `ab7021db5b0f...1bda73`, packed into cand66
-  host image, VERIFIED PASS host-side. A third-restriction audit is
-  RUNNING — sufficiency of the two exemptions is pending their verdict;
-  no device proof.
+  host image, VERIFIED PASS host-side. Third-restriction audit DONE:
+  cand66 sufficient inferred (launchd COPY_SEND 19 via MIG types; no dest
+  exemption at `ipc_kmsg.c:2492-2494`); discriminator `EXC_GUARD` flag
+  `0x01<<56` if wrong, recipe ready. No device proof.
 - Slack gate hardware-only objections: BA-write-while-running (S1) and
   doorbell masking (S2) above.
-- `make check` docs-check FIXED (322 args; see Boot). `make test` rerun
-  PENDING until the regulator agent lands (see Boot).
+- `make check` docs-check FIXED (322 args; see Boot). `make test` full
+  rerun RUNNING at writing — regulator helper has landed (see Display);
+  verdict pending, mid-run template commit `bf44dfd7` noted (see Boot).
 - Mirrors: libmini + `init.c` + `init_test.c` synced identical
   (devices `53dc5fa`, `5d006de`; `usleep` busy-wait deliberate);
   `boards.py`/`board.h` synced identical (devices `b19f6292`, re-verified
-  `diff -q` empty). Mirror build equivalence retry RUNNING — pending.
+  `diff -q` empty). Sync batches A (`732392bb`), B (`dbeb4175`), C
+  (`ba1490ee`) + `input.c` (`e811254f`) + template intf-flush-bit
+  (hakios `bf44dfd7` / devices `a47fb3ea`). Remaining known inventory
+  differs: none known in drivers/board+workbench per recount (`input.c`
+  was last). `boards_test` 86 OK in both trees (`intf_flush_bit` fixed).
 
 ## Candidate lineage
 
@@ -279,7 +325,7 @@ No claim any image past cand60 was flashed.
 | cand60 | `a3414431a26b` | On boot partition; base for cand64+ (residue class only). |
 | cand64 | `0d1cea51801c` | Loader swap only (`loader.efi`), from cand60. |
 | cand65 | `6f956eb0e54a` | Guard kernel v1 (`525af282dd72...`) + drop `ipc_legacy=1`; PASS (host). |
-| cand66 | `0a45056daf56` | Guard2 kernel (`ab7021db...`, both guard exemptions), from cand65; VERIFIED PASS (host-only, not flashed). |
+| cand66 | `0a45056daf56` | Guard2 kernel (`ab7021db...`, both guard exemptions), from cand65; VERIFIED PASS (host-only, not flashed). Reconfirmed on disk; HEAD `loader.efi` byte-identical (`b65b12a1...`); runbook `tmp/fwextract/runbook-cand66.txt` (146 lines). |
 
 ## Sources
 
@@ -292,6 +338,7 @@ No claim any image past cand60 was flashed.
 `tmp/mk64.py` / `mk65.py` / `mk66.py`, `tmp/harness-hc/harness2.py`,
 `tmp/paneldcs/s6e3fa9_init.inc` / `verify_s6e3fa9_init.py` /
 `panel_state_harness.py`, `tmp/fwextract/-needed.txt`,
+`tmp/fwextract/runbook-cand66.txt`, `tmp/paneldrv/`, `tmp/touchirq/`,
 `tmp/dcstest/`, `tmp/clockofftest/`, `tmp/tlmmtest/run.log`,
 `tmp/touchtest2/`, `tmp/logpartfix/run2.log`, `tmp/initfix/`,
-`tmp/pscifix2/run.log`.
+`tmp/pscifix2/run.log`, `tmp/maketest/make-test.log` (rerun running).
