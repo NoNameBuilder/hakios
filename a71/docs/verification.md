@@ -9662,3 +9662,52 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   as cand17 at its pull); logstore still
   holds cand15 ring. Duplicate staged18/
   panic18 scratch copies deleted.
+- CAND18 USER REPORT (2026-12-10): user booted
+  cand18 normally (after the identical-logs
+  pull), saw a launchd panic on screen, and
+  reports kernel logs still very slow once
+  the screen fills (early pre-fill lines
+  fast). Host re-pull after that boot: staged
+  + panic regions STILL byte-identical to
+  cand15 (sha c6842bb8/f2392d46) - write_logs
+  to the boot partition did not happen for
+  that boot (skipped or reset before return);
+  partition-log capture is unreliable, screen
+  report is the evidence. Boot partition
+  re-verified cand18 43aa2bc4 at pull time.
+- CAND18 DISPLAY POST-MORTEM (2026-12-10, host
+  object disassembly): initialize_screen is
+  passed flags 0x12 (VM_WIMG_INNERWBACK) in
+  the object; early io_map path and late
+  pmap_map wimg switch both handle it
+  (PMAP_MAP_BD_WRITEBACK case -> attrindx 0 +
+  SH_INNER, mov 0x300 in pmap.o); dc cvac
+  present in video_console.o; later PE passes
+  use NULL info and keep vinfo. So the
+  cacheable mapping itself is in effect, yet
+  post-fill lines stayed slow: the remaining
+  per-line costs were the full-region dc
+  civac sweep before each scroll copy and a
+  dsb sy per painted character.
+- CAND19 built (2026-12-10): kernel-only vs
+  cand18 (loader e082e1bc..., ramdisk17,
+  cmdline/identity same; payload a71-12
+  ff3c39bc...). Kernel 405362da... EXIT=0:
+  vc_scroll_up/down no longer dc civac the
+  region before copying (vc ops are the only
+  writers through the mapping in boot, lines
+  already coherent; clean-after-copy kept so
+  the panel sees fresh DRAM), vc_fb_clean_cell
+  drops its per-char dsb sy (scroll clean
+  follows every filled line). Settled into
+  0002-platform-arm64.patch (hakios export).
+  boot-phoenix19.img sha256
+  0b266fe15907bdf479ae1a6e1d4443a1b5ff5185a1c
+  bf01b0ede31a6f2990bcd (8558592 B), SimpleFb
+  FD c7a3a013... Verify: bootimg ok, payload
+  ok, independent parse ALL EXACT. NOT
+  flashed: awaiting explicit user go for
+  0b266fe1 exact sha. Expected: kernel scroll
+  lines at early-line speed; launchd panic
+  text still to capture (partition log write
+  unreliable - screen report needed).
