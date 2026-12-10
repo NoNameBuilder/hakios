@@ -24,6 +24,41 @@ console_attribute(uint64_t attribute)
 	}
 }
 
+/* The firmware's text console starts in its spec mode (80x25, or 80x50 where
+ * that fits), centered in a small patch of a phone-class screen; the largest
+ * mode it offers is the full screen. Pick it once, here, so everything the
+ * loader (and a returned kernel log) prints fills the display. */
+struct text_out_mode {
+	uint32_t max_mode, mode;
+};
+
+static void
+console_fullscreen(void)
+{
+	struct text_out_mode *mode;
+	uint64_t best = 0, best_area = 0;
+
+	if (ST->con_out == NULL || ST->con_out->query_mode == NULL || ST->con_out->set_mode == NULL ||
+	    ST->con_out->mode == NULL) {
+		return;
+	}
+	mode = (struct text_out_mode *)ST->con_out->mode;
+	for (uint64_t m = 0; m <= mode->max_mode; m++) {
+		uint64_t cols = 0, rows = 0;
+
+		if (EFI_ERROR(ST->con_out->query_mode(ST->con_out, m, &cols, &rows))) {
+			continue;
+		}
+		if (cols * rows > best_area) {
+			best_area = cols * rows;
+			best = m;
+		}
+	}
+	if (best_area != 0 && best != mode->mode) {
+		ST->con_out->set_mode(ST->con_out, best);
+	}
+}
+
 /* SCREEN is defined in src/window.c (included after this part) and set from
  * GOP in loader.c; an extern redeclaration is a different anonymous type, so
  * alias this name onto its storage instead. */
@@ -49,13 +84,10 @@ console_clear(void)
 static void
 console_banner(void)
 {
+	console_fullscreen();
 	console_clear();
-	console_attribute(EFI_TEXT_ATTRIBUTE(EFI_TEXT_LIGHTCYAN, EFI_TEXT_BLACK));
-	print("+--------------------------------------------------+\n");
 	console_attribute(EFI_TEXT_ATTRIBUTE(EFI_TEXT_YELLOW, EFI_TEXT_BLACK));
-	print("|  HakiOS                                          |\n");
-	console_attribute(EFI_TEXT_ATTRIBUTE(EFI_TEXT_LIGHTCYAN, EFI_TEXT_BLACK));
-	print("+--------------------------------------------------+\n");
+	print("HakiOS\n");
 	console_attribute(EFI_TEXT_ATTRIBUTE(EFI_TEXT_LIGHTGRAY, EFI_TEXT_BLACK));
 	print("  Open XNU boot environment  /  POCO X5 Pro\n\n");
 }
