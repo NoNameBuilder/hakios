@@ -7988,3 +7988,26 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   88ABF42E (nothing to add). Post-Display
   sequence carries no unaccounted entry that
   could hang before BDS/HakiShim.
+- DISPLAYDXE VARIABLE PATH traced (llvm-objdump
+  full disasm): FUN_b12c GetVariable wrapper =
+  null checks, ONE synchronous call via
+  [gBS+0x48], status vs 0 / EFI_NOT_FOUND
+  (0x8000<<48|14) -> return status; other errors
+  print + return same status. FUN_b1e0
+  SetVariable wrapper identical shape: ONE call
+  via [gBS+0x58], cbz success return, error
+  print + return. MDP callback FUN_f978: calls
+  FUN_b12c once @0xf9c0; ANY nonzero status
+  (incl NOT_FOUND from absent DisplayPanel-
+  Configuration variable) -> print @0xf9dc only,
+  falls through to string build @0xf9e0. Loops
+  bounded: inner cmp x26,#3 @0xfa54, outer
+  cmp x19,#2 @0xfa8c. SetVariable @0xfac4
+  nonzero -> print @0xfae0 only, canary check,
+  return. Callback invocation sites 0x73bc /
+  0x73d8 in FUN_74ac tail: cbz null slot ->
+  return status; blr; nonzero -> print ->
+  epilogue return. No retry, no loop at either
+  site. Generic-vs-Qcom VariableDxe store
+  difference in cand9 therefore cannot hang
+  DisplayDxe entry; worst case is a print.
