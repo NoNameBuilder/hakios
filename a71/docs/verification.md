@@ -10586,3 +10586,11 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   lines (freeze after "-> firmware" = SMC never
   returns; "returned" line = hang after SMC),
   cpu registered lines, how far boot reaches.
+- CAND34 OUTCOME (2026-12-10, user report): screen
+  frozen after psci CPU_ON "-> firmware" line, no
+  "returned" line ever. H1 CONFIRMED: SMC CPU_ON
+  to phys 0x600 never returns (or returned-printf
+  wedged instantly; SMC hang primary). Next:
+  cand37 diagnostic - AFFINITY_INFO + VERSION
+  screen prints before CPU_ON (off-state of core6
+  + kernel SMC conduit sanity in one boot).
