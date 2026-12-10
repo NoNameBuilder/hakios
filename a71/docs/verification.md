@@ -10348,3 +10348,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   container all files same except demo plist
   (/dev/null x2). Harness payload/bootimg ok
   rerun. Ready for user go on e46959bc.
+- CAND30 built (2026-12-10, preparation): cand29
+  + cmdline fb_direct=1 (229 B). Payload a71-22
+  sha 0614d39a... only cmdline changed vs a71-21
+  (ramdisk abb3d0e4 kept). boot-phoenix30.img
+  sha256 2d8b31417b7d9a1ea88e6102ef207fe299e38
+  209fab5635ff21cef3168ced198 (8558592 B). Verify
+  payload ok, bootimg ok. NOT flashed: combined
+  safe test (console routing + fb_direct +
+  timing) for user go on 2d8b3141 exact sha.
