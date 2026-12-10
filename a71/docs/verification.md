@@ -8473,3 +8473,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   nodes feed stock kernel MDSS + dead DisplayDxe
   SetProperty path only (81a5be58); our XNU takes
   Apple DT from loader. Zero new cause.
+- SIMPLEFB-vs-CAND9 FD DELTA harness new
+  (simplefb_cand9_diff_test.py verdict ok):
+  cand9-only modules == {DisplayDxe 4138022F,
+  CPRDxe 1B52138D}; proven-simplefb-only ==
+  {DCFD1E6D SimpleFbDxe}; common modules PE32
+  normalized (COFF timestamp + RSDS GUID zeroed)
+  identical except HakiShim 64478724. First run
+  FAILed on PcdDxe 80CF7257 - investigated same
+  cycle: .text/.data/.pdata/.reloc EQ, .rdata diff
+  = exactly 8 bytes at file 0x5ef8 = RSDS PDB GUID
+  first half; harness norm bug (zeroed RSDS+6
+  instead of RSDS+4) - fixed, rerun verdict ok.
+  Delta vs device-proven FD is exactly display
+  driver swap + CPR de-apriori, nothing else.
+  Suite now 67 harnesses.
