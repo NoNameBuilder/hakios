@@ -9202,3 +9202,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   tree - wrong device, disregarded; this proof
   uses a71 soc.dtsi + boards.py directly.)
   No code change.
+- LOADER DT display props checked (host, this cycle):
+  run.c:471-476 writes display-scale/display-size
+  (identity.h values) + display-rotation 0 into
+  /chosen unconditionally. Kernel reader is only
+  MiniIOMobileFramebuffer.cpp:852-862 (grep
+  exhaustive in xnu tree, 5 hits): reads happen
+  AFTER start() early-return at :818-822
+  (v_baseaddr==0 / width==0 / height==0 /
+  depth!=32 -> false), so under cand12 zeroed
+  video block the DT props are never consumed.
+  Hypothetical video-present path also safe:
+  ownScale defaults kFBDefaultScale=3 (:849,123)
+  and is only overwritten when prop length==4
+  and value!=0 (:860-862), so the /ownScale
+  divide at :877 cannot divide by zero.
+  Show()/Panel() entry points independently
+  guarded (:3337-3339 return, :3356-3359 0x0).
+  No code change.
