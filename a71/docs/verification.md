@@ -10785,3 +10785,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   hvc in secondary_cpu_entry. delay_for_interval
   absent in psci_smp.c. Harness ok x2. Ready for
   flash on user exact-sha go.
+- CAND41 FLASHED (2026-12-10): user go, TWRP adb
+  re-verified live (RZ8N71R3BSA recovery a71,
+  transport 54; earlier empty adb listing was a
+  transient USB re-enumeration). Push sha, dd,
+  sync, readback sha identical 09c2d239... Temp
+  removed. No reboot sent. Awaiting user manual
+  reboot: AFFINITY_INFO/CPU_ON returned, stage
+  1/2/3 lines, cpu 1 registered or has-not-joined
+  or fault line, last screen line.
