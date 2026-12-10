@@ -9796,3 +9796,42 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   pull boot partition in TWRP after a cand20
   boot and read the driver's own fps/swap lines
   (show() logs frames + us-each every 5 s).
+- CAND21 built (2026-12-10): loader-only vs
+  cand20 (kernel 3f082078..., ramdisk17,
+  cmdline/identity same; payload a71-14
+  aa7fb777...). Loader rebuilt 364eccb8...
+  (94720 B): echo_kernel_log now clears the
+  screen via console_clear() before printing
+  KERNEL LOG: (hakios 5284740c). Mechanism,
+  host-proven from source: run.c prints
+  "kernel returned" (894) then write_logs
+  (916); A71 has no logdump partition, so
+  write_logs takes the bio==NULL path and
+  echoes (logstore.c:161). No clear_screen
+  anywhere after jump_to_kernel. The kernel
+  left its console glyphs in the GOP
+  framebuffer (1080x2400 at 9c000000); the
+  firmware ConOut echo draws a second text
+  layer at its own offsets over them, and its
+  scrolls pull the layers apart: the cand19
+  photo's doubled/tripled text under the
+  "kernel returned" / "KERNEL LOG:" header.
+  Not WindowServer, not the presenter: the
+  cand20 fbClean changed nothing because the
+  garble is after kernel exit. Repack:
+  tmp/work/repack21.py from a71-13 payload
+  (loader swapped, other entries byte-identical
+  asserted) + boot_image_with on boot-phoenix20
+  (front shim+SimpleFb FD c7a3a013... and stock
+  DTB byte-identical asserted on reparse).
+  boot-phoenix21.img sha256
+  b4870a0ac207a4a8d11b91e894ddf630ec47ca1fd31a
+  877554fa09e7561e3cf7 (8556544 B). Verify:
+  bootimg ok (simplefb_proven.fd), payload ok
+  (--loader explicit), independent parse ALL
+  EXACT. NOT flashed: awaiting explicit user
+  go for b4870a0a exact sha. Expected: echoed
+  kernel log single-layer and readable after
+  kernel return; kernel-console slowness
+  post-fill (cand18/cand19 report) unchanged
+  by this, still open.
