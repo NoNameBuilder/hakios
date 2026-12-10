@@ -182,6 +182,11 @@ static TUNABLE(uint32_t, gDoubleBuffer, "fb_double", 0);
  */
 static TUNABLE(uint32_t, gFbClean, "fb_clean", 1);
 /*
+ * Boot-arg fb_direct=1 (experiment): a whole frame of more than one layer is drawn straight to
+ * fBase, with no compose buffer in RAM. Off by default; see the gate in show().
+ */
+static TUNABLE(uint32_t, gDirect, "fb_direct", 0);
+/*
  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
  * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
  * to 10 (the phone, 15 October; fb_threads=1 is how it was).
@@ -2452,7 +2457,14 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			whole = whole || (dst[0] <= 0 && dst[1] <= 0 && dst[2] >= (int32_t) fWidth && dst[3] >= (int32_t) fHeight) ||
 			    (dst[2] <= 0 || dst[3] <= 0);
 		}
-		if (drawn > 1 && fComposeBuffer == NULL) {
+		/*
+		 * fb_direct (experiment, fb_direct=1): fBase is cacheable DRAM, so a whole frame (a layer
+		 * covers the screen) read back by over() and cleaned by fb_clean needs no compose RAM pass.
+		 * Only whole frames, and never with fb_diff; !whole keeps the bzero below.
+		 */
+		bool direct = gDirect != 0 && whole && !fDiff;
+
+		if (drawn > 1 && !direct && fComposeBuffer == NULL) {
 			IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut,
 			    (vm_size_t) fPanelHeight * fRowBytes, 64);
 
@@ -2464,7 +2476,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 				    (unsigned) (((size_t) fPanelHeight * fRowBytes) >> 10));
 			}
 		}
-		if (drawn > 1 && fComposeBuffer != NULL) {
+		if (drawn > 1 && !direct && fComposeBuffer != NULL) {
 			fComposing = true;
 			fBackBuffer = fComposeBuffer;
 			if (!whole) {
