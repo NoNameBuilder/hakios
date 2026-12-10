@@ -10401,3 +10401,14 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   GOP dispute resolution delegated: host
   emulation/disasm of DisplayDxe populate+
   QueryMode vs shifted-mode claim.
+- CAND32 built (2026-12-10, preparation): cand31
+  + slice A kernel c65ff20e... (hakios d1b9f5b0:
+  GDSC-on adreno.c:4356-4362, intf>31 guard +
+  SRC0_ADDR write FB). Build EXIT=0, assembled
+  copy + strings unmeasured proof. Payload
+  a71-24 sha 87124993... only kernel changed.
+  boot-phoenix32.img sha256
+  5025a53d30f7cac8478efc3c48116fb53e2f098d3d83
+  ccd2395be4d4b1f61e2 (8558592 B). Verify ok.
+  NOT flashed: expected flipping line = flush
+  bit (55) unmeasured off if GDSC gate passes.
