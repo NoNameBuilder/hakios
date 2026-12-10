@@ -315,4 +315,13 @@ dsi_dcs_words(const uint8_t *pkt, unsigned len, uint32_t words[], uint32_t *leng
  */
 bool hakios_dsi_send(const uint8_t *pkt, unsigned len, bool high_speed);
 
+/*
+ * Turn the DSI clocks off (backlight.c), once a panel driver is done with the controller: the
+ * display registers' clock and GCC's bus clock, in the reverse order dsi_reachable() turned
+ * them on, waiting at most 500 us for the first to report itself off. False when they were
+ * never mapped, or it did not report off in time (the enables stay cleared either way). Thread
+ * context only, as the send above.
+ */
+bool hakios_dsi_clocks_off(void);
+
 #endif /* _HAKIOS_BACKLIGHT_CORE_H */

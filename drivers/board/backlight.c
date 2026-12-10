@@ -245,6 +245,23 @@ bl_poke(void)
 
 static vm_offset_t dsi, gcc, dispcc;
 
+/*
+ * GCC's display bus clock, for the put-back: when dsi_reachable() finds it off and turns it on
+ * itself (the wr at its on-site below), the word as found -- enable bit clear -- is kept here and
+ * spent by hakios_dsi_clocks_off() (or by dsi_reachable()'s own put-backs, which clear the mark).
+ * Not self-enabled: the word is never put back whole, only its enable bit cleared there.
+ */
+static bool gcc_self_enabled;
+static uint32_t gcc_saved_word;
+
+static void
+hakios_dsi_gcc_mark_self_enabled(uint32_t found_word)
+{
+	/* (as on dsi_reachable()'s put-backs: the word put back has the enable bit clear) */
+	gcc_saved_word = found_word & ~CBCR_ENABLE;
+	gcc_self_enabled = true;
+}
+
 /* (each write has reached the controller before the next line runs: a command follows its payload) */
 #define HAKIOS_MMIO_SYNC
 #include "mmio.h"
@@ -271,10 +288,12 @@ dsi_reachable(bool may_enable)
 		if (!may_enable) {
 			return false;
 		}
+		hakios_dsi_gcc_mark_self_enabled(found);
 		wr(gcc + profile.gcc_disp_ahb_cbcr, found | CBCR_ENABLE);
 		delay(10000);
 		if (!(rd(gcc + profile.gcc_disp_ahb_cbcr) & CBCR_ENABLE)) {
 			wr(gcc + profile.gcc_disp_ahb_cbcr, found);
+			gcc_self_enabled = false;
 			return false;
 		}
 	}
@@ -282,6 +301,7 @@ dsi_reachable(bool may_enable)
 	if (!(rd(dispcc + profile.dispcc_core_gdscr) & GDSC_POWER_ON)) {
 		if (!(found & CBCR_ENABLE)) {
 			wr(gcc + profile.gcc_disp_ahb_cbcr, found);
+			gcc_self_enabled = false;
 		}
 		return false;
 	}
@@ -518,6 +538,51 @@ hakios_dsi_send(const uint8_t *pkt, unsigned len, bool high_speed)
 		say("backlight: dcs: command %#x NOT SENT in 20 ms\n", pkt[0]);
 	}
 	return result == 1;
+}
+
+/*
+ * The DSI clocks off, for a panel driver done with the controller: the reverse of the order
+ * dsi_reachable() turned them on -- the display registers' AHB clock (DISPCC) first, then GCC's
+ * display bus clock -- then a bounded wait for the DISPCC clock to report itself off (CBCR_OFF;
+ * camera.c's 500 us bound for its clock off, waited out with delay() as int_wait() waits here).
+ * GDSCR is not written, and the controller's CTRL is not touched: dsi_reachable() only reads
+ * GDSC_POWER_ON, and who owns collapsing or raising the display block's power domain (and the
+ * controller's enable, for a panel the firmware never lit) is DOC-SILENT -- the only GDSC-off
+ * in the tree is the camera's own domain's, in camera.c. The A71 values of these clock offsets
+ * are DOC-SILENT too: only the template SoC descriptions carry them.
+ *
+ * GCC's word is put back whole, as found, only if this driver turned it on itself (the mark at
+ * dsi_reachable()'s enable): the same put-back as that function's own early ways out. The put-back runs and
+ * the mark is spent even when the wait times out -- the enables stay cleared either way -- so a
+ * second call changes no state. False when the clocks were never mapped (no DCS backend was
+ * started), or on that timeout. Serialized with the sends on bl_dsi_lock, thread context only;
+ * uncalled until a panel driver asks.
+ */
+bool
+hakios_dsi_clocks_off(void)
+{
+	bool off = false;
+	uint32_t waited;
+
+	if (gcc == 0 || dispcc == 0) {
+		return false;
+	}
+	lck_mtx_lock(&bl_dsi_lock);
+	wr(dispcc + profile.dispcc_ahb_cbcr, rd(dispcc + profile.dispcc_ahb_cbcr) & ~CBCR_ENABLE);
+	wr(gcc + profile.gcc_disp_ahb_cbcr, rd(gcc + profile.gcc_disp_ahb_cbcr) & ~CBCR_ENABLE);
+	for (waited = 0; waited <= 500; waited += 10) {
+		if (rd(dispcc + profile.dispcc_ahb_cbcr) & CBCR_OFF) {
+			off = true;
+			break;
+		}
+		delay(10);
+	}
+	if (gcc_self_enabled) {
+		wr(gcc + profile.gcc_disp_ahb_cbcr, gcc_saved_word);
+		gcc_self_enabled = false;
+	}
+	lck_mtx_unlock(&bl_dsi_lock);
+	return off;
 }
 
 /* ---- the light, followed ------------------------------------------------------------------------- */
