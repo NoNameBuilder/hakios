@@ -10134,3 +10134,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   bool race cosmetic). No blocker to cand26.
   Cand27 fb_direct=1 cmdline variant build
   delegated as preparation only.
+- CAND26 INDEPENDENT IMAGE AUDIT (2026-12-10,
+  general subagent, host-only): YES = cand25 +
+  kernel-only swap (+192 B). Front/FD and DTB
+  byte-identical, loader/cmdline/identity/
+  ramdisk identical, kernel26 strings:
+  scrolltiming x1, fb_direct x1 (absent in
+  cand25 kernel), fb_threads/fb_filter x1.
+  Harness payload ok, bootimg ok (rerun).
+  Ready for user go on e218f0a3 exact sha.
