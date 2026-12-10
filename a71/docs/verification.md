@@ -9142,3 +9142,16 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Joins *_audit_test.py glob (suite becomes 71).
   EXPECTED boot-chain byte equality, not new proof
   of runtime behaviour. No code change.
+- RUN.C guard block re-read fresh (run.c:263-300):
+  ba memset whole page (:264) before any fill, so
+  skipped video block is zeroed by construction.
+  console_scale (:298, width>=1000 -> 3) sits
+  INSIDE the stride guard - under cand12 stride 0
+  the whole block incl v_depth is skipped, scale
+  never computed. Exhaustive SCREEN consumer grep
+  over loader sources: run.c (guarded), loader.c
+  fill/print only, ramfb.c (QEMU-only path, sets
+  own stride), commands.c 7 uses (prior cycle
+  bounded no-ops under stride 0), othercore.c:262
+  comment only. No other stride-0 consumer.
+  No code change.
