@@ -69,7 +69,7 @@ static uint64_t kernel_part_at, kernel_part_len;
 static void
 compose_logs(const char *klog, uint64_t klog_len)
 {
-	static const char sep[] = "\n== KERNEL LOG ==\n", end[] = "\n== END OF LOG ==\n";
+	static const char sep[] = "\nKERNEL LOG:\n", end[] = "\nEND OF LOG:\n";
 	uint64_t n = log_len;
 
 	staged_data = out_buf;
@@ -120,11 +120,11 @@ echo_kernel_log(const char *klog, uint64_t klog_len)
 	if (klog == NULL) {
 		return;
 	}
-	print("\n== KERNEL LOG ==\n");
+	print("\nKERNEL LOG:\n");
 	for (uint64_t i = 0; i < klog_len && i < sizeof(out_buf); i++) {      /* (as much as is staged, no more) */
 		put_char(klog[i]);
 	}
-	print("\n== END OF LOG ==\n");
+	print("\nEND OF LOG:\n");
 	log_len = (uint32_t)saved_len;	/* the echo is screen-only: the kernel text is not loader log */
 }
 

@@ -207,7 +207,7 @@ flash_root(const char *dev)
 	ssize_t n;
 	int fd, ok, apps = 0, bound = 0;
 
-	printf("\n-- the Darwin root volume on /dev/%s as the root --\n", dev);
+	printf("\nthe Darwin root volume on /dev/%s as the root:\n", dev);
 	if (strlen(dev) + strlen("/dev/") >= sizeof(devpath)) {
 		/* (the boot argument is up to 127 characters: one that a device's name cannot be is not copied over the stack) */
 		check(0, "the root_apfs= device's name is longer than a device's");
@@ -463,7 +463,7 @@ test_files(void)
 	unsigned long done;
 	unsigned char *map;
 
-	printf("\n-- read-only filesystem --\n");
+	printf("\nread-only filesystem:\n");
 	check(list_tree(*base ? base : "/", 3) >= 8, "walk our image (readdir, lstat, readlink)");
 	check(stat("/usr/lib/dyld", &st) != 0 || st.st_size > 100000, "the system image has the dynamic linker");
 
@@ -519,7 +519,7 @@ test_memory(void)
 	unsigned long *mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	int good = mem != MAP_FAILED;
 
-	printf("\n-- memory --\n");
+	printf("\nmemory:\n");
 	for (size_t off = 0; good && off < size; off += step) {
 		mem[off / sizeof(*mem)] = off ^ 0x5a5a5a5a5a5a5a5aUL;
 	}
@@ -541,7 +541,7 @@ test_processes(void)
 	pid_t pid;
 
 	strcpy(program, in_image("/bin/child"));
-	printf("\n-- processes --\n");
+	printf("\nprocesses:\n");
 	pid = fork();
 	if (pid == 0) {
 		execve(argv[0], argv, envp);
@@ -585,7 +585,7 @@ test_dynamic(void)
 	if (stat(argv[0], &st) != 0 || stat("/usr/lib/dyld", &st) != 0) {
 		return;
 	}
-	printf("\n-- dynamic linking --\n");
+	printf("\ndynamic linking:\n");
 	pid = fork();
 	if (pid == 0) {
 		execve(argv[0], argv, envp);
@@ -1206,7 +1206,7 @@ mount_var_apfs(void)
 		return 0;
 	}
 	if (mount("apfs", "/private/var", 0, (void *)(VAR_APFS_DEV ",rw")) != 0) {
-		printf("  mount %s on /private/var read-write: %s -- a memory filesystem instead\n", VAR_APFS_DEV, strerror(errno));
+		printf("  mount %s on /private/var read-write: %s (memory filesystem instead)\n", VAR_APFS_DEV, strerror(errno));
 		return 0;
 	}
 	var_is_apfs = 1;
@@ -1223,7 +1223,7 @@ mount_writable(void)
 	const char *jb;
 	struct stat st;
 
-	printf("\n-- writable filesystem --\n");
+	printf("\nwritable filesystem:\n");
 	if (mount_var_apfs()) {
 		ok = 1;
 		check(ok, "mount the data volume (APFS on the flash, read-write) on /private/var");
@@ -1546,7 +1546,7 @@ restore_var(void)
 	struct stat st;
 
 	if (var_is_apfs && stat(VAR_APFS_MOVED, &st) == 0) {
-		printf("\n-- the data volume: on the flash (APFS), as the last boot left it --\n");
+		printf("\nthe data volume: on the flash (APFS), as the last boot left it:\n");
 		/*
 		 * ...but for MobileGestalt's cache of its answers, which it makes again when it is missing: the store never
 		 * kept it (var_store.c's SKIP), since here the hardware is what the boot-args say it is -- a boot with cam=5
@@ -1562,13 +1562,13 @@ restore_var(void)
 	if (wanted != NULL && strcmp(wanted, "new") == 0) {
 		/* var_store=new: begun anew, the store not read -- what another system left in it (iOS 16.5's data
 		 * volume under iOS 27 has its data migrator run instead of SpringBoard) -- and saved at the end as with 1 */
-		printf("\n-- the data volume: a new one (var_store=new), the store not read --\n");
+		printf("\nthe data volume: a new one (var_store=new), the store not read:\n");
 		goto moved;
 	}
 	if (wanted == NULL || strcmp(wanted, "1") != 0) {
 		goto moved;
 	}
-	printf("\n-- the data volume of the last boot --\n");
+	printf("\nthe data volume of the last boot:\n");
 	argv[0] = (char *)in_image("/bin/var_store");
 	argv[1] = (char *)"load";
 	argv[2] = NULL;
@@ -2069,7 +2069,7 @@ test_writable(void)
 	if (mkdir("/tmp/t", 0755) != 0) {
 		return;         /* no writable filesystem in this configuration */
 	}
-	printf("\n-- writing files --\n");
+	printf("\nwriting files:\n");
 
 	fd = open("/tmp/t/file", O_RDWR | O_CREAT | O_EXCL, 0644);
 	good = fd >= 0;
@@ -2352,7 +2352,7 @@ run_rc(const char *path)
 		return;
 	}
 
-	printf("\n=== %s ===\n", path);
+	printf("\n%s:\n", path);
 	for (char *line = script; *line;) {
 		char *end = strchr(line, '\n');
 
@@ -2376,7 +2376,7 @@ test_devices(void)
 	unsigned sum = 0;
 	int fd, good;
 
-	printf("\n-- devices --\n");
+	printf("\ndevices:\n");
 	check(list_tree("/dev", 0) > 3, "devfs is mounted on /dev");
 
 	fd = open("/dev/zero", O_RDONLY, 0);
@@ -2411,7 +2411,7 @@ test_time(void)
 	struct timeval before = { 0 }, after = { 0 };
 	long elapsed;
 
-	printf("\n-- time --\n");
+	printf("\ntime:\n");
 	gettimeofday(&before, NULL);
 	usleep(200000);
 	gettimeofday(&after, NULL);
@@ -2511,7 +2511,7 @@ main(int argc, char **argv, char **envp)
 		return 0;
 	}
 
-	printf("\n=== init: process %d, started as %s ===\n", getpid(), argc > 0 ? argv[0] : "?");
+	printf("\ninit: process %d, started as %s\n", getpid(), argc > 0 ? argv[0] : "?");
 	{
 		const char *dev = boot_arg("root_apfs");
 
@@ -2535,13 +2535,13 @@ main(int argc, char **argv, char **envp)
 	test_devices();
 	test_time();
 
-	printf("\n=== %d checks, %d failed ===\n", checks, failures);
+	printf("\n%d checks, %d failed\n", checks, failures);
 	/* daemons that do not run as root get the console as their standard error too */
 	chmod("/dev/console", 0666);
 	configure_inject();
 	configure_vnodes();
 	run_rc(in_image("/etc/rc"));
-	printf("\n=== init: done ===\n");
+	printf("\ninit: done\n");
 	reboot(RB_HALT);
 	return failures != 0;
 }

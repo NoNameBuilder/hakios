@@ -457,7 +457,7 @@ log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 static void
 compose_live_log(const struct kernel_live *live, uint64_t slide)
 {
-	static const char sep[] = "\n== KERNEL LOG (the kernel is still running) ==\n";
+	static const char sep[] = "\nKERNEL LOG (the kernel is still running):\n";
 	const char *log = (const char *)(live->log + slide);
 	uint32_t len = 0, ring_at = 0;
 	int wrapped = 0, believable = kernel_log_believable(live, slide);
