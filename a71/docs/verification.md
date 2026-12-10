@@ -8011,3 +8011,39 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   site. Generic-vs-Qcom VariableDxe store
   difference in cand9 therefore cannot hang
   DisplayDxe entry; worst case is a print.
+- AFTERCONSOLE / BOOT-GRAPHICS PATH audited in
+  full source: BootManager.c (245 lines, read
+  whole), DeviceBootManagerLib.c (307, whole),
+  BootGraphicsLib.c (231, whole),
+  BootGraphicsProvider.c (38, whole).
+  PlatformBootManagerAfterConsole: PostGopSetup
+  (HandleProtocol ConsoleOutHandle GOP; on
+  EFI_UNSUPPORTED LocateProtocol + install onto
+  ConsoleOutHandle; other errors return NULL),
+  DisplayBootGraphic(BG_SYSTEM_LOGO),
+  RegisterKeyCallback, DeviceBootManager-
+  AfterConsole (returns NULL). No wait loop, no
+  key read; EnterBootManager flag checked once
+  in PriorityBoot (documented held-VolUp
+  MenuApp residual only). DisplayBootGraphic:
+  EnableCursor, optional VideoFill SKIPPED on
+  first call (PcdPostBackgroundColoringSkipCount
+  default 1, MsGraphicsPkg.dec:185, decremented
+  to 0), DisplayDeviceState, GetBootGraphic
+  (static table scan + GetSectionFromAnyFv),
+  TranslateBmpToGopBlt (BmpSupportLib loops
+  bounded by BMP PixelHeight/PixelWidth,
+  BmpSupportLib.c:344,568), one BufferToVideo
+  Blt bounded by logo Width*Height, BootLogo2
+  SetBootLogo only if protocol located (GUID
+  bytes: cand9 FV 4 hits vs stock 0 - generic
+  LogoDxe pair ours-only, worst case bounded
+  copy). ColorBarDisplayDeviceStateLib loop:
+  while over static mSupportedNotifications,
+  pointer incremented every iteration, exits at
+  DEVICE_STATE_MAX. DeviceBootManagerBefore-
+  Console loops bounded by BootOrder size /
+  first-free Boot#### scan. No GOP-dependent
+  unbounded wait exists in BDS platform hooks;
+  same BootManagerLib ran in device-proven
+  SimpleFb boots.
