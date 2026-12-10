@@ -10462,3 +10462,21 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Device: cand32 hung at cpus=8 bring-up, no adb
   in hung boot. Recovery: manual TWRP + cand30
   reflash on exact-sha go. SMP audit delegated.
+- CAND32 SMP HANG - HOST CHAIN (2026-12-10, parent
+  inline audit): GenericARMCPU::start prints at
+  registration; DT order = boot core first
+  (run.c:630-661: 7,6,5,4,3,2,1), so cpu0 line
+  first, hang inside NEXT nub registration:
+  ml_processor_register (machine_routines.c:1843)
+  -> processor_boot -> psci_smp_start_cpu(1)
+  -> SMC CPU_ON phys 0x600 to loader trampoline
+  secondary_cpu_entry (othercore.c:48-127).
+  MPIDR packing OK: loader+DT use Aff1 numbering
+  (boot phys 0x700 proven), start.s compare
+  MPIDR&0xFFFFFF matches. psci wait has 5s
+  timeout+printf (psci_smp.c:287-320): no print
+  on screen => SMC CPU_ON itself likely never
+  returns under Gunyah, or secondary spins in
+  trampoline/kernel-entry before RUNNING stage.
+  Next isolation: cpus=2 candidate (only phys6
+  secondary) after SMP subagent audit lands.
