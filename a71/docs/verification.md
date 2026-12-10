@@ -9781,3 +9781,18 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   (fb_clean sweep in show()). Outcome pending
   user manual reboot: driver text speed, no
   ghosting, launchd panic text.
+- CAND20 USER REPORT (2026-12-10): "you fixed
+  absolutely nothing" - screen unchanged after
+  cand20 boot. Host post-mortem: A71 board.dts
+  has flip-region but no scanout-pipe/ctl0, so
+  flipping is off in flipStart and the sweep
+  should run on every show(); gpu=0 makes
+  MiniIOSurfaceDrawn return at once (BoardGPU),
+  so the SWAP_GPU_MS wait is not it either.
+  cmdline carries cpus=1: only one CPU runs, so
+  the window server's software rendering (gpu=0)
+  may itself swap at ~1 fps and the presenter
+  was never the bottleneck. Unproven. Next:
+  pull boot partition in TWRP after a cand20
+  boot and read the driver's own fps/swap lines
+  (show() logs frames + us-each every 5 s).
