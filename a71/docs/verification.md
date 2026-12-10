@@ -7261,3 +7261,15 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   check, idx clamped <0x1F0000, bounded clean loop.
   No defect found; assembled bin prefix-matches cand9
   inner (cycle 27).
+- MKBOOT.PY PACK() FULL RE-READ (139 lines) vs measured
+  cand9: asserts len(FD)==fd_size, shim ARMd magic at 56,
+  (text_offset,image_size)@+8 == (fd_base,fd_size), XNUP
+  magic + size word == len-8, len <= PAYLOAD_MAX-0x1000.
+  blob = shim+FD+payload padded to 16 (464+3145728+
+  26909480 -> +8 zeros = inner 30055680 measured), gzip
+  level 6 mtime=0 (cand9 gzip header bytes 4-7 zero,
+  deterministic), DTB appended after gzip stream inside
+  kernel field, header_version=1 measured at img+40,
+  kernel_addr 0x10008000, ramdisk dummy 5 B. v2-only
+  dtb_addr field correctly absent. No defect; packer
+  contract matches BootShim.S consumption exactly.
