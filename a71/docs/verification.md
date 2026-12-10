@@ -10630,3 +10630,12 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   trampoline suspect. Next: cand38 direct kernel
   entry test (skip loader trampoline, CPU_ON to
   LowResetVectorBase ctx 0), prepared host-side.
+- CAND38 built (2026-12-10, preparation): cand37
+  payload (cpus=2) + kernel 49f67332... (loader
+  trampoline bypassed: secondary-entry forced 0,
+  CPU_ON direct to LowResetVectorBase ctx 0).
+  Only kernel entry changed. Image sha256
+  63fb1ed0447f80536a27e98c8942649cc7579462665c55149921dc9e23ff19be
+  Payload a71-30 8171d5bd... Verify ok x2.
+  Device already in TWRP (adb confirmed). Audit
+  delegated; flash on exact-sha go after YES.
