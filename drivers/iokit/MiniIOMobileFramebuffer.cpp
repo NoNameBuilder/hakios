@@ -173,6 +173,15 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 0);
  */
 static TUNABLE(uint32_t, gDoubleBuffer, "fb_double", 0);
 /*
+ * Boot-arg fb_clean=0: turn off the cache clean after a frame is written to the boot framebuffer.
+ * That framebuffer is normal DRAM mapped cacheable inner-write-back (initialize_screen), and the
+ * panel reads DRAM: lines this driver leaves dirty reach it only as the cache evicts them, a
+ * ~1 fps smear with the kernel text console's already-cleaned text showing through (Galaxy A71,
+ * cand19). The text console cleans its own writes; the presenter must clean its. On by default.
+ * ponytail: a whole-frame sweep per swap; track the written rows instead if profiling ever shows it.
+ */
+static TUNABLE(uint32_t, gFbClean, "fb_clean", 1);
+/*
  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
  * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
  * to 10 (the phone, 15 October; fb_threads=1 is how it was).
@@ -446,6 +455,21 @@ dimPixel(uint32_t pixel, uint32_t dim)
 	uint32_t ga = (((pixel >> 8) & 0x00ff00ffu) * dim) & 0xff00ff00u;
 
 	return rb | ga;
+}
+
+/* The boot framebuffer, written above, out of the caches to the memory the panel reads (fb_clean). */
+static void
+fbClean(const uint8_t * base, size_t bytes)
+{
+#if defined(__arm64__) || defined(__aarch64__)
+	for (uintptr_t line = (uintptr_t) base & ~(uintptr_t) 63; line < (uintptr_t) base + bytes; line += 64) {
+		__asm__ volatile ("dc cvac, %0" : : "r" (line) : "memory");
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+#else
+	(void) base;
+	(void) bytes;
+#endif
 }
 
 /* Rows from the copy in memory to the panel: as they are, or darkened (aligned 32-bit stores only). */
@@ -2564,6 +2588,11 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	composed = mach_absolute_time();
 	if (scanned == NULL) {
 		copyBackBuffer();
+		/* (the boot framebuffer's lines out to DRAM before the panel reads them: fb_clean;
+		 * flipping's own buffers are write-combine mapped, already visible to the pipe) */
+		if (gFbClean != 0 && (flipTo == FLIP_NONE || flipTo == 0)) {
+			fbClean(fBase, (size_t) fPanelHeight * fRowBytes);
+		}
 	}
 	if (fComposing) {
 		fBackBuffer = NULL;
