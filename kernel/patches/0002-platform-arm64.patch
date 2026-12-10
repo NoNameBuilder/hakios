@@ -2156,7 +2156,35 @@ diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
 diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
 --- a/osfmk/console/video_console.c
 +++ b/osfmk/console/video_console.c
-@@ -1015,11 +1015,29 @@ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
+@@ -1008,6 +1008,27 @@ gc_reset_vt100(void)
+ 	gc_update_color(COLOR_FOREGROUND, TRUE);
+ }
+ 
++/* hakios diagnostic: which gc_scroll_up path runs on this hardware, and what
++ * the pixel copy vs the post-copy clean cost per scrolled line, in generic
++ * timer ticks. Printed every 60 pixel scrolls; vc_t_printing keeps the
++ * print's own scrolls out of the numbers and out of recursion. Remove once
++ * the post-fill scroll cost is explained. */
++static uint64_t vc_t_copy, vc_t_clean;
++static uint32_t vc_t_count, vc_t_branch[3];
++static boolean_t vc_t_printing;
++
++static inline uint64_t
++vc_t_now(void)
++{
++	uint64_t v;
++#if defined(__arm64__)
++	__asm__ volatile ("mrs %0, cntpct_el0" : "=r" (v));
++#else
++	v = 0;
++#endif
++	return v;
++}
++
+ static void
+ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
+ {
+@@ -1015,11 +1036,29 @@ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
  		return;
  	}
  
@@ -2186,34 +2214,6 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  		jump = num * gc_buffer_columns;
  
  		for (row = bottom - 1; row >= top + num; row--) {
-@@ -1102,6 +1120,27 @@ gc_scroll_down(int num, unsigned int top, unsigned int bottom)
- 	}
- }
- 
-+/* hakios diagnostic: which gc_scroll_up path runs on this hardware, and what
-+ * the pixel copy vs the post-copy clean cost per scrolled line, in generic
-+ * timer ticks. Printed every 60 pixel scrolls; vc_t_printing keeps the
-+ * print's own scrolls out of the numbers and out of recursion. Remove once
-+ * the post-fill scroll cost is explained. */
-+static uint64_t vc_t_copy, vc_t_clean;
-+static uint32_t vc_t_count, vc_t_branch[3];
-+static boolean_t vc_t_printing;
-+
-+static inline uint64_t
-+vc_t_now(void)
-+{
-+	uint64_t v;
-+#if defined(__arm64__)
-+	__asm__ volatile ("mrs %0, cntpct_el0" : "=r" (v));
-+#else
-+	v = 0;
-+#endif
-+	return v;
-+}
-+
- static void
- gc_scroll_up(int num, unsigned int top, unsigned int bottom)
- {
 @@ -1109,11 +1148,32 @@ gc_scroll_up(int num, unsigned int top, unsigned int bottom)
  		return;
  	}
