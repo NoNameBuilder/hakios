@@ -175,6 +175,7 @@ psci_smp_init(void)
 
 		if (found && size == sizeof(uint64_t)) {
 			memcpy(&psci_smp_loader_entry, prop, sizeof(psci_smp_loader_entry));
+			psci_smp_loader_entry = 0;  /* diagnostic: direct-entry test */
 		}
 		snprintf(line, sizeof(line), "hakios: psci_smp_init: secondary-entry %s, size %u, 0x%llx\n",
 		    found ? "found" : "not found", found ? size : 0, psci_smp_loader_entry);
