@@ -532,9 +532,14 @@ gic_v3_irq_cpu_init(void)
 
 	uint32_t waker = gic_read32(gicr + GICR_WAKER);
 	if (waker & (GICR_WAKER_PROCSLEEP | GICR_WAKER_CHILDASLEEP)) {
+		uint32_t tries = 0;
+
 		gic_write32(gicr + GICR_WAKER, waker & ~GICR_WAKER_PROCSLEEP);
-		while (gic_read32(gicr + GICR_WAKER) & GICR_WAKER_CHILDASLEEP) {
-			/* spin until the redistributor is awake */
+		while ((gic_read32(gicr + GICR_WAKER) & GICR_WAKER_CHILDASLEEP) && tries < 1000000u) {
+			tries++;
+		}
+		if (gic_read32(gicr + GICR_WAKER) & GICR_WAKER_CHILDASLEEP) {
+			kprintf("gic: cpu %d redistributor wake timeout\n", cpu);
 		}
 	}
 

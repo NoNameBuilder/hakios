@@ -292,8 +292,13 @@ psci_smp_start_cpu(int cpu)
 	}
 
 	clock_interval_to_deadline(PSCI_SMP_START_SECONDS, NSEC_PER_SEC, &deadline);
+	uint32_t last_stage = 0;
 	do {
 		stage = os_atomic_load(&psci_smp_cpu_stage[cpu], acquire);
+		if (stage != last_stage) {
+			last_stage = stage;
+			printf("psci: cpu %d stage %u\n", cpu, stage);
+		}
 		if (stage >= PSCI_SMP_CPU_RUNNING) {
 			return KERN_SUCCESS;
 		}
