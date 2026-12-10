@@ -9397,3 +9397,13 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   NOT flashed: standing exact-sha go rule +
   ban-lift scope still honored - flash only on
   explicit user go for f190ee5c... exact sha.
+- STALE BAN REMINDER corrected (2026-12-10):
+  5-min automation fired pre-Phoenix ban text.
+  Current state: user Phoenix directive after
+  ban -> cand13 f190ee5c... built+verified
+  (devices 365a197c), NOT flashed, ban stands
+  until explicit go for exact sha. Automation
+  aut_26024837b001i0UogXQray3RBJ replaced by
+  aut_260293e4b001wsM0YECvPlzB1n active every
+  5 min Europe/Chisinau with Phoenix/cand13
+  state. Host-side only, device untouched.
