@@ -9302,3 +9302,19 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   *_audit_test.py incl new cand12_bootimg +
   5 diff harnesses). Both repos clean. Cand12
   NOT flashed, awaiting explicit user go.
+- PE CONSOLE CREATE traced (host, this cycle):
+  PE_init_platform copies boot_args Video to
+  PE_state.video (pe_init.c:464-474); cand12
+  zeroed block gives depth 0, rotate (0)%4=0,
+  scale ((0>>shift)&mask)+1=1, display 0 - all
+  arithmetic safe. PE_create_console (:562-575):
+  check_for_panic_log does NOT touch VRAM here -
+  it maps DT pram/reg + embedded-panic-log-size
+  (loader emits both, run.c:526,621-624,
+  PANIC_LOG_BASE top of DRAM, 0x80000) and
+  zeroes bounded 512K (:227-229), early-return
+  if either prop missing (:159-173). v_display=0
+  -> kPETextMode -> default case -> same
+  initialize_screen no-video branch (:278-280).
+  PE_init_iokit scale read (:326) = 1. No code
+  change.
