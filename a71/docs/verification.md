@@ -8488,3 +8488,34 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   Delta vs device-proven FD is exactly display
   driver swap + CPR de-apriori, nothing else.
   Suite now 67 harnesses.
+- HAKISHIM PE32 cand9-vs-provenSimpleFb measured:
+  both 54784B, .data EQ, .text 8227B diff (first
+  @0x61), .rdata 3816B diff, .pdata 49B diff -
+  source evolved between builds (57eaf34a fallback
+  fix etc), re-audited clean 5603ab80; shim path
+  used from boot.img is PayloadFromShim unchanged
+  semantics. Expected delta, not a suspect.
+- FULL APRIORI DIFF stock(73) vs cand9(71) re-run
+  this cycle (UI names measured): stock-only 17 =
+  FvSimpleFileSystem 907125C0, Qcom VariableDxe
+  2B0ECDCE, QcomWDogDxe 040E1E61, ResetRuntimeDxe
+  3AE17DB7, ASN1X509 C2F9A4F5, SecRSA 32C71E68,
+  VerifiedBoot A25F5839, EmbeddedMonotonicCounter
+  stock-GUID 37795BA0, FontDxe ED15FFD5, QcomBds
+  5A50AA81, Ccic BFAB1BE9, Muic 7473E9BD, RidAdc
+  2CC73155, Chg 3C7596FA, GpioExp C709A5A6, dead
+  88ABF42E, SimpleTextInOutSerial stock-GUID
+  857A8741 - all module-absent in cand9 FV, all
+  replaced by generic EDK2 equivalents or proven
+  unnecessary in SimpleFb boots (identical apriori
+  set in proven FD per simplefb_cand9_diff_test).
+  cand9-only 15 = PcdDxe idx1, VariableRuntimeDxe,
+  ResetSystemRuntimeDxe, SecurityStubDxe (module
+  in stock FV, depex-dispatched there), Monotonic
+  Counter variant FCABE6A7, generic BdsDxe,
+  Vib/UsbMsd/UsbDevice/Limits/DDRInfo (modules in
+  stock FV, depex there), UsbBus/Kb/MassStorage,
+  SimpleTextInOutSerial variant 6696936D. Every
+  cand9 apriori GUID has a module in cand9 FV;
+  zero dead entries ours (stock has 1 dead).
+  No new delta vs prior records 68b638d1/83e5c885.
