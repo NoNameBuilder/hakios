@@ -7846,3 +7846,17 @@ Residual risks (need first flashed bootlog; explicitly not flashed here):
   entries (EnvDxe idx1/2, ULogDxe 15/16,
   ShmBridgeDxe 21/22 stock/cand9) cannot deadwait
   in own code; their PE32 identical stock.
+- TZDXE CENSUS (11934 insns, 133 backedges): 46
+  cmp-imm, 22 cmp-reg, 3 test-and, 2 subs-counter;
+  56 plain-b joins - ZERO conditional without
+  counter. SDCCDXE CENSUS (21582 insns, 269
+  backedges): 101 cmp-imm, 35 cmp-reg, 16
+  test-and, 16 subs-counter; 94 plain-b joins -
+  ZERO conditional without counter. UFSDXE CENSUS
+  (22933 insns, 276 backedges): 91 cmp-imm, 32
+  cmp-reg, 3 test-and, 21 subs-counter; 115
+  plain-b joins - ZERO conditional without
+  counter. Pre-Display entries TzDxe (22/23+30),
+  SdccDxe (27), UFSDxe (28) stock/cand9 cannot
+  deadwait in own code; PE32 identical stock,
+  UFS device-proven in SimpleFb boots.
