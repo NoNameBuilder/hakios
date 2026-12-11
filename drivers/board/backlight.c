@@ -225,11 +225,20 @@ bl_poke(void)
 #define   DMA_CTRL_LOW_POWER            (1u << 26)
 #define   DMA_CTRL_BROADCAST            (3u << 30)
 #define DSI_DMA_CMD_LENGTH              0x04c
+#define DSI_ACK_ERR_STATUS              0x068
+#define DSI_RDBK_DATA0                  0x06c
+#define DSI_RDBK_DATA1                  0x070
+#define DSI_RDBK_DATA2                  0x074
+#define DSI_RDBK_DATA3                  0x078
+#define DSI_TIMEOUT_STATUS              0x0c0
+#define DSI_RDBK_DATA_CTRL              0x1d4
+#define   RDBK_CTRL_COUNT_SHIFT         16
 #define DSI_CMD_MODE_DMA_SW_TRIGGER     0x090
 #define DSI_INT_CTRL                    0x110
 #define   INT_CMD_DMA_DONE              (1u << 0)
 #define   INT_VIDEO_DONE                (1u << 16)
 #define   INT_ERROR                     (1u << 24)
+#define   INT_BTA_DONE                  (1u << 20)
 /* the status bits of INT_CTRL (written 1: cleared); the others enable interrupts and are kept as they are */
 #define   INT_STATUS_BITS               (0x1u | 0x100u | 0x400u | 0x1000u | 0x4000u | 0x10000u | 0x100000u | \
 	                                 0x1000000u | 0x10000000u | 0x40000000u)
@@ -538,6 +547,111 @@ hakios_dsi_send(const uint8_t *pkt, unsigned len, bool high_speed)
 		say("backlight: dcs: command %#x NOT SENT in 20 ms\n", pkt[0]);
 	}
 	return result == 1;
+}
+
+/*
+ * Read `len` bytes (1..5) the panel sends back for DCS `cmd`, low power. Sequence as staging
+ * dsi_message_rx: set-max-return (0x37, LE size) first, clear RDBK_DATA_CTRL bit0, then the
+ * 0x06 read request with embedded BTA (header byte3 bit5), then drain DSI_RDBK_DATA0..3
+ * descending, ntohl-equivalent (big-endian byte store), count = RDBK_DATA_CTRL >> 16.
+ * ponytail: both headers hand-packed here and sent through the static dsi_fifo_send(); a
+ * generic packet builder when a second caller needs one (hakios_dsi_send cannot emit
+ * 0x37/0x06 -- see backlight_core.h decl). Completion is dsi_fifo_send's own bounded
+ * INT_CMD_DMA_DONE wait (20 ms); a count of 0 gets one bounded BTA_DONE wait, then -1.
+ * 0 ok, -1 any failure. Caller holds no lock; this takes bl_dsi_lock once, as the send does.
+ */
+int
+hakios_dsi_read(uint8_t cmd, uint8_t *buf, unsigned len)
+{
+	uint32_t words[2];
+	uint8_t raw[16] = {0};
+	unsigned hw_cnt = 0, off, start;
+	int result, rc = 0;
+
+	if (buf == NULL || len == 0 || len > 5) {
+		return -1;
+	}
+	bl_choose();
+	if (profile.backend != BL_DCS || dsi == 0) {
+		return -1;
+	}
+	lck_mtx_lock(&bl_dsi_lock);
+	/* staging set-max: long packet, WC=2, payload = LE return size (len), 0xff pad to word */
+	words[0] = 2 | ((uint32_t)DSI_DT_SET_MAX_RETURN << 16) |
+	    ((uint32_t)(DSI_CMD_LAST | DSI_CMD_LONG) << 24);
+	words[1] = (uint32_t)(len & 0xff) | ((uint32_t)(len >> 8) << 8) | 0xff0000u;
+	result = dsi_fifo_send(words, 2, 8, false);
+	if (result != 1) {
+		rc = -1;
+	}
+	if (rc == 0) {
+		wr(dsi + DSI_RDBK_DATA_CTRL, 1);	/* staging clear_rdbk: 1, wmb, 0, wmb */
+		wr(dsi + DSI_RDBK_DATA_CTRL, 0);
+		int_clear(INT_BTA_DONE);
+		words[0] = (uint32_t)cmd | ((uint32_t)DSI_DT_DCS_READ_REQUEST << 16) |
+		    ((uint32_t)(DSI_CMD_LAST | DSI_CMD_BTA) << 24);
+		words[1] = 0;
+		result = dsi_fifo_send(words, 2, 4, false);
+		if (result != 1) {
+			rc = -1;
+		}
+	}
+	if (rc == 0) {
+		hw_cnt = rd(dsi + DSI_RDBK_DATA_CTRL) >> RDBK_CTRL_COUNT_SHIFT;
+		if (hw_cnt == 0 && int_wait(INT_BTA_DONE, 20000)) {
+			hw_cnt = rd(dsi + DSI_RDBK_DATA_CTRL) >> RDBK_CTRL_COUNT_SHIFT;
+		}
+		if (hw_cnt == 0) {
+			rc = -1;
+		}
+		if (rc == 0 && (rd(dsi + DSI_INT_CTRL) & INT_ERROR) != 0) {
+			rc = -1;	/* controller error: drain would be garbage */
+		}
+	}
+	if (rc == 0 && len <= 2) {
+		uint32_t v = rd(dsi + DSI_RDBK_DATA0);
+
+		raw[0] = (uint8_t)(v >> 24);
+		raw[1] = (uint8_t)(v >> 16);
+		raw[2] = (uint8_t)(v >> 8);
+		raw[3] = (uint8_t)v;
+		if (raw[0] != (len == 2 ? 0x22 : 0x21) &&
+		    raw[0] != (len == 2 ? 0x12 : 0x11)) {	/* incl. 0x02 ack-and-error */
+			rc = -1;
+		} else {
+			buf[0] = raw[1];	/* short-read parse: payload at buff[1] */
+			if (len == 2) {
+				buf[1] = raw[2];
+			}
+		}
+	} else if (rc == 0) {
+		off = DSI_RDBK_DATA0 + 3 * 4;	/* staging: DATA0+(cnt-1)*4, descending, cnt=4 */
+		for (unsigned i = 0; i < 4; i++) {
+			uint32_t v = rd(dsi + off);
+
+			raw[4 * i] = (uint8_t)(v >> 24);
+			raw[4 * i + 1] = (uint8_t)(v >> 16);
+			raw[4 * i + 2] = (uint8_t)(v >> 8);
+			raw[4 * i + 3] = (uint8_t)v;
+			off -= 4;
+		}
+		start = (hw_cnt < 16 ? 16 - hw_cnt : 0) + 4;	/* staging long-read alignment */
+		if (start + len > 16 ||
+		    (raw[start - 4] != 0x1c && raw[start - 4] != 0x1a)) {	/* incl. 0x02 ack-error */
+			rc = -1;
+		} else {
+			for (unsigned i = 0; i < len; i++) {
+				buf[i] = raw[start + i];
+			}
+		}
+	}
+	lck_mtx_unlock(&bl_dsi_lock);
+	if (rc != 0) {
+		say("backlight: dcs: read %#x (%u) failed (int %#x ack %#x timeout %#x rdbk %#x)\n", cmd, len,
+		    rd(dsi + DSI_INT_CTRL), rd(dsi + DSI_ACK_ERR_STATUS), rd(dsi + DSI_TIMEOUT_STATUS),
+		    rd(dsi + DSI_RDBK_DATA_CTRL));
+	}
+	return rc;
 }
 
 /*

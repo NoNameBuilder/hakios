@@ -183,6 +183,27 @@ panel_replay(const struct hakios_panel_tx *tx, unsigned count)
 	return true;
 }
 
+/* ponytail: AMS expected DA/DB/DC uncaptured, sentinel stays print-only below: no table
+ * switch on D6 failure or raw mismatch until an AMS unit is captured. Rev char: 'A' only on
+ * the stock AMB bytes (c1 44 00, rev source unmapped host-side; DC=00 is not 'A'), else '?'. */
+#define PANEL_ID_AMS_DA	0xff	/* sentinel */
+#define PANEL_ID_AMS_DB	0xff
+#define PANEL_ID_AMS_DC	0xff
+
+static int
+panel_id_probe(uint8_t id[3], uint8_t d6[5], bool *d6_ok)
+{
+	*d6_ok = false;
+	if (hakios_dsi_read(0xda, &id[0], 1) != 0 || hakios_dsi_read(0xdb, &id[1], 1) != 0 ||
+	    hakios_dsi_read(0xdc, &id[2], 1) != 0) {
+		return -1;
+	}
+	if (hakios_dsi_read(0xd6, d6, 5) == 0) {
+		*d6_ok = true;	/* best effort: AMS may not answer D6, DA/DB/DC still counts */
+	}
+	return 0;
+}
+
 const char *
 hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 {
@@ -267,6 +288,26 @@ hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 	gpio_set((unsigned)PANEL->reset, true);
 	sleep_ms(10);
 
+	{
+		uint8_t panel_id[3] = {0, 0, 0};
+		uint8_t d6[5] = {0, 0, 0, 0, 0};
+		bool d6_ok = false;
+
+		if (panel_id_probe(panel_id, d6, &d6_ok) == 0) {
+			char rev = (panel_id[0] == 0xc1 && panel_id[1] == 0x44 && panel_id[2] == 0x00) ? 'A' : '?';
+
+			if (d6_ok) {
+				say("panel: id %02x %02x %02x rev=%c d6 %02x %02x %02x %02x %02x\n", panel_id[0], panel_id[1],
+				    panel_id[2], rev, d6[0], d6[1], d6[2], d6[3], d6[4]);
+			} else {
+				say("panel: id %02x %02x %02x rev=%c d6 unreadable\n", panel_id[0], panel_id[1], panel_id[2], rev);
+			}
+			/* AMB (c1 44 00) and AMS-sentinel/unknown arms: print-only. Default AMB
+			 * table stays either way until AMS expected bytes are captured. */
+		} else {
+			say("panel: id unreadable\n");	/* fail-soft: proceed AMB, as today */
+		}
+	}
 	if (!panel_replay(hakios_panel_tx_on_cmds, hakios_panel_tx_on_count)) {
 		panel_rollback(board, completed);
 		return "the panel's commands could not be sent";

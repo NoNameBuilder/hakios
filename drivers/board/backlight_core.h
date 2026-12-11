@@ -209,6 +209,9 @@ bl_step(uint32_t now, uint32_t target)
 #define DCS_SET_DISPLAY_BRIGHTNESS      0x51
 #define DSI_DT_DCS_SHORT_WRITE_1        0x15
 #define DSI_DT_DCS_LONG_WRITE           0x39
+#define DSI_DT_DCS_READ_REQUEST         0x06	/* staging MIPI_DSI_DCS_READ */
+#define DSI_DT_SET_MAX_RETURN           0x37	/* staging MIPI_DSI_SET_MAXIMUM_RETURN_PACKET_SIZE */
+#define DSI_CMD_BTA                     0x20	/* header byte3 bit5, embedded BTA (staging BIT(5)) */
 #define DSI_CMD_LAST                    0x80
 #define DSI_CMD_LONG                    0x40
 
@@ -314,6 +317,15 @@ dsi_dcs_words(const uint8_t *pkt, unsigned len, uint32_t words[], uint32_t *leng
  * Declared here, with the packing it sends, though the FIFO itself is the driver's.
  */
 bool hakios_dsi_send(const uint8_t *pkt, unsigned len, bool high_speed);
+
+/*
+ * Read 1..5 bytes back for DCS command `cmd` (low power, channel 0), payload stripped
+ * into `buf` (short-1: byte 1 of the response; long: past the 4-byte response header).
+ * 0 on success, -1 on any failure or timeout (bounded, never spins). As above:
+ * thread context only, takes bl_dsi_lock. hakios_dsi_send() cannot do this: its packing
+ * (dsi_dcs_words) refuses len<2 and emits only DT 0x15/0x39 with no BTA bit.
+ */
+int hakios_dsi_read(uint8_t cmd, uint8_t *buf, unsigned len);
 
 /*
  * Turn the DSI clocks off (backlight.c), once a panel driver is done with the controller: the
