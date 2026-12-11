@@ -49,11 +49,14 @@ F:	drivers/board/backlight.c
 F:	drivers/board/backlight_core.h
 F:	drivers/board/lcdb.c
 F:	drivers/board/lcdb.h
+F:	drivers/board/panel_s6e3fa9.c
+F:	drivers/board/panel_s6e3fa9.h
 F:	components/brightness/
 T:	workbench/backlight_driver_test.c
 T:	workbench/backlight_test.c
 T:	workbench/brightness_slider_test.c
 T:	workbench/lcdb_test.c
+T:	workbench/panel_s6e3fa9_test.c
 D:	Documentation/backlight.md
 K:	backlight { }; backlight=
 
