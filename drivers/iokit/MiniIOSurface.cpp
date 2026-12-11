@@ -1117,7 +1117,9 @@ MiniIOSurfaceVolatile(uint32_t * idle, uint64_t * idleBytes, uint32_t * marked, 
 		return;
 	}
 	nanoseconds_to_absolutetime((uint64_t) SURFACE_IDLE_S * NSEC_PER_SEC, &settle);
-	IOLockLock(gSurfaceLock);
+	if (!IOLockTryLock(gSurfaceLock)) {
+		return;	/* counters already zeroed: diagnostic only, next periodic call retries */
+	}
 	for (uint32_t sid = 1; sid < MINISURF_TABLE_SIZE; sid++) {
 		MiniIOSurface * s = gSurfaceTable[sid];
 
