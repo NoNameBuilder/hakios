@@ -165,6 +165,75 @@ for test in bt_uart_test bt_hci_test bt_qca_test bt_queue_test bt_host_test bt_w
 	fi
 done
 
+# the WCN3990 exchange (drivers/board/wifi3990.c, workbench/wifi3990_test.c): its own file beside
+# the test, not included by it, with the real QMI helpers (drivers/board/qmi.c) between the test's
+# scripted firmware and the driver. It needs ath10k's message descriptions (wlfw_wcn3990.h, made
+# by tools/mk-wlfw3990.sh from a pinned Linux as kernel/build.sh makes the kernel's): without the
+# header wifi3990.c compiles its stub, which refuses every call, so a missing header or tarball
+# fails here rather than passing on the stub. -DKERNEL=1 is for the test and wifi3990.c only (the
+# test's hakios_wifi_file declaration is under #ifdef KERNEL in board/input.h); qmi.c stays in
+# host mode (no KERNEL), and fakekernel.c is linked as its own unit.
+WLFW3990_VERSION=6.12.119
+WLFW3990_SHA256=143b287965acb9e270095b95894e59e2eba306d7e1f6b260d4ba74fca70c0333
+WLFW3990_TARBALL_FILE=${WLFW3990_TARBALL:-$HOME/Downloads/Archives/linux-$WLFW3990_VERSION.tar.xz}
+[ -f "$WLFW3990_TARBALL_FILE" ] || WLFW3990_TARBALL_FILE=$HOME/work/upstream/linux-$WLFW3990_VERSION.tar.xz
+WLFW3990_SRC=$WORK/wlfw3990-src
+WLFW3990_INC=$WORK/wlfw3990-inc
+WIFI3990_FLAGS=(-std=gnu11 -Wall -Wextra -Wno-unknown-pragmas -Wno-unused-parameter -O2 -pthread
+	-I"$HERE" -I"$HERE/fakekernel" -I"$SRC" -I"$SRC/.." -I"$BOARDS" -I"$WORK/identity" -I"$HERE/../arch/arm64/boot")
+build_wifi3990() { # build_wifi3990 CC OUT EXTRA-FLAGS...
+	local ccbin=$1 out=$2 obj=$WORK/wifi3990-obj
+	shift 2
+	mkdir -p "$obj" &&
+	"$ccbin" "${WIFI3990_FLAGS[@]}" "$@" -DKERNEL=1 -I"$WLFW3990_INC" -c "$HERE/wifi3990_test.c" -o "$obj/wifi3990_test.o" &&
+	"$ccbin" "${WIFI3990_FLAGS[@]}" "$@" -DKERNEL=1 -I"$WLFW3990_INC" -c "$SRC/board/wifi3990.c" -o "$obj/wifi3990.o" &&
+	"$ccbin" "${WIFI3990_FLAGS[@]}" "$@" -c "$SRC/board/qmi.c" -o "$obj/qmi.o" &&
+	"$ccbin" "${WIFI3990_FLAGS[@]}" "$@" -c "$HERE/fakekernel/fakekernel.c" -o "$obj/fakekernel.o" &&
+	"$ccbin" "$@" "$obj/wifi3990_test.o" "$obj/wifi3990.o" "$obj/qmi.o" "$obj/fakekernel.o" -o "$out"
+}
+wifi3990_ready=1
+if [ ! -f "$WLFW3990_TARBALL_FILE" ]; then
+	echo "FAIL: no pinned Linux $WLFW3990_VERSION tarball for ath10k (set WLFW3990_TARBALL): wifi3990_test cannot be built"
+	wifi3990_ready=0
+elif command -v sha256sum > /dev/null; then
+	echo "$WLFW3990_SHA256  $WLFW3990_TARBALL_FILE" | sha256sum -c - > /dev/null ||
+		{ echo "FAIL: $WLFW3990_TARBALL_FILE: unexpected checksum"; wifi3990_ready=0; }
+else
+	echo "$WLFW3990_SHA256  $WLFW3990_TARBALL_FILE" | shasum -a 256 -c - > /dev/null ||
+		{ echo "FAIL: $WLFW3990_TARBALL_FILE: unexpected checksum"; wifi3990_ready=0; }
+fi
+if [ "$wifi3990_ready" -ne 0 ]; then
+	mkdir -p "$WLFW3990_SRC" "$WLFW3990_INC"
+	if ! tar xJf "$WLFW3990_TARBALL_FILE" -C "$WLFW3990_SRC" --strip-components=6 \
+		"linux-$WLFW3990_VERSION/drivers/net/wireless/ath/ath10k/qmi_wlfw_v01.c" \
+		"linux-$WLFW3990_VERSION/drivers/net/wireless/ath/ath10k/qmi_wlfw_v01.h" ||
+	    ! "$HERE/../tools/mk-wlfw3990.sh" "$WLFW3990_SRC" "$WLFW3990_INC/wlfw_wcn3990.h" ||
+	    [ ! -s "$WLFW3990_INC/wlfw_wcn3990.h" ]; then
+		echo "FAIL: generating wlfw_wcn3990.h failed (tools/mk-wlfw3990.sh): wifi3990_test cannot be built"
+		wifi3990_ready=0
+	fi
+fi
+if [ "$wifi3990_ready" -ne 0 ]; then
+	echo "== wifi3990_test (host${SANITIZE[0]:+, sanitizers})"
+	if build_wifi3990 "$CC" "$WORK/wifi3990_test" "${SANITIZE[@]}"; then
+		scenarios "" "$WORK/wifi3990_test"
+	else
+		failed=1
+	fi
+	if command -v aarch64-linux-gnu-gcc > /dev/null && command -v qemu-aarch64 > /dev/null; then
+		echo "== wifi3990_test (aarch64, qemu-aarch64)"
+		if build_wifi3990 aarch64-linux-gnu-gcc "$WORK/wifi3990_test.a64" -static; then
+			scenarios qemu-aarch64 "$WORK/wifi3990_test.a64"
+		else
+			failed=1
+		fi
+	else
+		echo "== (no aarch64-linux-gnu-gcc or qemu-aarch64: the wifi3990_test aarch64 run is left out)"
+	fi
+else
+	failed=1
+fi
+
 # plain C without the fake kernel, a scenario a process, on the host under the sanitizers and under qemu-aarch64 as the
 # drivers' tests are, with the maths library: the cameras' picture processor of Darwin's capture device
 # (components/camera/src/camera_isp.c) as libhakios-media builds it, and the WPA2 handshake of the Wi-Fi driver's object
