@@ -160,6 +160,7 @@ the USB3 controller, by contrast, does name one.)
 | MSA region | `wlan_msa_region@97500000`, size `0x180000` | `live.dts:17807` |
 | Regulators | `vdd-0.8-cx-mx` 800000, `vdd-1.8-xo` 1800000, `vdd-1.3-rfa` 1304000, `vdd-3.3-ch0` 3312000 | `ath10k snoc.c:54-57` |
 | 3.3ch0 supply | `vdd-3.3-ch0-supply = &pm6150l_l10`; regulator-name `pm6150l_l10`, RPMh `ldoc10`, 3200000-3312000 (ch1 driver-only, no DTS supply) | `sdmmagpie.dtsi:2734-2737`, `sdmmagpie-regulator.dtsi:713-727`, stock `dt.tar` identical |
+| XO clock `rfclka1` | Required RPMh VRM entry on sdmmagpie (`sm8150_rf_clk1`, 38.4 MHz, vote `addr+4`: on=1/off=0); missing cmd-db addr fails whole clk-rpmh probe. Numeric address/type in A71 firmware blob: DOC-SILENT host-locally (runtime `cmd_db_get_addr` only). Stock icnss never consumes it (optional `cxo_ref_clk_pin`, no clocks node) — WCN3990 needing the vote is DOC-SILENT, keep fail-closed lookup | `clk-rpmh.c:33-36,143-148,420-422,470-471,522,621-627`; `sdmmagpie.dtsi:890-895,1575-1578`; stock `dt.tar` same |
 | Blobs | `wlanmdsp.mbn`, `bdwlan.bin`; host-absent | `proprietary-files.txt:18` |
 
 ### GPU (Adreno 618)
