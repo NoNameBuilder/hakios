@@ -31,6 +31,7 @@ STARTS(hakios_camera_init) STARTS(hakios_virtio_blk_init) STARTS(hakios_sparse_i
 #define CONFIG_TOUCH_GOODIX     0
 #define CONFIG_TOUCH_FT5X06     0
 #define CONFIG_MODEM_SM7325     0
+#define CONFIG_MODEM_SM7150     0
 #define CONFIG_VIRTIO_BLK       0
 #define CONFIG_APFS_CHECK       0
 #define KCONFIG_OFF             "TOUCH_GOODIX TOUCH_FT5X06 ADRENO_A6XX MODEM_SM7325 VIRTIO_BLK APFS_CHECK"

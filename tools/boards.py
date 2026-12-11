@@ -234,6 +234,7 @@ FEATURE_BOOTARGS = {
     'panel-s6e3fa9': 'nothing yet: no panel driver (a look-only boot argument is planned)',
     'mic-wcd938x': 'mic=N with adsp=1',
     'modem-sm7325': 'modem=1',
+    'modem-sm7150': 'modem=1',
     'bluetooth-wcn6750': 'bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin',
 }
 # features that are a driver of one part as one phone has it wired, by the first word of their names

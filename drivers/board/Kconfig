@@ -265,6 +265,17 @@ config MODEM_SM7325
 	  registration, the IPA's data path behind en1, the GNSS receiver through QMI LOC (board/mpss.c, board/ipa.c,
 	  board/nas.c, board/cell.c, board/loc.c, the board's "modem-sm7325", modem=1).
 
+config MODEM_SM7150
+	bool "SM7150's modem: started and linked for QRTR consumers"
+	default y
+	select QCOM_SCM
+	select QCOM_QRTR
+	help
+	  The modem started through TrustZone and its GLINK QRTR brought up over APCS doorbells, for
+	  consumers such as the WCN3990's WLFW (board/mpss.c, the board's "modem-sm7150", modem=1;
+	  sdmmagpie addresses are mpss.c's sm7150_defaults()). The SM7325's SIM/NAS/IPA data services
+	  are not claimed on this SoC.
+
 config SPEAKER_AMPS
 	bool "A look at the speaker amplifiers on I2C"
 	default y

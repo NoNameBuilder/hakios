@@ -62,6 +62,8 @@ enum {
 	HAKIOS_HAS_BLUETOOTH_WCN_UART = 1u << 17, /* Qualcomm Bluetooth over a GENI UART (board/bt_uart.c) */
 	HAKIOS_HAS_MODEM_SM7325    = 1u << 18,  /* an SM7325's modem, its packet engine and the SIM as this phone has them
 	                                         * (board/mpss.c, board/ipa.c, board/nas.c, board/cell.c) */
+	HAKIOS_HAS_MODEM_SM7150    = 1u << 26,  /* an SM7150's modem, started and linked the same way (board/mpss.c:
+	                                         * sdmmagpie addresses and APCS doorbells there) */
 	HAKIOS_HAS_IMU_LSM6DSO     = 1u << 19,  /* an ST LSM6DSO accelerometer on I2C, wired and mounted as the board's
 	                                         * imu { } says: the phone's orientation (board/imu.c) */
 	HAKIOS_HAS_IMU_BMI160      = 1u << 20,  /* ... or a Bosch BMI160 there instead: the same imu { }, the same driver; a
