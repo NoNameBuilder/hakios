@@ -20,29 +20,62 @@ SupportedFrameInfo count1/{1,1} committed hakios `540a7061` /
 devices `47602022` (`tmp/framefix/`, `tmp/frameR1/`). MIG fix
 `ipc_kmsg` OOL expansion +38/-1 built scratch-only (`tmp/migfix2/` on
 `23bcd67`; combined `tmp/kall/` kernel `fabd510c...`, evidence PASS
-a-d, NOT committed to xnu main). Boot partition NOW: cand80v2
-`cf32d50d...` flashed heimdall `--BOOT` user-go exact-sha and
-PANICKED on boot (prefix readback proven: boot80rb head-sha ==
-`cf32d50d...`; fresh slack80 `3ee4c23d...`, harvest4
-device-side dd file pull `skip=48 count=4` -> `/tmp/slack80.bin`
-then pull, no exec-out tail, `tmp/harvest4/out/summary.txt`;
-parse `tmp/slack80parse/VERDICT.md`). Fresh (staged abs=3845,
+a-d, NOT committed to xnu main). Boot partition NOW: cand83
+`0750f0f4...` flashed exact-sha (user DOWNLOAD), BOOTED
+(prefix readback proven: boot81rb/boot82rb head-sha ==
+`0750f0f4...`). Prior cand80v2 `cf32d50d...` panic record:
+flashed heimdall `--BOOT` user-go exact-sha and PANICKED on
+boot (prefix readback proven:
+boot80rb head-sha == `cf32d50d...`; fresh slack80
+`3ee4c23d...`, harvest4 device-side dd file pull
+`skip=48 count=4` -> `/tmp/slack80.bin` then pull, no
+exec-out tail, `tmp/harvest4/out/summary.txt`; parse
+`tmp/slack80parse/VERDICT.md`). Fresh (staged abs=3845,
 kernel mirror abs=2097776):
 `== PANIC: thread_call.c:2096 Assertion failed: ml_timer_forced_evaluation() == TRUE at pc 0xfffffff0073c0f38, lr 0xfffffff0073c0f28`
 Fresh counts all ZERO: heartbeat/HUNG line, HBEAT fire, HBEAT2
 timer, LWAIT, REPLYDIAG, ENTERDIAG (panic pre-register3/
 pre-heartbeat, early thread_call promotion; THE KERNEL HUNG 0,
 PANIC path not hang-detector). Verdict: timerfix-v2 DO NOT
-FLASH, panic-proven (forced_evaluation return contract: v2
-split returns internal flag FALSE on thread/QoS path,
-expire_local=FALSE, breaking stock TRUE asserted at
-thread_call.c:2096). Parse footnote: parse53 fresh_end=24583,
+FLASH, panic-proven. Corrected root cause (`tmp/timerfix2review/`
+v3): parent hypothesis right in effect, wrong in mechanism —
+not expire_local encoding; compiler eliminated both
+`os_atomic_store`s to `in_progress`, forced loaded permanent-0
+BSS so FALSE always, first rescan asserts at
+thread_call.c:2096. Parse footnote: parse53 fresh_end=24583,
 kernel fresh=21349, common_prefix=21349; parser exit 1 at
 timestamps section (bytes/str ljust bug `parse_slack53.py:353`;
-signatures complete before crash). Next: timerfix-v3
-amendment in flight PENDING (return TRUE on thread path when
-rescue on; no v3 sha/flash claimed), cand82 HOLD. Phone in
-TWRP (user); cand79 rollback image host-preserved. Earlier
+signatures complete before crash). Cand83 built host-only
+PACK PASS (`tmp/cand83pack/`): image
+`0750f0f4f248ae9f1a14b503b4a6aadd9ecdcb8769ccddbea4b6e6a9885a6706`
+(9056256 B), kernel
+`3aee972a4d6e2fdb35238051c5d757aadd5ad7ffb3b167042fb46d8ba582a161`
+(timerfix-v3 + unfix + cand81-diag + hostport-diag, 18461336 B),
+pinned loader/cmdline/identity/ramdisk byte-identical vs
+cand82/cand79/cand78b, verify PASS kernel-only. Disasm gate
+PASS on stripped cand83 kernel: forced returns rescue-only
+(no in_progress load), `stlr` stores materialized before
+rescan_all and on exit. Cand82 image `6910ee00...` SUPERSEDED
+by cand83, never substitute. Flash landed exact-sha (user
+DOWNLOAD; initial go attempt found phone in TWRP, heimdall
+detect pty-wedged — later flash prefix-readback proven).
+Slack81 verdict (`e563449948a10328dcfdc7b6f5a215b3e100a16d2a95233f50b8bccc5a815cc6`,
+`tmp/harvest5/out/slack81-fresh.txt`): breakthrough no-panic —
+timerfix-v3 proven, no `thread_call.c:2096` panic; HBEAT x2
+pre=[0,1]; trap3 `kr=0`/`mr=0` 8/8; fsck[4] 46.063s skipped OS
+container; mount[5] 46.322s stopped post-sysctl; ustacks
+44.535s no backboardd; errnos `stat64=2` ENOENT /
+`getattrlist=22` EINVAL (`tmp/mountaudit/report.md`); cut
+48.006s.
+Slack82 (`92a41559c6af781780df1c88ce0ead308a1a284d4564cd538f501b3d665e770e`,
+`tmp/harvest7/out/slack82-fresh.txt`): no panic, HBEAT x4
+pre=[0,1,2,3], cut 47.136s at launchd `fsctl` after `sysctl
+mib 6 143=22`, just before fsck/mount spawn phase (slack81
+pace equivalent); LWAIT/CONSTRUCT absent this capture (loader
+kept-lines empty, cut before construct phase); ustacks
+no-backboardd x4 to 38.625s.
+Cand79 rollback image host-preserved (primary rollback).
+Earlier
 host-only candidates unchanged:
 cand72cheap `cc16004e...` (`apfs_cheap=0` cmdline append only;
 token `tmp/cheaparg/`, audit `tmp/apfslock/`), cand73
@@ -54,7 +87,10 @@ kernel/loader, BOOTED; cand78b = cand77 + gatefix3403/replydiag2
 kernel `4ce85789...`, BOOTED; cand79 = cand78b + hbstall diag
 kernel `4a9d1592...`, loader/cmdline/identity/ramdisk carried;
 cand80v2 = cand79 + timerfix-v2 kernel `9da1fa34...`,
-loader/cmdline/identity/ramdisk carried).
+loader/cmdline/identity/ramdisk carried; cand83 = cand82 FINAL
+(timerfix-v3+unfix+cand81-diag kernel) + hostport-diag kernel
+`3aee972a...`, image `0750f0f4...` flashed exact-sha,
+BOOTED slack81/slack82, see verdict above).
 Mu-Silicium/UEFI-PC:
 user-tested black screen, track dropped. Linux mainline prep cancelled (user own test
 failed; do not revive). History: Cand67 built host-only PASS
@@ -76,11 +112,14 @@ sha `bd727499...`, 9054208 B, vs cand68 diff = kernel only, loader
 `tmp/cand69/runbook-cand69.txt`. Tarball
 `/home/signalss/work/upstream/linux-6.12.119.tar.xz` sha `143b2879...`
 verified in build. Rollback: cand79 `1d929e23...` (host
-image preserved), cand78b `ccb139c3...`, cand77
-`0535fb3c...`, cand76 `d8566f0c...`, cand68 `9840736c...`,
-cand67 `fc565f74...`, cand66 `0a45056d...` (cand80v2
-`cf32d50d...` panic image is current on the boot partition;
-DO NOT FLASH / not a rollback target). Upstream `sec_ts` fix committed
+image preserved, primary rollback), cand78b `ccb139c3...`,
+cand77 `0535fb3c...`, cand76 `d8566f0c...`, cand68
+`9840736c...`, cand67 `fc565f74...`, cand66 `0a45056d...`.
+Device boot partition NOW holds cand83 `0750f0f4...`
+(flashed exact-sha, BOOTED; prefix readback boot81rb/
+boot82rb head-sha == image). Cand83 is the current boot
+image, not a rollback target; cand80v2 `cf32d50d...` panic
+image DO NOT FLASH / not a rollback target. Upstream `sec_ts` fix committed
 (hakios `6fa914d6` / devices `471bbb98`, `#include <kern/sched_prim.h>`;
 syntax+touch tests PASS) — cand69 proves the committed-tree rebuild needs
 no scratch include (cand67/cand68 kernels still carry the scratch-built
@@ -108,8 +147,9 @@ readback = true-hardware vs RPMh sysfs cached-request-only; fill
 matrix lab/ibb ec46+ec10+decoded+no-consumer, l13 never on TWRP
 evidence alone, l18 conditional; lcdbprobe design running.
 Git heads snapshot at writing (2026-12-11, verified before edit):
-hakios `ac1c1ceb`, devices `fbb395bf` (plus this docs commit), xnu
-`c88bd807` (mssport `5763d106`/`7e0e4cba`, GMU
+hakios `9892046e0edd3344f03f065637d23e407aa32043`, devices
+`0a1908fb3ea6fd01603d83a62f15eeb42f5bb2f6` (plus this docs
+commit), xnu `c88bd807` (mssport `5763d106`/`7e0e4cba`, GMU
 `ac1c1ceb`/`bb0352d5` in chain); refresh this snapshot at apply
 time (applier job). `make test` exit 0, 207 sections
 (`tmp/maketest8/`). Mirror 1504 identical (`tmp/mirrorrecount/`).
@@ -195,8 +235,10 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Boot partition holds cand80v2
-`cf32d50d0af1474174cb63a691f1b19da6debeded2b1d69e096024d65a2e04c5`
+Device boot partition NOW holds cand83 `0750f0f4...` (flashed
+exact-sha user DOWNLOAD, BOOTED slack81/slack82; prefix
+readback boot81rb/boot82rb head-sha == `0750f0f4...`). Prior
+cand80v2 `cf32d50d0af1474174cb63a691f1b19da6debeded2b1d69e096024d65a2e04c5`
 (flashed heimdall `--BOOT` user-go exact-sha, PANICKED on
 boot; prefix readback proven: boot80rb head-sha ==
 `cf32d50d...`; fresh slack80
@@ -216,26 +258,54 @@ timer, LWAIT, REPLYDIAG, ENTERDIAG — panic pre-register3/
 pre-heartbeat during early thread_call promotion; THE KERNEL
 HUNG 0 hits (PANIC path, not hang-detector). Verdict:
 timerfix-v2 (kernel `9da1fa34...`) DO NOT FLASH, panic-proven.
-Root-cause hypothesis (v3 to confirm in source): v2 split made
-`ml_timer_forced_evaluation()` return internal flag FALSE on
-thread/QoS path (expire_local=FALSE), breaking stock TRUE
-contract asserted at thread_call.c:2096. Next: timerfix-v3
-amendment in flight PENDING (returns TRUE when rescue on:
-rescan+remote signal performed, no local expire; local expire
-idle-only; rescue=0 stock; smallest amendment on v2, not
-redesign; `tmp/timerfix2review/report.md` absent at docs
-start, no v3 sha/flash claimed). Cand82 HOLD (do not flash if
-packed with v2 lineage; alt-v2 `833dc2fc...` and v1
-`f074ec42...` same lineage also do-not-flash per VERDICT).
-Loaderonly cand81 `e90d957a...` held after slack80, NOT
-flashed. Modem B-hunt negative: harvest4 section B found no
-modem_pr/mcfg on /firmware (list-only, no pull). Launchd
-branch unchanged from cand79: trap#3 sync-MIG block Fork C
-rank 1 hypothesis (`tmp/lwait79/`); unfix designed only
-(`tmp/unfix/`, NOT applied); xpctrigger scan pending
-(`tmp/xpctrigger/`, scan only, no verdict report). Cand79
-rollback image `1d929e23...` host-preserved; phone in TWRP
-(user), TWRP unaffected. No device run by assistant.
+Root cause corrected (timerfix2review v3): store elimination
+in built v2 binary, not expire_local encoding; v3 forced
+returns `hakios_timer_rescue` only, plain-assigned in_progress
+stores, expire_local split retained (thread path no local
+expire, idle-only local expire, rescue=0 stock).
+Cand83 built (`tmp/cand83pack/`): image
+`0750f0f4f248ae9f1a14b503b4a6aadd9ecdcb8769ccddbea4b6e6a9885a6706`
+(9056256 B), kernel
+`3aee972a4d6e2fdb35238051c5d757aadd5ad7ffb3b167042fb46d8ba582a161`
+(18461336 B, cand82 FINAL + hostport-diag), pinned
+loader/cmdline/identity/ramdisk byte-identical, verify PASS
+kernel-only vs cand82/cand79/cand78b. Disasm gate PASS:
+`_ml_timer_forced_evaluation` rescue-only load+ret;
+`stlr` in_progress stores before rescan_all and on exit.
+Flash landed exact-sha (user DOWNLOAD; initial go attempt
+found phone in TWRP, heimdall detect pty-wedged — later
+flash prefix-readback proven, BOOTED).
+Slack81 verdict (`e563449948a10328dcfdc7b6f5a215b3e100a16d2a95233f50b8bccc5a815cc6`,
+`tmp/harvest5/out/slack81-fresh.txt`): breakthrough no-panic —
+timerfix-v3 proven, no `thread_call.c:2096` panic; HBEAT x2
+pre=[0,1]; trap3 `kr=0`/`mr=0` 8/8; fsck[4] 46.063s skipped OS
+container; mount[5] 46.322s stopped post-sysctl; ustacks
+44.535s no backboardd; errnos `stat64=2` ENOENT /
+`getattrlist=22` EINVAL (`tmp/mountaudit/report.md`); cut
+48.006s.
+Slack82 (`92a41559c6af781780df1c88ce0ead308a1a284d4564cd538f501b3d665e770e`,
+`tmp/harvest7/out/slack82-fresh.txt`): no panic, HBEAT x4
+pre=[0,1,2,3], cut 47.136s at launchd `fsctl` after `sysctl
+mib 6 143=22`, just before fsck/mount spawn phase (slack81
+pace equivalent); LWAIT/CONSTRUCT absent this capture (loader
+kept-lines empty, cut before construct phase); ustacks
+no-backboardd x4 to 38.625s.
+Do-not-flash lineage retained: cand80v2 `cf32d50d...`
+panic-proven, alt-v2 `833dc2fc...`, v1 `f074ec42...`
+(same v1/v2 lineage); cand82 `6910ee00...` SUPERSEDED by
+cand83, never substitute; v2-lineage kernel `943541ad...`
+never target. Loaderonly cand81 `e90d957a...` held after
+slack80, NOT flashed. Modem B-hunt negative: harvest4
+section B found no modem_pr/mcfg on /firmware (list-only,
+no pull). Launchd branch: trap#3 sync-MIG block Fork C
+rank 1 hypothesis (`tmp/lwait79/`); unfix now in cand83
+kernel but mirror-useless per xpctrigger (`tmp/xpctrigger/`):
+pid1 libxpc `ctx[0]` branch never reads special4 and
+send-core refuses `0x8d` before port use, so
+`UNFIXDIAG mirrored=1` proves mirror-installed ONLY, not
+uncork/curative. Cand79 rollback image `1d929e23...`
+host-preserved (primary); phone in TWRP (user), TWRP
+unaffected. No device run by assistant.
 
 ## Display
 
@@ -263,8 +333,18 @@ rollback image `1d929e23...` host-preserved; phone in TWRP
   TX-ON 15 cmds / 158 B (`dsi_hs_mode`), TX-OFF 2 cmds / 18 B
   (`dsi_lp_mode`). Sleep-out row encodes a 10 ms delay vs its source
   comment 120 ms; the discrepancy is preserved, not resolved. Source is
-  GPLv2-only (`ss_dsi_panel_S6E3FA9_AMB667UM06.c:17-19`); the extraction
-  stays in `tmp/`, not imported into a shipped tree.
+  GPLv2-only (`ss_dsi_panel_S6E3FA9_AMB667UM06.c:17-19`). Applied
+  (`tmp/panelapply/`, hakios `47922274` / devices `9b55af1e`): inc
+  promoted verbatim in-tree as `drivers/board/panel_s6e3fa9_init.inc`
+  (cmp identical, byte-verify vs stock still MATCH 15 ON + 2 OFF,
+  176 B) and wired in new `drivers/board/panel_s6e3fa9_dcs.c`
+  (`hakios_panel_tx_on/off_cmds`, payload `bytes+7`, delay byte 4,
+  HS on / LP off). BE-length correction (load-bearing): design
+  formula `bytes[5] | bytes[6] << 8` is byte-swapped vs stock
+  `((data[5] << 8) | data[6])` (`dsi_panel.c:2599`); every row has
+  `bytes[5]=0`, so design yields 512-2560 (refused) while stock
+  yields 2-10. Implemented `(bytes[5] << 8) | bytes[6]`; scratch
+  self-check asserts all 17 rows, `dcs_check PASS on=15 off=2`.
 - DCS export DONE: `hakios_dsi_send` (HS/LP) + pure `dsi_dcs_words`
   packing (hakios `c3d28ab`, devices `9d0c436`).
 - DSI clocks-off: skeleton in `tmp/paneldcs/dsi_clocksoff_skeleton.c`
@@ -273,7 +353,8 @@ rollback image `1d929e23...` host-preserved; phone in TWRP
 - `panel {}` schema IMPLEMENTED: feature bit 25 (`panel-s6e3fa9`, hakios
   `7a3d212d`, devices `45887cd2`); A71 `panel {}` supplies
   `ldoa13`, `""`, `""`, `ldoa18` (vddio, lab, ibb, vdda; lab/ibb are
-  SPMI-LCDB, not RPMh) with `supply-mv` zeros. RPMh need deferred: A71 soc
+  SPMI-LCDB, not RPMh) with `supply-mv` now `<1696 0 0 3000>` stock-init
+  (see supply bullet below). RPMh need deferred: A71 soc
   has pins+display only for this feature (`tools/boards.py` comment).
 - SPMI LCDB helper landed (hakios `8c9426aa`, devices `33893e77`;
   `lcdb_test` 10/10, `spmi_test` 17/17; registered in MAINTAINERS hakios
@@ -286,13 +367,23 @@ rollback image `1d929e23...` host-preserved; phone in TWRP
   supply entries list `vddi`/`vddr` only (both min/max `<0x0>`), so the
   four rails (vddio/lab/ibb/vdda) stay firmware-left-on. Pool candidate
   `supply-mv = <1800 4600 4600 3000>` is unproven for S6E (baseline,
-  devices `08bb1f8a`); `board.dts` keeps zeros pending device readback.
-  Round-2 (`tmp/panelsupply2/`): panel votes absent, zeros stay.
-- Panel driver IN-TREE uncalled (hakios `a24bc3c`, reg `095589b`):
-  `drivers/board/panel_s6e3fa9.{c,h}`, extern DCS tables only (GPL decision
-  still pending user — deferred, no bytes in tree), host test 14 scenarios,
-  `supply-mv` zeros fail-closed unchanged, no wiring (`drivers.c`/Kconfig
-  untouched).
+  devices `08bb1f8a`). Round-2 (`tmp/panelsupply2/`): panel votes absent.
+  Supplies now FILLED stock-init (`tmp/panelapply/`, hakios `47922274` /
+  devices `9b55af1e`, mirrored cmp=0): `supply-mv = <1696 0 0 3000>`
+  (slot order vddio, lab, ibb, vdda; vddio 1696 = ldoa13
+  `qcom,init-voltage` range 1696-1904, vdda 3000 = ldoa18 XOB-fixed
+  min=max 3000, checker range 2800-3000; lab/ibb 0 adopted at
+  validate-time by lcdb2). Values are stock-init inside checker ranges,
+  NOT proven panel votes (panelready: NONE FOUND).
+- LCDB2 adopt left-on applied (`tmp/panelapply/`, same commits):
+  `drivers/board/lcdb.{c,h}` + `panel_s6e3fa9.{c,h}` adopt gates /
+  read-only semantics; lab/ibb adopted per-boot at validate-time.
+- Panel driver IN-TREE uncalled (hakios `a24bc3c`, reg `095589b`;
+  DCS applied above): `drivers/board/panel_s6e3fa9.{c,h}` +
+  `panel_s6e3fa9_dcs.c` + in-tree inc, host test 14 scenarios,
+  `supply-mv = <1696 0 0 3000>` (lab/ibb adopted), no wiring
+  (`drivers.c`/Kconfig untouched), nothing calls the driver yet,
+  NOT RUN ON A PHONE, on-device validation pending.
 
 ### Host-proven
 - Candidate with `USE_CUSTOM_DISPLAY_DRIVER = 1` built 2026-12-09, not
@@ -308,24 +399,32 @@ rollback image `1d929e23...` host-preserved; phone in TWRP
 - Panel driver SKELETON `tmp/paneldrv/` ALL PASS: `mv=0` fail-closed per
   supply, clocks-present precondition (no in-tree clocks-on export; clocks
   are firmware-left-on). Superseded by in-tree uncalled driver (hakios
-  `a24bc3c`, 14 scenarios); extern DCS tables only, GPL decision pending.
+  `a24bc3c`, 14 scenarios); DCS now applied in-tree (above).
+- Panelapply tests PASS both trees (`tmp/panelapply/`): features cmp=0,
+  boards check ok (hakios 3 boards/3 SoCs, devices 2/2 + `--devices .`),
+  `boards_test` 86 OK both, `tools_test` 22 OK both, `lcdb_test`
+  10 scenarios ok, `panel_s6e3fa9_test` 14 scenarios ok,
+  `targeted_failed=0` (sanitizers, aarch64/qemu legs omitted host-only);
+  mirror cmp post-commit 8/8 IDENTICAL. Host-only, not on-device proof.
 
 ### Blocked on
 - Panel supply vote for vddio/lab/ibb/vdda **UNKNOWN** (stock votes only
-  `vddi`/`vddr`; `supply-mv` zeros pending device readback; lab/ibb LCDB
-  regulator min itself is recorded, see Hardware); cmd-mode auto-refresh /
-  GOP op1 flush skip unproven host-side; first device bootlog
-  (`found supported panel` vs `choose last panel`) is the evidence
-  (baseline: Display).
+  `vddi`/`vddr`; `supply-mv = <1696 0 0 3000>` are stock-init values
+  inside checker ranges, not proven votes; lab/ibb adopted at
+  validate-time; lab/ibb LCDB regulator min itself is recorded, see
+  Hardware); on-device validation pending (driver uncalled, NOT RUN ON
+  A PHONE); cmd-mode auto-refresh / GOP op1 flush skip unproven
+  host-side; first device bootlog (`found supported panel` vs
+  `choose last panel`) is the evidence (baseline: Display).
 - Vendor gamma table / HBM above level 255 not encoded; reset/TE not driven,
   relies on bootloader splash state (baseline: Vendor cross-check).
 
 ### Next host step
-Panel driver in-tree uncalled; blocked on (a) user GPL-table decision (no
-DCS bytes in tree yet) and (b) `supply-mv` device readback; produce the
-panel XML from the embedded stock DisplayDxe XML (authoritative) and diff
-it host-side against the hand XML; keep `supply-mv` zeros pending device
-readback.
+Panel driver in-tree uncalled; GPL DCS table applied and `supply-mv`
+filled stock-init (above) — decisions done, NOT proven votes. Next:
+on-device validation pending (nothing calls the driver yet); produce
+the panel XML from the embedded stock DisplayDxe XML (authoritative)
+and diff it host-side against the hand XML.
 
 ## Touch
 
@@ -476,7 +575,17 @@ readbacks pass, and SNOC schema keys land.
   Extraction device-gated (revocation ACTIVE). Affects GPU, WiFi,
   ADSP/CDSP/modem.
 - Panel supply vote **UNKNOWN** (stock votes `vddi`/`vddr` only; see
-  Display — `supply-mv` zeros pending device readback).
+  Display — `supply-mv = <1696 0 0 3000>` stock-init, not proven votes,
+  lab/ibb adopted by lcdb2, on-device validation pending).
+- Darwin165 inputs recreated (`tmp/fetchAexec/`): `darwin165/` tree
+  KEPT 6.3G (6516708586 B), cache 43 files, rootfs 43410 files /
+  cryptex 1457 / cryptex-app 884, sentinel `.done-rootfs` present
+  (same-second as copied `select-system.py`), manifest 59854 lines,
+  EXIT=0 attempt 3 (2 scratch bugfixes: symlink-aware size sweep,
+  manifest `[ -s ]` check). No volume build (`mkapfs` not run);
+  candidate build blocked F/S decision + lane (main decides
+  retention). Rollback: `rm -rf …/darwin165`, recreate from
+  `/home/signalss/a71/tmp/ios-check/` inputs (permanent on host).
 - Guard: both Enhanced-V2 restrictions exempted host-side (xnu
   `ed4ee3b` extends the task-control exemption to the OOL array count
   check); kernel relinked `ab7021db5b0f...1bda73`, packed into cand66
@@ -520,11 +629,13 @@ readbacks pass, and SNOC schema keys land.
 ## Candidate lineage
 
 Images in `/home/signalss/a71/tmp/work/` (`boot-phoenixNN.img`) and
-per-candidate scratch dirs. Cand80v2 flashed heimdall `--BOOT`
-user-go exact-sha, now on boot partition and PANICKED on boot
-(supersedes cand79 there; cand79 `1d929e23...` host-preserved
-rollback). Cand72cheap/cand73/cand74/cand75all host-only, NOT
-flashed (each needs user exact-sha go).
+per-candidate scratch dirs. Device boot partition NOW holds
+cand83 `0750f0f4...` (flashed exact-sha, BOOTED slack81/
+slack82; prefix readback boot81rb/boot82rb head-sha == image;
+cand79 `1d929e23...` host-preserved primary rollback). Prior
+cand80v2 `cf32d50d...` panic image superseded on device.
+Cand72cheap/cand73/cand74/cand75all host-only, NOT flashed
+(each needs user exact-sha go).
 
 | Cand | sha256 (prefix) | Delta |
 | --- | --- | --- |
@@ -546,7 +657,8 @@ flashed (each needs user exact-sha go).
 | cand77 | `0535fb3c` | Diag77 kernel `ae423064...` + heartbeat-print loader `8f74ace0...` only vs cand76 `d8566f0c...`; cmdline 401 B/identity/ramdisk byte-identical, verify PASS `tmp/cand77pack/`; flashed heimdall `--BOOT` exact-sha, BOOTED. Fresh slack77 `a509ec36486fb64a29f7428e86fc78e8ffcd64c1c2d98966fa2305a76c194422` (`tmp/cand77pack/parse77.txt`, `tmp/timeline77/`): init PASSED, hello fresh, `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `MIGDIAG stub3403 check=-304 size=64 dcnt=1 bits=0x80001211` / `REPLYDIAG id=3503 size=44 dcnt=0` (no `ret=`), ENTERDIAG/INHERITDIAG 0 raw, heartbeat 1, ns7 panic pre-spawn. B2a: gate size equality `ipc_kmsg.c:2944`, kernel 64 vs required 52. Next cand78v2 gatefix3403 bounded+normalize. |
 | cand78b | `ccb139c3` | Gatefix3403+replydiag2 kernel `4ce85789...` only vs cand77 `0535fb3c...`; loader `8f74ace0...` + cmdline 401 B/identity/ramdisk carried byte-identical, verify PASS `tmp/cand78bpack/`; flashed heimdall `--BOOT` exact-sha, BOOTED, boot-prefix readback match `ccb139c3...`. Fresh slack78 `b674243a2aa31613658471d481f22d9a44388a721392b459f8c086aaa29814e5` (`tmp/cand78bpack/parse78.txt`, `tmp/timeline78/`): init PASSED, hello fresh, `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `ENTERDIAG register3 task=0xfffffff50fece838 p1=0x100b4fe0 p2=0x0 p3=0x0 self=1` / `REPLYDIAG id=3503 size=44 dcnt=0 ret=0 (0x0)`, success combo S0, INHERITDIAG/stub3403/ns7 0 raw; post-ret=0 `Darwin Bootstrapper Version 7.0.0` + boot-args Notice incl. `applog_name=backboardd exec_log=backboardd`, zero spawn/exec; HUNG `heartbeat 1` hang-detector, no PANIC. Next blocker: launchd wedge post-boot-args pre-exec (hypothesis rank 1); cand78c injection DEFERRED. |
 | cand79 | `1d929e23` | Hbstall diag kernel `4a9d15923a1835f23d368191fd89a6bb1559fb5040a70b23e01c55464c33159d` only vs cand78b `ccb139c3...`; loader `8f74ace0...` + cmdline 401 B `b1f4c54a...`/identity/ramdisk carried byte-identical, verify PASS `tmp/cand79pack/`; flashed heimdall `--BOOT` user-go exact-sha, BOOTED, prefix readback exact `1d929e23...`. Fresh slack79 `6b4f2f17f6807aefd5da237a0ecc9ff1e91e027add80de5109f6d882dde5d332` (`tmp/cand79pack/parse79.txt`, `tmp/lwait79/`): `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `ENTERDIAG register3 task=0xfffffff4300cf7f0 p1=0x6348e700 p2=0x0 p3=0x0 self=1` / `REPLYDIAG id=3503 size=44 dcnt=0 ret=0 (0x0)`, `HBEAT fire pre=0 en=0` x1 fresh, `HBEAT2` 0 raw, `LWAIT trap#1 rcv_name=0x50f timeout=0 opt=0x8004070200000003` / trap#2 same / trap#3 `rcv_name=0xe03` same timeout/opt, INHERITDIAG/stub3403/ns7 0 raw; HUNG `heartbeat 1` hang-detector, no PANIC. Timer-death confirmed (promotion entry never reached); trap#3 sync-MIG block Fork C rank 1 hypothesis (entry-only). Next cand80 timerfix HOLD v2 pending, review must-fix 1-2, NOT flashed, no sha claimed. |
-| cand80v2 | `cf32d50d` | Timerfix-v2 kernel `9da1fa34cd3c0e681cf4edce99df0e2ee3bda14d4a5a4027571f3722c80c9b9e` only vs cand79 `1d929e23...`; loader `8f74ace0...` + cmdline 401 B `b1f4c54a...`/identity/ramdisk carried byte-identical, verify PASS `tmp/cand80v2pack/`; flashed heimdall `--BOOT` user-go, prefix readback proven (boot80rb head-sha == `cf32d50d...`). Fresh slack80 `3ee4c23d9a2edd6b340c63d32f5f7719d22b300d540523470a4a718292030017` (harvest4 device-side dd file pull, no exec-out tail; `tmp/slack80parse/VERDICT.md`): `== PANIC: thread_call.c:2096 Assertion failed: ml_timer_forced_evaluation() == TRUE at pc 0xfffffff0073c0f38, lr 0xfffffff0073c0f28` (staged abs=3845), all diag counts 0 (panic pre-register3/pre-heartbeat); parse53 timestamps bug footnote (exit 1, signatures complete). Verdict DO NOT FLASH panic-proven (forced_evaluation TRUE return contract). Next timerfix-v3 amendment PENDING (return TRUE thread path), cand82 HOLD. |
+| cand80v2 | `cf32d50d` | Timerfix-v2 kernel `9da1fa34cd3c0e681cf4edce99df0e2ee3bda14d4a5a4027571f3722c80c9b9e` only vs cand79 `1d929e23...`; loader `8f74ace0...` + cmdline 401 B `b1f4c54a...`/identity/ramdisk carried byte-identical, verify PASS `tmp/cand80v2pack/`; flashed heimdall `--BOOT` user-go, prefix readback proven (boot80rb head-sha == `cf32d50d...`). Fresh slack80 `3ee4c23d9a2edd6b340c63d32f5f7719d22b300d540523470a4a718292030017` (harvest4 device-side dd file pull, no exec-out tail; `tmp/slack80parse/VERDICT.md`): `== PANIC: thread_call.c:2096 Assertion failed: ml_timer_forced_evaluation() == TRUE at pc 0xfffffff0073c0f38, lr 0xfffffff0073c0f28` (staged abs=3845), all diag counts 0 (panic pre-register3/pre-heartbeat); parse53 timestamps bug footnote (exit 1, signatures complete). Verdict DO NOT FLASH panic-proven (forced_evaluation TRUE return contract). Root cause corrected: v2 store elimination, not expire_local encoding. Superseded on device by cand83 (timerfix-v3 flashed exact-sha, BOOTED slack81/slack82, no panic). |
+| cand83 | `0750f0f4` | Timerfix-v3+unfix+cand81-diag+hostport-diag kernel `3aee972a4d6e2fdb35238051c5d757aadd5ad7ffb3b167042fb46d8ba582a161` (18461336 B) only vs cand82 `6910ee00...` (superseded, never substitute); loader `8f74ace0...` + cmdline 401 B `b1f4c54a...`/identity/ramdisk carried byte-identical, verify PASS `tmp/cand83pack/` incl. 9MiB (image `0750f0f4f248ae9f1a14b503b4a6aadd9ecdcb8769ccddbea4b6e6a9885a6706`, 9056256 B). Disasm gate PASS: forced rescue-only, `stlr` in_progress stores materialized. FLASHED exact-sha (user DOWNLOAD; initial go attempt TWRP/pty-wedged, later prefix readback boot81rb/boot82rb == `0750f0f4...`), BOOTED. Slack81 verdict (`e563449948a10328dcfdc7b6f5a215b3e100a16d2a95233f50b8bccc5a815cc6`, cut 48.006s): breakthrough no-panic v3 proven, HBEAT x2 pre=[0,1], trap3 kr=0/mr=0 8/8, fsck[4] 46.063s skipped OS container, mount[5] 46.322s stopped post-sysctl, ustacks 44.535s no backboardd, stat64=2 ENOENT/getattrlist=22 EINVAL (`tmp/mountaudit/report.md`). Slack82 (`92a41559c6af781780df1c88ce0ead308a1a284d4564cd538f501b3d665e770e`, cut 47.136s): no panic, HBEAT x4 pre=[0,1,2,3], cut at launchd fsctl after sysctl mib 6 143=22 just before fsck/mount spawn (slack81 pace equivalent), LWAIT/CONSTRUCT absent (loader kept-lines empty, cut before construct phase), ustacks no-backboardd x4 to 38.625s. Do-not-flash retained: `cf32d50d...`/`833dc2fc...`/`f074ec42...`. |
 
 ## Sources
 
@@ -591,4 +703,10 @@ superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
 `tmp/slack80parse/VERDICT.md`, `tmp/slack80parse/parse80.txt`,
 `tmp/harvest4/out/summary.txt`, `tmp/loaderonly/report.md`,
 `tmp/unfix/report.md`, `tmp/senderhunt/report.md`,
-`tmp/xpctrigger/scan_out.txt`.
+`tmp/xpctrigger/scan_out.txt`, `tmp/xpctrigger/report.md`,
+`tmp/timerfix2review/report.md`, `tmp/cand83pack/report.md`,
+`tmp/cand83pack/runbook-cand83pack.txt`,
+`tmp/cand83pack/disasm-gate.txt`, `tmp/panelapply/report.md`,
+`tmp/fetchAexec/report.md`, `tmp/mountaudit/report.md`,
+`tmp/harvest5/out/slack81-fresh.txt`,
+`tmp/harvest7/out/slack82-fresh.txt`.
