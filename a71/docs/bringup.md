@@ -2,21 +2,35 @@
 
 Date: 2026-12-11.
 
-Scope: host-only docs status. Post-cand69: slack audit
-(`tmp/slackwhy/report.md`) proved zero cand69 slack writes: cand69 loader
-built without `-DLOG_PARTITION=u"boot"` / offset `0x3000000` (defaults
-`u"logdump"`/0; A71 GPT has no `logdump`). Fix committed hakios `fa4afb1f` /
-devices `789276b1`: device `echo_kernel_log` calls removed (QEMU kept),
-`build.sh` defaults boot defines for `platform_a71`. Cand70 (sha
-`1c223e8a...`) flashed exact-sha; user boot: NO second screen
-(user-confirmed), slack fresh sha `cbf8463d...` = 3x4096 B verified writes,
-old namespace 23 `EXC_GUARD` 0 fresh; new failure: launchd abort ns7
-`could not set up inheritance port` at `mach_ports_register` after hello.
-INHERITDIAG diagnostic committed xnu `5328f65` (log-only `ipc_tt.c` sites
-A/B/C); cand71 pack in progress separately (not claimed packed/flashed).
-Mu-Silicium UEFI image: user-tested black screen, track dropped. Linux
-mainline prep cancelled (user already tested own Linux image, failed; do
-not revive). History: Cand67 built host-only PASS
+Scope: host-only docs status. Loader no-second-screen fix hakios
+`fa4afb1f` / devices `789276b1` (boot-slack defines, device
+`echo_kernel_log` removed) proven cand70+ (user-confirmed NO second
+screen, slack fresh writes verified; cand70 fresh `cbf8463d...` =
+3x4096 B; ns7 launchd abort after hello is the cand70 failure).
+Parser53 (`tmp/parsefix/`) corrects kernel-copy classification; old
+hunt52 parser misclassifies it. Cand71: init stall pre-launchd-exec
+(fresh ends after audio device, `32 applications waiting` absent),
+INHERITDIAG raw 0 fresh; hello/ns7 in slack71 are cand70 residue,
+prev-identical (`tmp/hangwhy/`, `tmp/initstall/`); frequency across
+informative boots 3/4 pass, nondeterministic (`tmp/initfreq/`).
+INHERITDIAG guaranteed capture committed: diagmirror xnu `23bcd67`
+(`hakios_tl->loader_log_line` ring) + heartbeat KERNEL-priority
+1-line xnu `800c627d` (`loader_return.c:981`). Framefix selector74
+SupportedFrameInfo count1/{1,1} committed hakios `540a7061` /
+devices `47602022` (`tmp/framefix/`, `tmp/frameR1/`). MIG fix
+`ipc_kmsg` OOL expansion +38/-1 built scratch-only (`tmp/migfix2/` on
+`23bcd67`; combined `tmp/kall/` kernel `fabd510c...`, evidence PASS
+a-d, NOT committed to xnu main). Boot partition NOW: cand72
+`4c5000fa...` flashed exact-sha, not yet booted by user at last check
+(slack72 == slack71 `02254c07...`). Host-only candidates NOT flashed
+(each needs user exact-sha go): cand72cheap `cc16004e...`
+(`apfs_cheap=0` cmdline append only; token `tmp/cheaparg/`, audit
+`tmp/apfslock/`), cand73 `0f9f3876...` (MIG kernel), cand74
+`87763ddc...` (framefix kernel `e5a1ee51...`), cand75all packing at
+brief, image `d0b041ce...` appeared host-only during this edit with
+verify PASS (not flashed). Mu-Silicium/UEFI-PC: user-tested black
+screen, track dropped. Linux mainline prep cancelled (user own test
+failed; do not revive). History: Cand67 built host-only PASS
 (`tmp/cand67/boot-phoenix67.img`, sha `fc565f744ffe...`, 9052160 B; kernel
 `fb9dd825...` from hakios `aceada23` + xnu `ed4ee3b` + surface try-lock
 `36096ab` + touch aggregator `aceada23` + scratch `sched_prim` include;
@@ -49,10 +63,10 @@ header gen in `kernel/build.sh` from pinned 6.12.119 tarball (sha
 31443 B sha `3bb39db8...` not committed; `WIFI_WCN3990` default y but unset
 in bringup/qemu, no `drivers.c` call/bootarg; tests wifi3990 16/16,
 platform 7/7, kconfig OK; device call still blocked on readbacks/blobs.
-Git heads snapshot at writing (2026-12-11, verified at end): hakios
-`common` ahead 47 (`fa4afb1f`, clean), devices `devices` ahead 77
-(`789276b1`, plus this docs commit), xnu `hakios` branch `5328f65`
-(clean, no upstream).
+Git heads snapshot at writing (2026-12-11, verified before edit):
+hakios `540a7061`, devices `47602022` (plus this docs commit), xnu
+`800c627d`; all clean before edit. `make test` exit 0, 207 sections
+(`tmp/maketest8/`). Mirror 1504 identical (`tmp/mirrorrecount/`).
 Hardware values come from `hardware-baseline.md`; **UNKNOWN** means the
 audits found no reliable value. Test results cite host logs in
 `/home/signalss/a71/tmp/` only where they exist.
@@ -108,9 +122,11 @@ audits found no reliable value. Test results cite host logs in
   byte-identical (sha256 `b65b12a1...`; proved via `git archive` rebuild —
   the intervening logstore change is a +1 declaration, zero codegen).
   Cand66 image sha `0a45056d...` reconfirmed on disk.
-- `make test` rerun5 (`tmp/maketest5/`, head hakios `afb6d995`): 205
-  sections, exit 0, 0 FAIL (WiFi rail33 `afb6d995` + surface try-lock
-  `36096ab` included; rerun4 exit 0 at `064e251` superseded). Rerun3 (`tmp/maketest3/`, head `99df841`) had
+- `make test` rerun8 (`tmp/maketest8/`, head hakios `fa4afb1f`): exit 0,
+  207 sections, 0 FAIL. Rerun5 (`tmp/maketest5/`, head hakios `afb6d995`)
+  superseded: 205 sections, exit 0, 0 FAIL (WiFi rail33 `afb6d995` +
+  surface try-lock `36096ab` included; rerun4 exit 0 at `064e251`
+  superseded). Rerun3 (`tmp/maketest3/`, head `99df841`) had
   exactly 1 FAIL = `touch_sec_ts` aarch64 `irq_initialized` publish race
   (test line 965, values matched mid-init), fixed before rerun4: flag
   published last via seq_cst store, single `done:` point (hakios `064e251` /
@@ -133,14 +149,15 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Host-only: flash cand69 only on explicit user lift of revocation + exact-sha
-go (`bd727499...`); runbook `tmp/cand69/runbook-cand69.txt` discriminators
-in order: fresh slack, launchd survived (no namespace 23; `EXC_GUARD`
-subcode verbatim if died), presenter `opened by:` + panel frame, GOP
-clear/second screen gone, frame 1 vs subsequent (`flipping: off`, no
-underrun), SwapBegin/SwapEnd selectors 4/5, surface try-lock, sec_ts
-aggregator absent on this cmdline, wifi3990 built-but-uncalled (no start).
-No device run; revocation ACTIVE; cand66-cand69 unflashed.
+Boot partition holds cand72 `4c5000fa...` (flashed exact-sha, not yet
+booted by user at last check: slack72 == slack71 `02254c07...`).
+Discriminators in order (parse53, fresh only): fresh slack writes,
+init past audio (`32 applications waiting`), launchd hello/exec,
+INHERITDIAG in ring if `mach_ports_register3` executes (guaranteed
+capture xnu `23bcd67` + heartbeat `800c627d`), no second screen,
+presenter `opened by:`. Cand72cheap/cand73/cand74/cand75all are
+host-only, NOT flashed; each needs user exact-sha go. No device run
+by assistant.
 
 ## Display
 
@@ -192,6 +209,7 @@ No device run; revocation ACTIVE; cand66-cand69 unflashed.
   four rails (vddio/lab/ibb/vdda) stay firmware-left-on. Pool candidate
   `supply-mv = <1800 4600 4600 3000>` is unproven for S6E (baseline,
   devices `08bb1f8a`); `board.dts` keeps zeros pending device readback.
+  Round-2 (`tmp/panelsupply2/`): panel votes absent, zeros stay.
 - Panel driver IN-TREE uncalled (hakios `a24bc3c`, reg `095589b`):
   `drivers/board/panel_s6e3fa9.{c,h}`, extern DCS tables only (GPL decision
   still pending user — deferred, no bytes in tree), host test 14 scenarios,
@@ -266,6 +284,9 @@ readback.
   default-off implementation (hakios `4bf837c`/`59420e3`): route switch
   NONE / AGGREGATOR INTID 240 / DIRCONN INTID 569 via `touch_irq=`.
   Device readback must still pick the route.
+- Touch READY audit (`tmp/touchready/`): ready for opt-in device test
+  (`touchscreen=1 touch_irq=1`, then separately `touch_irq=2`); polling
+  rescues known gaps. Still unproven on device (no `touch_irq` boot yet).
 
 ### Blocked on
 - Firmware `tsp_sec/y771_a71_1l.bin` lives in chip flash; no upload path.
@@ -355,8 +376,11 @@ After `extract-files.py` exists, header-check the zap blob on host
 ### Blocked on
 - Blobs absent on host: `wlanmdsp.mbn`, `bdwlan.bin` (paths audit:
   `bdwlan` subdir + `wlanmdsp` still LOW/UNKNOWN; baseline WLAN).
+  Gap #1 (`tmp/wifiblock/`): firmware sweep-proven absent on host.
 - SNOC/QMI runtime path unproven; driver/platform in-tree uncalled.
 - Device readbacks pending: rfclka1 cmd-db presence, SMC hyp status.
+  `rfclka1` addr absent host-locally (`tmp/rfclka/`): no proven numeric
+  cmd-db address; runtime name lookup only, test fake uncorroborated.
 
 ### Next host step
 Write `scripts/extract-files.py` (pending; pull list prepared, see
@@ -388,13 +412,20 @@ readbacks pass, and SNOC schema keys land.
   `tmp/krebuild` deleted.
 - Slack gate hardware-only objections: BA-write-while-running (S1) and
   doorbell masking (S2) above.
-- `make check` docs-check FIXED (323 args; see Boot). `make test` rerun5
-  (`tmp/maketest5/`, head `afb6d995`): 205 sections, exit 0, 0 FAIL (rerun3's
-  single touch publish-race FAIL fixed `064e251`/`12557df`).
+- `make check` docs-check FIXED (323 args; see Boot). `make test` rerun8
+  (`tmp/maketest8/`, head `fa4afb1f`): exit 0, 207 sections, 0 FAIL
+  (rerun5 205 superseded; rerun3's touch publish-race FAIL fixed
+  `064e251`/`12557df`).
+- Watchdog unarmed (`tmp/watchdog/`): Haven virt-wdt SMCs return -1 on
+  SM7150 (feature absent), `wdt_armed=0`, nobody pets; HW wdt untouched.
+- PSCI benign + 7-core math keep 7+1 (`tmp/psciwarn/`, `tmp/core0/`):
+  `secondary-entry not found` expected on cand71; core0 stays loader,
+  kernel gets 7 cores (external hung watcher vs `cpus=8` exclusive).
 - Mirrors CONVERGED: recount of tracked files (mode+sha via `ls-files
   -s`) — 1504 common files identical, 0 differ / 0 only-one-side (devices
-  1674 tracked = 1504 common + 170 `a71/` excluded; recount after WiFi/
-  surface/touch commits, `tmp/mirrorcheck/report.md`). Both clean at
+  1674 tracked = 1504 common + 170 `a71/` excluded; `tmp/mirrorrecount/`
+  at hakios `fa4afb1f` / devices `9e2e6e7b`, drift `a71/` docs only;
+  prior recount `tmp/mirrorcheck/report.md`). Both clean at
   recount apart from this file in devices. History: libmini + `init.c` +
   `init_test.c` synced identical (devices `53dc5fa`, `5d006de`; `usleep`
   busy-wait deliberate); `boards.py`/`board.h` synced identical (devices
@@ -410,9 +441,10 @@ readbacks pass, and SNOC schema keys land.
 
 ## Candidate lineage
 
-Images in `/home/signalss/a71/tmp/work/` (`boot-phoenixNN.img`).
-Cand64-cand69 host-only; cand70 flashed exact-sha (above). No claim
-cand71 packed/flashed.
+Images in `/home/signalss/a71/tmp/work/` (`boot-phoenixNN.img`) and
+per-candidate scratch dirs. Cand72 flashed exact-sha, now on boot
+partition (not yet booted at last check). Cand72cheap/cand73/cand74/
+cand75all host-only, NOT flashed (each needs user exact-sha go).
 
 | Cand | sha256 (prefix) | Delta |
 | --- | --- | --- |
@@ -424,6 +456,12 @@ cand71 packed/flashed.
 | cand68 | `9840736c67cc` | Cmdline-only vs cand67: appends `fb_flip=0 fb_scanout=0` (framepath top hypothesis); kernel `fb9dd825...` + loader `b65b12a1...` identical to cand67; PASS (host-only, not flashed; 9052160 B). Runbook `tmp/cand68/runbook-cand68.txt`. |
 | cand69 | `bd727499ba9a` | Reproducibility vs cand68: kernel only replaced; kernel `e3e875e1...` 18460112 B from committed hakios `bb3c466f` + xnu `ed4ee3b` (guard `ipc_policy.c` `398fa57..ed4ee3b` only, zero scratch tweaks; wifi3990 8 symbols uncalled, sec_ts aggregator, `_IOLockTryLock`, AppleM2CLCD 23); loader `b65b12a1...` + cmdline cand68 exact (no `ipc_legacy`) identical; PASS (host-only, not flashed; 9054208 B, verify incl. 9MiB readback); supersedes cand68 as preferred. Runbook `tmp/cand69/runbook-cand69.txt`. |
 | cand70 | `1c223e8a` | Loader rebuilt with boot slack defines (hakios `fa4afb1f` / devices `789276b1`; no device `echo_kernel_log`); flashed exact-sha. User boot: NO second screen, slack fresh `cbf8463d...` = 3x4096 B verified writes, namespace 23 `EXC_GUARD` 0 fresh; launchd abort ns7 `could not set up inheritance port` at `mach_ports_register` after hello. |
+| cand71 | `1ca5cb2b` | INHERITDIAG kprintf diag kernel only vs cand70 (xnu `5328f65` sites A/B/C); loader/cmdline identical to cand70. Boot: init stall pre-launchd-exec, INHERITDIAG raw 0 fresh; hello/ns7 hits are cand70 residue (parse53, `tmp/hangwhy/`, `tmp/initstall/`). |
+| cand72 | `4c5000fa` | Diagmirror kernel only vs cand71 (xnu `23bcd67` `hakios_tl` ring mirror, hakios `40ed49e1`); loader/cmdline identical to cand71. Flashed exact-sha, NOW on boot partition; not yet booted by user at last check (slack72 == slack71 `02254c07...`). |
+| cand72cheap | `cc16004e` | Cmdline append only vs cand72: `apfs_cheap=0` (verified token `tmp/cheaparg/`; cheap-fill/`am_lock` audit `tmp/apfslock/`); kernel/loader identical to cand72. Host-only, NOT flashed. |
+| cand73 | `0f9f3876` | MIG scratch kernel `ae381271...` only vs cand71 (xnu `23bcd67` diagmirror + `ipc_kmsg` OOL expansion +38/-1, `tmp/migfix2/`, NOT committed to xnu main); loader/cmdline cand71. Host-only, NOT flashed. |
+| cand74 | `87763ddc` | Framefix kernel only vs cand72: kernel `e5a1ee51...` (hakios `540a7061` selector74 count1/{1,1} + xnu `23bcd67`); loader/cmdline cand72. Host-only, NOT flashed. |
+| cand75all | `d0b041ce` | Packing at task brief; kall 4-fix kernel `fabd510c...` (xnu `800c627d` heartbeat + diagmirror + framefix + MIG scratch-only, evidence PASS a-d in `tmp/kall/`, MIG NOT committed to xnu main) vs cand72 kernel only; image appeared host-only during this edit, verify PASS. NOT flashed. |
 
 ## Sources
 
@@ -443,4 +481,14 @@ cand71 packed/flashed.
 superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
 (rerun3, exit 2, 1 FAIL, since fixed), `tmp/maketest4/make-test.log`
 (rerun4, exit 0, 0 FAIL), `tmp/maketest5/make-test.log` (rerun5, exit 0,
-0 FAIL), `tmp/fwpaths/paths.md`.
+0 FAIL), `tmp/maketest8/report.md`, `tmp/fwpaths/paths.md`,
+`tmp/mirrorrecount/report.md`, `tmp/parsefix/report.md`,
+`tmp/hangwhy/report.md`, `tmp/initstall/report.md`, `tmp/initfreq/report.md`,
+`tmp/diagmirror/report.md`, `tmp/hbeatfix/report.md`, `tmp/framefix/report.md`,
+`tmp/frameR1/report.md`, `tmp/migfix2/report.md`, `tmp/kall/report.md`,
+`tmp/cheaparg/report.md`, `tmp/apfslock/report.md`,
+`tmp/cand72/runbook-cand72.txt`, `tmp/cand72cheap/runbook-cand72cheap.txt`,
+`tmp/cand73/runbook-cand73.txt`, `tmp/cand74/runbook-cand74.txt`,
+`tmp/cand75all/runbook-cand75all.txt`, `tmp/watchdog/report.md`,
+`tmp/panelsupply2/report.md`, `tmp/rfclka/report.md`, `tmp/wifiblock/report.md`,
+`tmp/psciwarn/report.md`, `tmp/core0/report.md`, `tmp/touchready/`.
