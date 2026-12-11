@@ -349,7 +349,10 @@ stay firmware-left-on. The mechanism is `dsi_pwr.c:51-63` parse
 1800-1904 mV, `lab`/`ibb` 4600-6000 mV (`sdmmagpie-sde-display.dtsi:42-64`),
 `vdda-3p3` 3000-3000 mV (`:98-100`). Candidate `supply-mv = <1800 4600 4600
 3000>` is those pool mins, **not proven for S6E**; `board.dts` keeps `<0 0 0 0>`
-until device readback.
+until device readback. Host re-audit confirms: generic `lab`/`ibb` supply
+node (`sm7150-sec-a71-eur-overlay-r05.dts:2163-2174`, 4600-6000 mV) is
+orphaned — no S6E reference, stock `dt.tar` phandle scan finds no consumer —
+so even the pool values are generic-only, not an A71 S6E vote. Keep zeros.
 
 `USE_CUSTOM_DISPLAY_DRIVER = 0` selects `SimpleFbDxe`, which only maps the
 `Display Reserved` region (`0x9C000000`+`0x1800000`) and exposes GOP; it never
