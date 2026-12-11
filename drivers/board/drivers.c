@@ -30,6 +30,7 @@ extern void hakios_bt_wcn6750_init(void);
 extern void hakios_scmi_perf_init(void);
 extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
 extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
+extern const char *hakios_panel_s6e3fa9_on(const struct hakios_board *board);  /* bsd/dev/board/panel_s6e3fa9.c */
 extern void hakios_thermal_init(void);          /* bsd/dev/board/thermal.c */
 extern void hakios_imu_init(void);              /* bsd/dev/board/imu.c */
 extern void hakios_rtc_init(void);              /* bsd/dev/board/rtc.c */
@@ -118,6 +119,13 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_BACKLIGHT) {
 		hakios_backlight_init();  /* boot-arg backlight=N: the panel's light, hw.backlight.* */
+	}
+	if (hakios_board_has(HAKIOS_HAS_PANEL_S6E3FA9)) {
+		const char *problem = hakios_panel_s6e3fa9_on(hakios_board());
+
+		if (problem != NULL) {
+			hakios_say("panel: on failed: %s\n", problem);  /* fail-soft: boot carries on */
+		}
 	}
 	if (CONFIG_QCOM_THERMAL) {
 		hakios_thermal_init();  /* boot-arg thermal=N: held back when hot, hw.thermal.* */

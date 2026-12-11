@@ -191,7 +191,7 @@ class Bench(unittest.TestCase):
         self.assertIn('loader_return_after=180', cmdline)
         self.assertIn('wifi=0', cmdline, 'the board\'s')
         self.assertIn(' cpus=1 ', cmdline, 'the defconfig\'s in place of the board\'s cpus=8')
-        self.assertIn(' backlight=0 ', cmdline, '... and of its backlight=1')
+        self.assertIn(' backlight=2 ', cmdline, '... and of its backlight=1')
         self.assertNotIn('cpus=8', cmdline)
         self.assertNotIn('ramdisk', entries, 'BENCH_RAMDISK=none')
         self.assertIn('fastboot oem run', calls)

@@ -7,7 +7,9 @@
  * high 10 ms), and the on commands replayed high-speed. Off is the off commands low-power,
  * 1 ms, the reset low, the supplies in reverse, and the DSI clocks off once.
  *
- * NOT RUN ON A PHONE, and nothing calls this yet. The DCS tables are defined in
+ * NOT RUN ON A PHONE. Called once from drivers/board/drivers.c (hakios_drivers_init,
+ * after the backlight's start) on a board with the feature; a failure is said there and
+ * the boot carries on. The DCS tables are defined in
  * board/panel_s6e3fa9_dcs.c from board/panel_s6e3fa9_init.inc (panel_s6e3fa9.h).
  *
  * Precondition, not done here: the DSI clocks are on. The firmware leaves them on, there is
@@ -103,6 +105,7 @@ panel_validate(const struct hakios_board *board)
 		}
 		adopted_lab_mv = mv[0];
 		adopted_ibb_mv = mv[1];
+		say("panel: lcdb left-on adopted lab %u ibb %u\n", adopted_lab_mv, adopted_ibb_mv);
 	} else {
 		if (PANEL->supply_mv[SUPPLY_LAB] < LCDB_MV_MIN || PANEL->supply_mv[SUPPLY_LAB] > LCDB_MV_MAX) {
 			return "lab's millivolts are not said or outside 4000 to 6000";
@@ -268,6 +271,7 @@ hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 		panel_rollback(board, completed);
 		return "the panel's commands could not be sent";
 	}
+	say("panel: dcs %s %u/%u sent\n", "on", hakios_panel_tx_on_count, hakios_panel_tx_on_count);
 	panel_state = PANEL_ON;
 	say("panel: on\n");
 	return NULL;
