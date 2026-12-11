@@ -225,6 +225,10 @@ struct hakios_board {
 	struct {
 		uint32_t cmd_db, cmd_db_size;
 		uint32_t rsc, tcs_offset;       /* the application processor's "drv-2"; where its slot sets begin */
+		/* ponytail: board-data addresses for named resources, asked only while cmd_db == 0 (no blob
+		 * base harvested); a NULL name is an empty slot. Blob first when its base is known. */
+		const char *fallback_name[8];
+		uint32_t fallback_addr[8];
 	} rpmh;
 
 	/* the keys on the PMICs (board: buttons { }); a peripheral is slave << 8 | the high byte of its registers */
