@@ -405,6 +405,7 @@ F:	tools/analyze-userland.sh
 F:	tools/recording.py
 F:	tools/mk-focaltech-fw.py
 F:	tools/mk-libdeflate.sh
+F:	tools/mk-wlfw3990.sh
 F:	scripts/
 F:	workbench/run.sh
 F:	workbench/mutate.sh
@@ -448,6 +449,8 @@ K:	touch-goodix, touch-ft3658u, touch-ft5x06, touch-sec-ts; touchscreen=
 
 WI-FI AND THE NETWORK
 F:	drivers/board/wifi.c
+F:	drivers/board/wifi3990.c
+F:	drivers/board/wifi3990.h
 F:	drivers/board/wlfw.c
 F:	drivers/board/lx.c
 F:	drivers/board/sta.c
@@ -462,6 +465,7 @@ F:	kernel/lx/src/lx_80211.c
 F:	kernel/lx/src/lx_wpa.c
 F:	kernel/lx/src/lx_wpa.h
 T:	workbench/wifi_driver_test.c
+T:	workbench/wifi3990_test.c
 T:	workbench/apple80211_test.c
 T:	workbench/station_test.c
 T:	workbench/lx_test.c
