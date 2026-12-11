@@ -394,7 +394,8 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 }
 
 static unsigned mappings;
-vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { mappings++; return phys; }
+static vm_size_t tlmm_map_size;
+vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size) { mappings++; if (phys == 0x03400000UL) tlmm_map_size = size; return phys; }
 vm_offset_t ml_io_map_wcomb(vm_offset_t phys, vm_size_t size __unused) { mappings++; return phys; }
 
 void hakios_sec_ts_init(void);
@@ -479,6 +480,7 @@ phone(const char *name)
 	irq_handler = NULL;
 	irq_edge = irq_masked = irq_attached = false;
 	irq_attach_n = irq_mask_n = irq_unmask_n = irq_handler_n = irq_latched = irq_assert_n = 0;
+	tlmm_map_size = 0;
 	lines();
 	empty();
 }
@@ -1018,6 +1020,44 @@ touch_irq_garbage_falls_back_to_polling(void)
 	return failures != 0;
 }
 
+/* aggregator constants, pure arithmetic: with no supplies pre-defined the driver's own tile default
+ * (gpio9's NORTH tile) must land on its proven intr_cfg word, and the shared spi_cfg base on INTID
+ * 240's word; with the test's supply pre-defined, that supply still wins over the default */
+static int
+irq_real_constants_arithmetic(void)
+{
+	phone("phone-sec");
+#ifdef SEC_TS_TEST_NO_IRQ_SUPPLIES
+	CHECK(SEC_TS_IRQ_TILE == 0x509UL, "the driver's default tile is gpio9's NORTH tile: %#lx",
+	    (unsigned long)SEC_TS_IRQ_TILE);
+	CHECK(0x03400000UL + 0x1000UL * SEC_TS_IRQ_TILE + 8 == 0x03909008UL,
+	    "tile 0x509's intr_cfg word: %#lx", (unsigned long)(0x03400000UL + 0x1000UL * SEC_TS_IRQ_TILE + 8));
+#else
+	CHECK(SEC_TS_IRQ_TILE == IRQ_TEST_TILE, "the supplied tile still wins over the driver's default: %#lx",
+	    (unsigned long)SEC_TS_IRQ_TILE);
+#endif
+	CHECK(SEC_TS_SPI_CFG_BASE == 0x17c000f0UL &&
+	    SEC_TS_SPI_CFG_BASE + (((SEC_TS_TOUCH_INTID_AGGREGATOR - 32) / 32) * 4) == 0x17c00108UL,
+	    "INTID %u's spi_cfg word at the shared base: %#lx", SEC_TS_TOUCH_INTID_AGGREGATOR,
+	    (unsigned long)(SEC_TS_SPI_CFG_BASE + (((SEC_TS_TOUCH_INTID_AGGREGATOR - 32) / 32) * 4)));
+	return failures != 0;
+}
+
+/* the thread's TLMM mapping is wide enough for the NORTH tile page the aggregator route touches */
+static int
+irq_tlmm_map_widened(void)
+{
+	phone("phone-sec");
+	fake_delay_divisor = 1;
+	start("touchscreen=1 touch_irq=1");
+	WAIT_FOR(logged("touch screen ready"), 5000);
+	WAIT_FOR(irq_initialized, 2000);
+	CHECK(tlmm_map_size >= 0x510000UL, "the TLMM mapping covers the NORTH tile page: %#lx",
+	    (unsigned long)tlmm_map_size);
+	quiesce();
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -1043,6 +1083,8 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "touch_irq_1_selects_the_aggregator", touch_irq_1_selects_the_aggregator },
 	{ "touch_irq_2_selects_dirconn", touch_irq_2_selects_dirconn },
 	{ "touch_irq_garbage_falls_back_to_polling", touch_irq_garbage_falls_back_to_polling },
+	{ "irq_real_constants_arithmetic", irq_real_constants_arithmetic },
+	{ "irq_tlmm_map_widened", irq_tlmm_map_widened },
 };
 
 int
