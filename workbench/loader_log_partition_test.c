@@ -466,6 +466,34 @@ logfs_not_written(void)
 	CHECK(strstr(said, "KERNEL LOG:") != NULL, "the kernel's log on the console instead");
 }
 
+/* INHERITDIAG reaches the loader ring directly (hakios_tl in ipc_tt.c, the flipping: lines' path), not via
+ * msgbuf -- so on the ns7 panic path, where loader_return never appends msgbuf and the hung snapshot writes
+ * the raw ring (run.c:793 write_logs(ring)), the line must be in both copies with no "kernel message buffer:" */
+static void
+inheritdiag_in_hung_ring(void)
+{
+	static const char ring[] =
+	    "hakios: user exception esr=0x92000007 far=0x10000c084\n"
+	    "MiniIOMobileFramebuffer: flipping: off (fb_flip 0)\n"
+	    "INHERITDIAG mach_ports_register3 fail site=B kr=0x11 idx=0 type=3 ipc_active=1 self=1\n"
+	    "\n== PANIC:  initproc exited -- exit reason namespace 7 subcode 0x1"
+	    " description: could not set up inheritance port ==\n";
+	uint64_t len = sizeof(ring) - 1;
+
+	phone();
+	memcpy(klog, ring, len);
+	write_logs(klog, len);
+	CHECK(holds(parts[LOGDUMP].bytes, parts[LOGDUMP].size,
+	    "INHERITDIAG mach_ports_register3 fail site=B kr=0x11 idx=0 type=3"),
+	    "staged holds the diag line: %s", said);
+	CHECK(memcmp(parts[LOGDUMP].bytes + KERNEL_LOG_OFFSET, ring, len) == 0,
+	    "kernel copy is the raw ring, diag line and all");
+	CHECK(!holds(parts[LOGDUMP].bytes, (uint64_t)BLOCKS * 4096, "kernel message buffer:"),
+	    "no msgbuf append on this path (loader_return never ran)");
+	CHECK(only_logdump_written(), "only logdump: %u %u, %u past its end", parts[0].writes, parts[2].writes,
+	    parts[LOGDUMP].past_end);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -476,6 +504,7 @@ main(int argc, char **argv)
 		{ "only_gpt_partitions", only_gpt_partitions }, { "failures_are_not_the_same", failures_are_not_the_same },
 		{ "blocks_bigger_than_the_buffer", blocks_bigger_than_the_buffer },
 		{ "logfs_not_written", logfs_not_written }, { "unverified_panic_not_echoed", unverified_panic_not_echoed },
+		{ "inheritdiag_in_hung_ring", inheritdiag_in_hung_ring },
 	};
 
 	if (argc < 2) {
