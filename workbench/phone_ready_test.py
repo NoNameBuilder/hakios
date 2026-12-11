@@ -100,8 +100,9 @@ class Checkout(unittest.TestCase):
     def test_all_of_it_here(self):
         found = self.lines('phone_first')
         self.assertEqual({what: state for what, (state, _) in found.items()},
-                         {'fastboot': 'ok', 'adb': 'ok', 'uefi': 'ok', 'kernel': 'ok', 'loader': 'ok', 'identity': 'ok',
-                          'small image': 'ok', 'system image': 'ok'})
+                         {'fastboot': 'ok', 'adb': 'ok', 'uefi': 'ok', 'kernel': 'ok', 'loader': 'ok',
+                          'loader identity': 'NOTE', 'identity': 'ok', 'small image': 'ok', 'system image': 'ok'})
+        self.assertIn('placeholder identity (sha256 ', found['loader identity'][1])
         code, said = self.run_main('phone_first')
         self.assertEqual(code, 0, said)
         self.assertIn('phone-ready: zeta, for phone_first', said)
@@ -202,6 +203,7 @@ class Checkout(unittest.TestCase):
         del self.env['BENCH_IDENTITY']
         self.loader.write_bytes(LOADER.replace(b'hakios-placeholder', b'iPhone99,9'))
         self.assertEqual(self.lines()['identity'][0], 'ok', 'built into the loader')
+        self.assertNotIn('loader identity', self.lines(), 'a real loader carries its identity: no placeholder note')
 
     def test_tools(self):
         (self.dir / 'bin/fastboot').unlink()

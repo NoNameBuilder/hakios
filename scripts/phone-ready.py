@@ -16,6 +16,7 @@ without it, and do less) or MISSING (./bench would stop). Exit 0 when nothing is
 a run or a phone that is not here.
 """
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -150,6 +151,9 @@ def check(name, board, runs, env):
                    'arch/arm64/boot/build.sh (make loader), then ./bench reload')
     else:
         current(report, 'loader', loader_path, LOADER_SOURCES, 'arch/arm64/boot/build.sh (make loader), then ./bench reload')
+        if PLACEHOLDER in loader:
+            report.add('NOTE', 'loader identity',
+                       f'placeholder identity (sha256 {hashlib.sha256(loader).hexdigest()}): identity comes from ./bench/file below, not the loader')
 
     # which iPhone Darwin is told it is: built into the loader, or given with each run
     identity = env.get('BENCH_IDENTITY') or str(ROOT / 'firmware' / name / 'identity.bin')

@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 
 SHIM = b"A71SHIM cleared to jump"
+PLACEHOLDER = b'hakios-placeholder'     # what a loader built without an iPhone identity carries (tools/image.py:63)
 
 DRIVER_RE = re.compile(r"Loading driver at 0x[0-9A-Fa-f]+ EntryPoint=0x[0-9A-Fa-f]+ (\S+)")
 RESET_RE = re.compile(r"TZ OEM_RESET_REASON :: (\w+)")
@@ -1022,6 +1023,14 @@ def cmd_payload(args) -> int:
     copy = dict(entries).get("loader.efi")
     check(copy == loader, "loader in the payload equals loader.efi on disk",
           f"payload {hashlib.sha256(copy).hexdigest()[:16]}" if copy else "missing")
+    loader_sha = hashlib.sha256(copy).hexdigest() if copy else ''
+    identity_kind = 'placeholder' if copy and PLACEHOLDER in copy else ('apple' if copy else 'missing')
+    check(copy is not None and (identity_kind != 'placeholder' or getattr(args, 'allow_placeholder_loader', False)),
+          "loader identity is not placeholder", f"sha256 {loader_sha} identity {identity_kind}")
+    expect = getattr(args, 'expect_loader_sha256', None)
+    if expect:
+        check(loader_sha == expect.lower(), "loader sha256 matches --expect-loader-sha256 pin",
+              f"expected {expect.lower()}")
     check("kernel" in names and bool(dict(entries).get("kernel")),
           "kernel entry present and non-empty")
 
@@ -2515,6 +2524,10 @@ def main() -> int:
     p.add_argument("--board", default=str(Path(__file__).resolve().parent.parent / "board.toml"))
     p.add_argument("--payload", help="override the path in board.toml")
     p.add_argument("--loader", help="override the path in board.toml")
+    p.add_argument("--allow-placeholder-loader", action='store_true',
+                   help='accept a placeholder-identity loader anyway (a publishable payload)')
+    p.add_argument("--expect-loader-sha256", metavar='SHA256',
+                   help='pin the loader sha256 (per-candidate, as the mk70-77 exp dicts do)')
     p.set_defaults(func=cmd_payload)
     p = sub.add_parser("sec", help="check that the SEC entry passes its argument in x0")
     p.add_argument("--efi", default=str(Path.home() / "a71/uefi/Build/a71Pkg/DEBUG_CLANGPDB/AARCH64/SiliciumPkg/Sec/Sec/DEBUG/Sec.efi"))
