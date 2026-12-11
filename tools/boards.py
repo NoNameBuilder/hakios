@@ -197,6 +197,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
                  'imu-lsm6dso': ('pins',), 'imu-bmi160': ('pins',),
                  'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass'),
+                 'wifi-wcn3990': ('rpmh',),   # its wifi { } supplies are RPMh names (board.dts); no driver needs ipc/smmu for a SNOC radio
                  'bluetooth-wcn6750': ('pins', 'clocks', 'rpmh'),
                  # the panel's supplies are RPMh names once a driver switches them: rpmh joins these needs
                  # then (a SoC file may have no [rpmh] yet, and the names are only recorded for now)

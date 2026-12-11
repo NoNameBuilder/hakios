@@ -52,6 +52,21 @@
 		channels = <0x0c600000>;        // "chnls": writes; optional, needed only by the drivers that write to a PMIC
 	};
 
+	// RPMh: for feature "wifi-wcn3990"'s supplies (ldoa9/ldoc1/ldoc2/ldoc10, board.dts wifi {}), asked
+	// by name through the command database the firmware left in RAM. rsc/tcs-offset are stock-proven:
+	// apps_rsc mailbox@18220000, reg <0x18220000 0x100 0x18220d00 0x3000>, qcom,drv-id <2>
+	// (hakios-devices/a71/tmp/live.dts:3026-3033). cmd-db/cmd-db-size are 0 (fail-closed: boards/regulator.c refuses
+	// to map or vote while cmd_db == 0) until harvested read-only: stock reg <0xc3f000c 0x8>
+	// (live.dts:3053-3057) is an 8-byte locator, NOT the blob -- le32 base @+0, le32 size @+4 there;
+	// accept only if bytes db 30 03 0c verify at base+4 and size is sane (<= 1 MiB). Never put
+	// <0xc3f000c>/<0x8> here: that maps the locator and fails the magic check.
+	rpmh {
+		cmd-db = <0>;               // TODO harvest: locator le32 @0x0c3f000c, magic-validated, before nonzero
+		cmd-db-size = <0>;          // TODO harvest: locator le32 @0x0c3f000c+4, before nonzero
+		rsc = <0x18220000>;         // apps_rsc drv-id 2, reg[0]
+		tcs-offset = <0xd00>;       // reg[1] 0x18220d00 - rsc
+	};
+
 	// Temperature, for a board's thermal { }.
 	thermal {
 		tsens = <0x0c263000 0x0c265000>; // the TSENS controllers (at most eight), reg "tsens_tm_physical"
