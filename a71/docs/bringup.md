@@ -20,30 +20,35 @@ SupportedFrameInfo count1/{1,1} committed hakios `540a7061` /
 devices `47602022` (`tmp/framefix/`, `tmp/frameR1/`). MIG fix
 `ipc_kmsg` OOL expansion +38/-1 built scratch-only (`tmp/migfix2/` on
 `23bcd67`; combined `tmp/kall/` kernel `fabd510c...`, evidence PASS
-a-d, NOT committed to xnu main). Boot partition NOW: cand77
-`0535fb3c...` flashed heimdall `--BOOT` exact-sha and BOOTED
-(fresh slack77 `a509ec36...`, `tmp/cand77pack/parse77.txt`, audit
-`tmp/timeline77/`). Fresh: init PASSED (`32 applications waiting`,
-`44 checks, 0 failed`), `hello from launchd.1` fresh, then the
-register3 diag round-trip: `MIGDIAG copyin id=3403 size=64 dcnt=1
-type0=2 aux0=1`, `MIGDIAG stub3403 check=-304 size=64 dcnt=1
-bits=0x80001211`, `REPLYDIAG id=3503 size=44 dcnt=0` (no `ret=` in
-cand77); ENTERDIAG 0 raw, INHERITDIAG 0 raw; HUNG note
-`heartbeat 1` (H1: sync first pet ran, detector fired after
->=50 s silence); namespace7 panic `could not set up inheritance
-port` pre-spawn, no `Successfully spawned`/`opened by`. Root
-cause B2a: OOL expansion gate is size EQUALITY
-(`ipc_kmsg.c:2944`): kernel `msgh_size=64` != required
-`ikm_kdata_size=52` at dcnt=1, so expansion is skipped and the
-server count/size gate rejects -304. Next: cand78v2 gatefix3403
-bounded+normalize (K-only, needs user exact-sha go). Earlier
-host-only candidates unchanged: cand72cheap
-`cc16004e...` (`apfs_cheap=0` cmdline append only; token
-`tmp/cheaparg/`, audit `tmp/apfslock/`), cand73 `0f9f3876...` (MIG
-kernel), cand74 `87763ddc...` (framefix kernel `e5a1ee51...`),
-cand75all `d0b041ce...` (verify PASS, not flashed itself; cand76 =
-cand75all kernel/loader + applog cmdline append, BOOTED, see
-lineage; cand77 = cand76 + diag77 kernel/loader). Mu-Silicium/UEFI-PC:
+a-d, NOT committed to xnu main). Boot partition NOW: cand78b
+`ccb139c3...` flashed heimdall `--BOOT` exact-sha and BOOTED
+(boot-prefix readback match `ccb139c3...`; fresh slack78
+`b674243a...`, `tmp/cand78bpack/parse78.txt`, audit
+`tmp/timeline78/`: S0+H1). Fresh: init PASSED (`32 applications
+waiting`, `44 checks, 0 failed`), `hello from launchd.1` fresh,
+then the register3 success combo S0: `MIGDIAG copyin id=3403
+size=64 dcnt=1 type0=2 aux0=1`, `ENTERDIAG register3
+task=0xfffffff50fece838 p1=0x100b4fe0 p2=0x0 p3=0x0 self=1`,
+`REPLYDIAG id=3503 size=44 dcnt=0 ret=0 (0x0)`; INHERITDIAG,
+stub3403 and ns7 0 raw. Post-ret=0 progression: `Darwin
+Bootstrapper Version 7.0.0` (+281 ms) then the boot-args Notice
+(+2.984 ms, incl. `applog_name=backboardd exec_log=backboardd`),
+then silence, zero spawn/exec tokens, no
+`Successfully spawned`/`opened by`. HUNG note `heartbeat 1`
+(H1) is the hang-detector snapshot after >=50 s silence, no
+PANIC, no ns7/crash tail. Next blocker (hypothesis rank 1,
+`tmp/timeline78/` section 6): launchd wedge post-boot-args
+pre-exec; cand78c injection DEFERRED (wedge pre-exec, injection
+untestable). Earlier host-only candidates unchanged:
+cand72cheap `cc16004e...` (`apfs_cheap=0` cmdline append only;
+token `tmp/cheaparg/`, audit `tmp/apfslock/`), cand73
+`0f9f3876...` (MIG kernel), cand74 `87763ddc...` (framefix
+kernel `e5a1ee51...`), cand75all `d0b041ce...` (verify PASS, not
+flashed itself; cand76 = cand75all kernel/loader + applog
+cmdline append, BOOTED, see lineage; cand77 = cand76 + diag77
+kernel/loader, BOOTED; cand78b = cand77 + gatefix3403/replydiag2
+kernel `4ce85789...`, loader/cmdline/identity/ramdisk carried).
+Mu-Silicium/UEFI-PC:
 user-tested black screen, track dropped. Linux mainline prep cancelled (user own test
 failed; do not revive). History: Cand67 built host-only PASS
 (`tmp/cand67/boot-phoenix67.img`, sha `fc565f744ffe...`, 9052160 B; kernel
@@ -63,8 +68,10 @@ sha `bd727499...`, 9054208 B, vs cand68 diff = kernel only, loader
 `ipc_legacy`) unchanged, verify PASS incl. 9MiB readback; runbook
 `tmp/cand69/runbook-cand69.txt`. Tarball
 `/home/signalss/work/upstream/linux-6.12.119.tar.xz` sha `143b2879...`
-verified in build. Rollback: cand68 `9840736c...`, cand67 `fc565f74...`,
-cand66 `0a45056d...`. Upstream `sec_ts` fix committed
+verified in build. Rollback: cand77 `0535fb3c...`, cand76
+`d8566f0c...`, cand68 `9840736c...`, cand67 `fc565f74...`,
+cand66 `0a45056d...` (cand78b `ccb139c3...` is current on the
+boot partition). Upstream `sec_ts` fix committed
 (hakios `6fa914d6` / devices `471bbb98`, `#include <kern/sched_prim.h>`;
 syntax+touch tests PASS) — cand69 proves the committed-tree rebuild needs
 no scratch include (cand67/cand68 kernels still carry the scratch-built
@@ -92,8 +99,8 @@ readback = true-hardware vs RPMh sysfs cached-request-only; fill
 matrix lab/ibb ec46+ec10+decoded+no-consumer, l13 never on TWRP
 evidence alone, l18 conditional; lcdbprobe design running.
 Git heads snapshot at writing (2026-12-11, verified before edit):
-hakios `027de8c3`, devices `b401f961` (plus this docs commit), xnu
-`800c627d`; all clean before edit. `make test` exit 0, 207 sections
+hakios `bebb019a`, devices `1a4556f4` (plus this docs commit), xnu
+`c88bd807`; all clean before edit. `make test` exit 0, 207 sections
 (`tmp/maketest8/`). Mirror 1504 identical (`tmp/mirrorrecount/`).
 Hardware values come from `hardware-baseline.md`; **UNKNOWN** means the
 audits found no reliable value. Test results cite host logs in
@@ -177,25 +184,35 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Boot partition holds cand77 `0535fb3c...` (flashed heimdall
-`--BOOT` exact-sha, BOOTED; fresh slack77 `a509ec36...`,
-`tmp/cand77pack/parse77.txt`, audit `tmp/timeline77/`:
-B2a+H1). Verbatim diag, fresh in staged + kernel copy:
+Boot partition holds cand78b `ccb139c3...` (flashed heimdall
+`--BOOT` exact-sha, BOOTED, boot-prefix readback match
+`ccb139c3...`; fresh slack78 `b674243a...`,
+`tmp/cand78bpack/parse78.txt`, audit `tmp/timeline78/`:
+S0+H1). Verbatim diag, fresh in staged + kernel copy:
 `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1`;
-`MIGDIAG stub3403 check=-304 size=64 dcnt=1 bits=0x80001211`;
-`REPLYDIAG id=3503 size=44 dcnt=0`; ENTERDIAG 0 raw,
-INHERITDIAG 0 raw, `heartbeat 1`, ns7 panic pre-spawn, no
-`Successfully spawned`/`opened by`. Root cause: expansion gate
-is size equality (`ipc_kmsg.c:2944`), kernel 64 vs required 52
-at dcnt=1; gate missed, server count/size gate rejects -304,
-stub propagates it in the perfect 44/0 reply. Next: cand78v2 =
-gatefix3403 bounded+normalize (`52 <= 64 <= 84`, then normalize
-to the exact expanded size; `tmp/gatefix3403/`), K-only repack
-on the cand78 basis, needs user exact-sha go; discriminators:
-ENTERDIAG present (gatefix worked), stub -300 (B2b), or stub
--304 unchanged (fold/link failure). Cand72cheap/cand73/cand74/
-cand75all remain host-only, NOT flashed; cand76 record stands
-in lineage. No device run by assistant.
+`ENTERDIAG register3 task=0xfffffff50fece838 p1=0x100b4fe0 p2=0x0 p3=0x0 self=1`;
+`REPLYDIAG id=3503 size=44 dcnt=0 ret=0 (0x0)`; success combo
+S0 (fn kr=0 wire success proven), INHERITDIAG/stub3403/ns7
+0 raw. Post-ret=0 progression, the only fresh lines after
+REPLYDIAG: `Darwin Bootstrapper Version 7.0.0: Mon Apr 17
+16:36:10 PDT 2023; root:libxpc_executables-2462.120.4~11/launchd/RELEASE_ARM64`
+(+281 ms after hello), then boot-args Notice (+2.984 ms) incl.
+`applog_name=backboardd exec_log=backboardd`, then silence:
+zero spawn/exec tokens, no `Successfully spawned`/`opened by`,
+no dyld/abort/crash. HUNG note `heartbeat 1` = hang-detector
+snapshot (H1, >=50 s silence), no PANIC line. Next blocker
+(hypothesis rank 1, `tmp/timeline78/` section 6): launchd
+wedge post-boot-args pre-exec, before any job exec; rank 2 is
+an earlier-job spawn stall (backboardd is 12th in build list,
+order unproven), rank 3 dyld/backboardd load death was NOT
+reached (zero dyld tokens). First discriminator next boot: an
+order-0 kernel `exec:` token for any job, or a launchd-targeted
+stacks snapshot splitting launchd-blocked from kernel-blocked.
+Cand78c injection DEFERRED: the wedge is pre-exec, so injection
+is untestable (`tmp/injectfold/` candidacy gate was boots past
+launchd). Cand72cheap/cand73/cand74/cand75all remain host-only,
+NOT flashed; cand76/cand77 records stand in lineage. No device
+run by assistant.
 
 ## Display
 
@@ -480,8 +497,8 @@ readbacks pass, and SNOC schema keys land.
 ## Candidate lineage
 
 Images in `/home/signalss/a71/tmp/work/` (`boot-phoenixNN.img`) and
-per-candidate scratch dirs. Cand77 flashed heimdall `--BOOT`
-exact-sha, now on boot partition and BOOTED (supersedes cand76
+per-candidate scratch dirs. Cand78b flashed heimdall `--BOOT`
+exact-sha, now on boot partition and BOOTED (supersedes cand77
 there). Cand72cheap/cand73/cand74/cand75all host-only, NOT
 flashed (each needs user exact-sha go).
 
@@ -503,6 +520,7 @@ flashed (each needs user exact-sha go).
 | cand75all | `d0b041ce` | Packing at task brief; kall 4-fix kernel `fabd510c...` (xnu `800c627d` heartbeat + diagmirror + framefix + MIG scratch-only, evidence PASS a-d in `tmp/kall/`, MIG NOT committed to xnu main) vs cand72 kernel only; image appeared host-only during this edit, verify PASS. NOT flashed. |
 | cand76 | `d8566f0c` | Cand75all kernel/loader + applog cmdline append (`applog_name=backboardd exec_log=backboardd`, verify PASS `tmp/cand76applog/`); flashed exact-sha, BOOTED user manual 2+min. Fresh slack76 `abe371ae...`: init PASSED stall, hello from launchd.1 fresh, ns7 panic inheritance port, INHERITDIAG 0 raw, HUNG post-panic (heartbeat unproven), no spawned/opened-by. |
 | cand77 | `0535fb3c` | Diag77 kernel `ae423064...` + heartbeat-print loader `8f74ace0...` only vs cand76 `d8566f0c...`; cmdline 401 B/identity/ramdisk byte-identical, verify PASS `tmp/cand77pack/`; flashed heimdall `--BOOT` exact-sha, BOOTED. Fresh slack77 `a509ec36486fb64a29f7428e86fc78e8ffcd64c1c2d98966fa2305a76c194422` (`tmp/cand77pack/parse77.txt`, `tmp/timeline77/`): init PASSED, hello fresh, `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `MIGDIAG stub3403 check=-304 size=64 dcnt=1 bits=0x80001211` / `REPLYDIAG id=3503 size=44 dcnt=0` (no `ret=`), ENTERDIAG/INHERITDIAG 0 raw, heartbeat 1, ns7 panic pre-spawn. B2a: gate size equality `ipc_kmsg.c:2944`, kernel 64 vs required 52. Next cand78v2 gatefix3403 bounded+normalize. |
+| cand78b | `ccb139c3` | Gatefix3403+replydiag2 kernel `4ce85789...` only vs cand77 `0535fb3c...`; loader `8f74ace0...` + cmdline 401 B/identity/ramdisk carried byte-identical, verify PASS `tmp/cand78bpack/`; flashed heimdall `--BOOT` exact-sha, BOOTED, boot-prefix readback match `ccb139c3...`. Fresh slack78 `b674243a2aa31613658471d481f22d9a44388a721392b459f8c086aaa29814e5` (`tmp/cand78bpack/parse78.txt`, `tmp/timeline78/`): init PASSED, hello fresh, `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `ENTERDIAG register3 task=0xfffffff50fece838 p1=0x100b4fe0 p2=0x0 p3=0x0 self=1` / `REPLYDIAG id=3503 size=44 dcnt=0 ret=0 (0x0)`, success combo S0, INHERITDIAG/stub3403/ns7 0 raw; post-ret=0 `Darwin Bootstrapper Version 7.0.0` + boot-args Notice incl. `applog_name=backboardd exec_log=backboardd`, zero spawn/exec; HUNG `heartbeat 1` hang-detector, no PANIC. Next blocker: launchd wedge post-boot-args pre-exec (hypothesis rank 1); cand78c injection DEFERRED. |
 
 ## Sources
 
@@ -537,4 +555,6 @@ superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
 `tmp/bdadapt/report.md`, `tmp/fwpull/`, `tmp/zapadapt/report.md`,
 `tmp/wifigaps/report.md`, `tmp/panelplan/report.md`,
 `tmp/cand77pack/parse77.txt`, `tmp/timeline77/report.md`,
-`tmp/gatefix3403/report.md`.
+`tmp/gatefix3403/report.md`, `tmp/cand78bpack/parse78.txt`,
+`tmp/cand78bpack/report.md`, `tmp/timeline78/report.md`,
+`tmp/injectfold/report.md`.
