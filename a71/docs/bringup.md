@@ -672,6 +672,12 @@ Update 2026-12-12 superseding cand83 stopping point above; `## Sources` below un
 - Next boot: B87b `1278998340ae2d7af57e7e444d7c805695105ea8b2ff6a02f317e8f46a3ed8e1` (9066496 B) - user exact-sha go pending (`tmp/flash87bprep/report.md`); cand88 separate go after, own exact sha.
 - Queue (`tmp/statusnow/report.md` SS13): scm (held pending board_table verdict) -> sec_ts(+pdc) -> modemguard guard-only -> adreno inert.
 
+## Update 2026-12-12 (cand88 landed)
+
+- cand88 LANDED BUILD+PACK PASS both passes EXIT:0 (`tmp/cand88pack/report.md` §3/§5); img `9454470f4bf9cb37cde935f02e612f7bed04f9e031090c1352de8023857ca79f` 9066496 B, kernel `951c249e7cef…074b` 18479688 B; kernel-only diff vs B87b.
+- Unflashed; separate user exact-sha go required (`tmp/cand88pack/report.md` §7), no go carries over.
+- Supersedes line 671 above: "build in flight, pins TBD" is stale.
+
 ## Sources
 
 `hardware-baseline.md` (all hardware values above),
