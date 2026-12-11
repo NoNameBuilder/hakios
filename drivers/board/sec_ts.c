@@ -217,14 +217,15 @@ int
 sec_ts_irq_init(enum sec_ts_irq_route want)
 {
 	kern_return_t result;
+	int ret = -1;
 
 	if (irq_initialized) {
 		return -1;          /* (double-init rejected, incl. after NONE) */
 	}
-	irq_initialized = true;
 	if (want == SEC_TS_IRQ_ROUTE_NONE) {
 		irq_route = SEC_TS_IRQ_ROUTE_NONE;
-		return 0;           /* (explicit polling: no attach, no route touched) */
+		ret = 0;            /* (explicit polling: no attach, no route touched) */
+		goto done;
 	}
 	if (want == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
 #ifdef SEC_TS_IRQ_TILE
@@ -233,13 +234,13 @@ sec_ts_irq_init(enum sec_ts_irq_route want)
 		tlmm_intr_level_low(SEC_TS_IRQ_TILE);   /* (tlmm.h: a low level is the event) */
 		if (sec_ts_spi_cfg_level(irq_intid) != 0) {
 			say("sec_ts: the aggregator interrupt's SPI word could not be set: polling\n");
-			return -1;
+			goto done;
 		}
 		tlmm_intr_enable(SEC_TS_IRQ_TILE, true); /* (tlmm.h: acks stale status first) */
 		irq_route = want;
 #else
 		say("sec_ts: the aggregator interrupt route has no tile (SEC_TS_IRQ_TILE): polling\n");
-		return -1;
+		goto done;
 #endif
 	} else if (want == SEC_TS_IRQ_ROUTE_DIRCONN) {
 #ifdef SEC_TS_HAVE_DIRCONN
@@ -247,22 +248,22 @@ sec_ts_irq_init(enum sec_ts_irq_route want)
 		pdc = ml_io_map(SEC_TS_PDC_BASE, PDC_SIZE);
 		if (pdc == 0) {
 			say("sec_ts: the PDC could not be mapped: polling\n");
-			return -1;
+			goto done;
 		}
 		pdc_dirconn_config();                   /* (pdc.h: pin 57 a falling edge) */
 		if (pdc_dirconn_spi_cfg_level() != 0) { /* (pdc.h: SCM spi_cfg word for INTID 569) */
 			say("sec_ts: the dirconn interrupt's SPI word could not be set: polling\n");
-			return -1;
+			goto done;
 		}
 		pdc_dirconn_enable();                   /* (pdc.h: pin 57's enable bit) */
 		irq_route = want;
 #else
 		say("sec_ts: the dirconn interrupt route has no PDC bases (SEC_TS_PDC_BASE/SEC_TS_PDC_SPI_CFG_BASE): polling\n");
-		return -1;
+		goto done;
 #endif
 	} else {
 		say("sec_ts: unknown touch interrupt route %d: polling\n", (int)want);
-		return -1;
+		goto done;
 	}
 	/* Level attach on both routes (bt_wcn6750.c:1519's false). GAP (dirconn): the PDC pin is
 	 * configured a falling edge (pdc.h) while its SPI bit says level -- the GIC choice is
@@ -280,11 +281,17 @@ sec_ts_irq_init(enum sec_ts_irq_route want)
 		}
 		irq_route = SEC_TS_IRQ_ROUTE_NONE;
 		say("sec_ts: the touch interrupt (%u) could not be had: polling\n", irq_intid);
-		return -1;
+		goto done;
 	}
 	gic_v3_spi_mask(irq_intid);             /* (bt_wcn6750.c:1523: unmasked only while waiting) */
 	__atomic_store_n(&irq_pending, false, __ATOMIC_SEQ_CST);
-	return 0;
+	ret = 0;
+done:
+	/* Published last, on every path incl. fail-closed: irq_initialized observers (the thread's
+	 * skip-if-preinitialized check, any waiter) must see the final irq_route/attach, never a
+	 * mid-init state; fail-closed still counts as initialized, so nothing retries. */
+	__atomic_store_n(&irq_initialized, true, __ATOMIC_SEQ_CST);
+	return ret;
 }
 
 /*
