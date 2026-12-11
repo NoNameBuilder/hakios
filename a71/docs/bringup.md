@@ -4,7 +4,7 @@ Date: 2026-12-11.
 
 Scope: host-only status. Device revocation ACTIVE (user chose keep, adb
 empty); nothing device-proven beyond the cand60 boot residue class.
-Cand64-cand68 below are host-only, unflashed; boot partition still cand60;
+Cand64-cand69 below are host-only, unflashed; boot partition still cand60;
 pushes blocked on credentials. Cand67 built host-only PASS
 (`tmp/cand67/boot-phoenix67.img`, sha `fc565f744ffe...`, 9052160 B; kernel
 `fb9dd825...` from hakios `aceada23` + xnu `ed4ee3b` + surface try-lock
@@ -12,10 +12,23 @@ pushes blocked on credentials. Cand67 built host-only PASS
 loader unchanged `b65b12a1...`, cmdline = cand66, no `ipc_legacy`; runbook
 `tmp/cand67/runbook-cand67.txt`). Cand68 host-only PASS, cmdline-only vs
 cand67 (`fb_flip=0 fb_scanout=0` appended; kernel/loader identical); runbook
-`tmp/cand68/runbook-cand68.txt`. Upstream `sec_ts` fix since committed
+`tmp/cand68/runbook-cand68.txt`. Cand69 host-only PASS, supersedes cand68
+as preferred candidate: reproducibility build from committed hakios
+`bb3c466f` + xnu `ed4ee3b` with zero scratch source tweaks (only mandated
+guard diff `ipc_policy.c` `398fa57..ed4ee3b`); kernel `e3e875e1...`,
+18460112 B (wifi3990 symbols 8 present uncalled, sec_ts aggregator,
+`_IOLockTryLock`, AppleM2CLCD 23); image `tmp/cand69/boot-phoenix69.img`
+sha `bd727499...`, 9054208 B, vs cand68 diff = kernel only, loader
+`b65b12a1...` + cmdline cand68 exact (`.. fb_flip=0 fb_scanout=0`, no
+`ipc_legacy`) unchanged, verify PASS incl. 9MiB readback; runbook
+`tmp/cand69/runbook-cand69.txt`. Tarball
+`/home/signalss/work/upstream/linux-6.12.119.tar.xz` sha `143b2879...`
+verified in build. Rollback: cand68 `9840736c...`, cand67 `fc565f74...`,
+cand66 `0a45056d...`. Upstream `sec_ts` fix committed
 (hakios `6fa914d6` / devices `471bbb98`, `#include <kern/sched_prim.h>`;
-syntax+touch tests PASS) — a rebuild from the committed tree should need no
-scratch include (cand67/cand68 kernels still carry the scratch-built one).
+syntax+touch tests PASS) — cand69 proves the committed-tree rebuild needs
+no scratch include (cand67/cand68 kernels still carry the scratch-built
+one).
 Framepath audit (`tmp/framepath/report.md`): post-Open clean with `gpu=0` /
 `metal=0`; top hypothesis flip/scanout fetch never takes; cand68 tests it.
 WiFi minimal build wiring committed (hakios `bb3c466f` / devices
@@ -109,12 +122,14 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Host-only: cand67/cand68 runbooks ready (`tmp/cand67/runbook-cand67.txt`,
-`tmp/cand68/runbook-cand68.txt`); any rebuild should build from committed
-hakios `6fa914d6` (no scratch `sched_prim` include) — cand68 kernel is still
-the cand67 scratch-built one. Framepath discriminator is cand68's
-`fb_flip=0 fb_scanout=0` (`flipping: off` line, no underrun, frames past 1).
-No device run; revocation ACTIVE; cand66-cand68 unflashed.
+Host-only: flash cand69 only on explicit user lift of revocation + exact-sha
+go (`bd727499...`); runbook `tmp/cand69/runbook-cand69.txt` discriminators
+in order: fresh slack, launchd survived (no namespace 23; `EXC_GUARD`
+subcode verbatim if died), presenter `opened by:` + panel frame, GOP
+clear/second screen gone, frame 1 vs subsequent (`flipping: off`, no
+underrun), SwapBegin/SwapEnd selectors 4/5, surface try-lock, sec_ts
+aggregator absent on this cmdline, wifi3990 built-but-uncalled (no start).
+No device run; revocation ACTIVE; cand66-cand69 unflashed.
 
 ## Display
 
@@ -395,6 +410,7 @@ No claim any image past cand60 was flashed.
 | cand66 | `0a45056daf56` | Guard2 kernel (`ab7021db...`, both guard exemptions), from cand65; VERIFIED PASS (host-only, not flashed). Reconfirmed on disk; HEAD `loader.efi` byte-identical (`b65b12a1...`); runbook `tmp/fwextract/runbook-cand66.txt` (146 lines). |
 | cand67 | `fc565f744ffe` | Kernel `fb9dd825...` (hakios `aceada23` + xnu `ed4ee3b` + surface try-lock `36096ab` + touch aggregator `aceada23` + scratch `sched_prim` include), from cand66; loader `b65b12a1...` unchanged, cmdline = cand66 (no `ipc_legacy`); PASS (host-only, not flashed; 9052160 B). Runbook `tmp/cand67/runbook-cand67.txt`. |
 | cand68 | `9840736c67cc` | Cmdline-only vs cand67: appends `fb_flip=0 fb_scanout=0` (framepath top hypothesis); kernel `fb9dd825...` + loader `b65b12a1...` identical to cand67; PASS (host-only, not flashed; 9052160 B). Runbook `tmp/cand68/runbook-cand68.txt`. |
+| cand69 | `bd727499ba9a` | Reproducibility vs cand68: kernel only replaced; kernel `e3e875e1...` 18460112 B from committed hakios `bb3c466f` + xnu `ed4ee3b` (guard `ipc_policy.c` `398fa57..ed4ee3b` only, zero scratch tweaks; wifi3990 8 symbols uncalled, sec_ts aggregator, `_IOLockTryLock`, AppleM2CLCD 23); loader `b65b12a1...` + cmdline cand68 exact (no `ipc_legacy`) identical; PASS (host-only, not flashed; 9054208 B, verify incl. 9MiB readback); supersedes cand68 as preferred. Runbook `tmp/cand69/runbook-cand69.txt`. |
 
 ## Sources
 
