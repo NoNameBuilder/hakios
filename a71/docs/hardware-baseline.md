@@ -159,6 +159,7 @@ the USB3 controller, by contrast, does name one.)
 | MSA placeholder | `0x100000` | `live.dts:4984` |
 | MSA region | `wlan_msa_region@97500000`, size `0x180000` | `live.dts:17807` |
 | Regulators | `vdd-0.8-cx-mx` 800000, `vdd-1.8-xo` 1800000, `vdd-1.3-rfa` 1304000, `vdd-3.3-ch0` 3312000 | `ath10k snoc.c:54-57` |
+| 3.3ch0 supply | `vdd-3.3-ch0-supply = &pm6150l_l10`; regulator-name `pm6150l_l10`, RPMh `ldoc10`, 3200000-3312000 (ch1 driver-only, no DTS supply) | `sdmmagpie.dtsi:2734-2737`, `sdmmagpie-regulator.dtsi:713-727`, stock `dt.tar` identical |
 | Blobs | `wlanmdsp.mbn`, `bdwlan.bin`; host-absent | `proprietary-files.txt:18` |
 
 ### GPU (Adreno 618)
@@ -228,6 +229,7 @@ one (`sm7150-sec-a71-eur-overlay-r07.dts`).
 | I2C address | `0x48` |
 | SDA / SCL | TLMM gpio 6 / gpio 7 (`qupv3_se7_i2c_active`, function `qup11`) |
 | Interrupt | TLMM gpio 9 (`sec,irq_gpio`), level-low not edge (`sec,irq_type` = `0x2008`: `IRQF_TRIGGER_LOW` `0x08` + `IRQF_ONESHOT` `0x2000`; vendor reads it at `sec_ts.c:2222`, fallback `IRQF_TRIGGER_LOW \| IRQF_ONESHOT` at `:2224`, passes `irq_type` to `request_threaded_irq` at `:2896`), TLMM parent SPI 208 (`pinctrl@3400000`, `interrupts = <0 208 0>` in `sdmmagpie-pinctrl.dtsi:18`) |
+| IRQ tile/PDC | gpio9 = NORTH tile (`pinctrl-sdmmagpie.c:1276`): intr_cfg `0x03909008`, status `0x0390900c` (TLMM `0x03400000` + NORTH `0x500000`, no EAST tile, no pin->tile formula — explicit table). PDC `0xb220000`+`0x400` (`sdmmagpie.dtsi:778-784`); pin57->INTID569 = gpio9 (`pdc-sdmmagpie.c:75`); PDC type reg `0xb2201f4` (LEVEL_LOW), enable `0xb220014` bit25 (`pdc.c:78-90,188-199`). spi_cfg base `0x17c000f0`; formula `base+((INTID-32)/32)*4`, bit `(INTID-32)%32` — aggregator INTID240 -> `0x17c00108` set bit; dirconn INTID569 -> `0x17c00130` clear bit (`pinctrl-msm.c:1695-1707,1785-1794`). Aggregator-vs-dirconn route choice for touch still DOC-SILENT |
 | AVDD enable | TLMM gpio 56 (`tsp_ldo_avdd`, 3.3 V, active high) |
 | DVDD | PM6150 GPIO 4 (`sec,dvdd_gpio`; SPMI slave 0, peripheral `0xC4`) |
 | Reset | none |
