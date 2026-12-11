@@ -1,12 +1,14 @@
 /*
  * The WCN3990's platform pieces (drivers/board/wifi3990_platform.c), run as they are against
  * recording fakes: the command database's address for rfclka1 (present or absent), the RPMh
- * write and its lock, TrustZone's seven-argument call, and the cache flushes before it. New
+ * write and its lock, TrustZone's extra-buffer call, the page allocation around it, and the
+ * cache flushes before it. New
  * beside wifi3990_test.c rather than in it: that test already defines the XO and hypervisor
  * hooks strong with fakes of its own, and this file is the strong definitions themselves.
  *
  *   wifi3990_platform_test SCENARIO      one scenario a process: the driver keeps its state in statics
  */
+#include <stdlib.h>
 #include <string.h>
 
 #include "fakekernel.h"
@@ -110,11 +112,46 @@ test_cache_flush(uintptr_t start, uintptr_t end)
 }
 #define hakios_cache_flush test_cache_flush
 
+/* The page the tables live in (strong, over fakekernel.c's weak ones): counted, and its
+ * allocation and freeing bracket the call in `events' -- held until the call returns. */
+static unsigned alloc_n, free_n;
+static vm_size_t alloc_size;
+static bool alloc_fail;
+
+int
+kmem_alloc(void *map, vm_offset_t *address, vm_size_t size, int flags, int tag)
+{
+	int status;
+
+	if (alloc_fail) {
+		return KERN_FAILURE;
+	}
+	status = kmem_alloc_contig(map, address, size, PAGE_MASK, 0, 0, flags, tag);
+	if (status == KERN_SUCCESS) {
+		event('A');
+		alloc_n++;
+		alloc_size = size;
+	}
+	return status;
+}
+
+void
+kmem_free(void *map __unused, vm_offset_t address, vm_size_t size __unused)
+{
+	event('D');
+	free_n++;
+	free((void *)address);
+}
+
 struct scm_snap {
-	uint64_t fn, arginfo, arg[7];
+	uint64_t fn, arginfo;
+	uint64_t x2, x3, x4, x5;	/* the memory table, 16, the source, the extra buffer */
+	uint64_t session;		/* x6, inside the wrapper: 0 on a call's first try */
 	uint64_t info_addr, info_size;
-	uint32_t src[4], dst[3][4];
-	uint64_t src_size, dst_size;
+	uint32_t src;
+	uint64_t extra[7];
+	uint32_t dst[3][6];		/* three destinations, 24 bytes (six words) each */
+	uint64_t dst_phys, dst_size, src_size;
 };
 
 static struct scm_snap snaps[4];
@@ -122,8 +159,8 @@ static unsigned scm_n;
 static int scm_fail_first;	/* call number (from 1) to refuse; 0: refuse none */
 
 static int
-test_scm_call7(uint64_t function, uint64_t arguments, uint64_t first, uint64_t second, uint64_t third,
-    uint64_t fourth, uint64_t fifth, uint64_t sixth, uint64_t seventh, uint64_t *answer)
+test_scm_call_ext(uint64_t function, uint64_t arguments, uint64_t first, uint64_t second, uint64_t third,
+    uint64_t extra, uint64_t *answer)
 {
 	struct scm_snap *s;
 
@@ -135,19 +172,20 @@ test_scm_call7(uint64_t function, uint64_t arguments, uint64_t first, uint64_t s
 	memset(s, 0, sizeof(*s));
 	s->fn = function;
 	s->arginfo = arguments;
-	s->arg[0] = first;
-	s->arg[1] = second;
-	s->arg[2] = third;
-	s->arg[3] = fourth;
-	s->arg[4] = fifth;
-	s->arg[5] = sixth;
-	s->arg[6] = seventh;
-	s->src_size = fourth;
-	s->dst_size = sixth;
+	s->x2 = first;
+	s->x3 = second;
+	s->x4 = third;
+	s->x5 = extra;
+	s->session = 0;
 	memcpy(&s->info_addr, (const void *)(uintptr_t)first, sizeof(uint64_t));
 	memcpy(&s->info_size, (const void *)(uintptr_t)first + 8, sizeof(uint64_t));
-	memcpy(s->src, (const void *)(uintptr_t)third, sizeof(s->src));
-	memcpy(s->dst, (const void *)(uintptr_t)fifth, sixth < sizeof(s->dst) ? sixth : sizeof(s->dst));
+	memcpy(&s->src, (const void *)(uintptr_t)third, sizeof(s->src));
+	memcpy(s->extra, (const void *)(uintptr_t)extra, sizeof(s->extra));
+	s->src_size = s->extra[0];
+	s->dst_phys = s->extra[1];
+	s->dst_size = s->extra[2];
+	memcpy(s->dst, (const void *)(uintptr_t)s->dst_phys,
+	    s->dst_size < sizeof(s->dst) ? (size_t)s->dst_size : sizeof(s->dst));
 	scm_n++;
 	if ((int)scm_n == scm_fail_first) {
 		return -5;
@@ -155,7 +193,7 @@ test_scm_call7(uint64_t function, uint64_t arguments, uint64_t first, uint64_t s
 	*answer = 0;
 	return 0;
 }
-#define hakios_scm_call7 test_scm_call7
+#define hakios_scm_call_ext test_scm_call_ext
 
 #include "board/wifi3990_platform.c"
 
@@ -170,6 +208,9 @@ reset(void)
 	lock_n = unlock_n = 0;
 	lock_held = false;
 	flush_n = 0;
+	alloc_n = free_n = 0;
+	alloc_size = 0;
+	alloc_fail = false;
 	scm_n = 0;
 	scm_fail_first = 0;
 	fake_xo_address = 0x12340;
@@ -178,10 +219,11 @@ reset(void)
 }
 
 static void
-check_vm(const uint32_t got[4], uint32_t vmid, const char *what)
+check_vm(const uint32_t got[6], uint32_t vmid, const char *what)
 {
-	CHECK(got[0] == vmid && got[1] == 6 && got[2] == 0 && got[3] == 0,
-	    "%s: {%#x, %#x, %#x, %#x}, want {%#x, 6, 0, 0}", what, got[0], got[1], got[2], got[3], vmid);
+	CHECK(got[0] == vmid && got[1] == 6 && got[2] == 0 && got[3] == 0 && got[4] == 0 && got[5] == 0,
+	    "%s: {%#x, %#x, %#x, %#x, %#x, %#x}, want {%#x, 6, 0, 0, 0, 0}", what, got[0], got[1], got[2], got[3],
+	    got[4], got[5], vmid);
 }
 
 static void
@@ -195,12 +237,23 @@ check_scm_head(unsigned call)
 	    (unsigned long long)s->fn);
 	CHECK(s->arginfo == SCM_MEM_PROT_ARGS && s->arginfo == 0x1117, "call %u: arginfo %#llx, want 0x1117", call,
 	    (unsigned long long)s->arginfo);
-	CHECK(s->arg[6] == 0, "call %u: the seventh argument is 0 (%#llx)", call, (unsigned long long)s->arg[6]);
+	CHECK(s->session == 0, "call %u: x6 holds the (first-try) session, 0 (%#llx)", call,
+	    (unsigned long long)s->session);
+	CHECK(s->x3 == 16, "call %u: x3 is the memory table's 16 bytes (%#llx)", call, (unsigned long long)s->x3);
+	CHECK(s->x4 - s->x2 == 64 && s->dst_phys - s->x2 == 128 && s->x5 - s->x2 == 240,
+	    "call %u: source +64, destinations +128, extra +240 (offsets %#llx, %#llx, %#llx)", call,
+	    (unsigned long long)(s->x4 - s->x2), (unsigned long long)(s->dst_phys - s->x2),
+	    (unsigned long long)(s->x5 - s->x2));
+	CHECK(s->extra[0] == 4 && s->extra[1] == s->dst_phys && s->extra[3] == 0 && s->extra[4] == 0 &&
+	    s->extra[5] == 0 && s->extra[6] == 0,
+	    "call %u: extra {%#llx, %#llx, %#llx, %#llx, %#llx, %#llx, %#llx}, want {4, dst, size, 0, 0, 0, 0}",
+	    call, (unsigned long long)s->extra[0], (unsigned long long)s->extra[1],
+	    (unsigned long long)s->extra[2], (unsigned long long)s->extra[3], (unsigned long long)s->extra[4],
+	    (unsigned long long)s->extra[5], (unsigned long long)s->extra[6]);
 	CHECK(s->info_addr == 0x97500000 && s->info_size == 0x180000, "call %u: the memory %#llx + %#llx", call,
 	    (unsigned long long)s->info_addr, (unsigned long long)s->info_size);
-	CHECK(s->arg[1] == 16 && s->src_size == 16, "call %u: the {address,size} and {HLOS} tables are 16 bytes (%#llx, %#llx)",
-	    call, (unsigned long long)s->arg[1], (unsigned long long)s->src_size);
-	check_vm(s->src, 0x3, "src");
+	CHECK(s->src == 0x3 && s->src_size == 4, "call %u: the source is HLOS, 4 bytes (%#x, %#llx)", call, s->src,
+	    (unsigned long long)s->src_size);
 }
 
 /* ---- the scenarios ------------------------------------------------------------------------------ */
@@ -255,17 +308,25 @@ hyp_assign_ok(void)
 	CHECK(hakios_wifi3990_hyp_assign(0x97500000, 0x180000) == NULL, "assigned");
 	CHECK(scm_n == 1, "one call (%u)", scm_n);
 	check_scm_head(0);
-	CHECK(snaps[0].dst_size == 48, "three destinations, 48 bytes (%#llx)", (unsigned long long)snaps[0].dst_size);
+	CHECK(snaps[0].dst_size == 72 && snaps[0].extra[2] == 72,
+	    "extra[2]: three destinations, 72 bytes (%#llx)", (unsigned long long)snaps[0].dst_size);
 	check_vm(snaps[0].dst[0], 0xf, "dst[0] (MSS_MSA)");
 	check_vm(snaps[0].dst[1], 0x18, "dst[1] (WLAN)");
 	check_vm(snaps[0].dst[2], 0x19, "dst[2] (WLAN_CE)");
-	CHECK(flush_n == 3, "the three tables flushed (%u)", flush_n);
-	CHECK(SAME(events, "FFFS"), "flushed before the call: %s", events);
-	CHECK(flush_start[0] == (uintptr_t)snaps[0].arg[0] && flush_end[0] - flush_start[0] == 16,
-	    "the memory table flushed");
-	CHECK(flush_start[2] == (uintptr_t)snaps[0].arg[4] && flush_end[2] - flush_start[2] == 48,
-	    "the destinations flushed");
+	CHECK(alloc_n == 1 && free_n == 1 && alloc_n == free_n, "one page allocated and freed (%u/%u)", alloc_n,
+	    free_n);
+	CHECK(alloc_size == PAGE_SIZE, "a whole page (%#llx)", (unsigned long long)alloc_size);
+	CHECK(flush_n == 1, "the whole page flushed once (%u)", flush_n);
+	CHECK(SAME(events, "AFSD"), "allocated, flushed before the call, freed after it: %s", events);
+	CHECK(flush_start[0] == (uintptr_t)snaps[0].x2 && flush_end[0] - flush_start[0] == PAGE_SIZE,
+	    "the flushed page is the tables' page");
+	CHECK(flush_start[0] <= (uintptr_t)snaps[0].x5 && flush_end[0] >= (uintptr_t)snaps[0].x5 + sizeof(snaps[0].extra),
+	    "the flush covers the extra buffer too");
 	CHECK(hakios_wifi3990_hyp_assign(0, 0x180000) != NULL && scm_n == 1, "no address refused, call-free");
+	alloc_fail = true;
+	CHECK(hakios_wifi3990_hyp_assign(0x97500000, 0x180000) != NULL && scm_n == 1,
+	    "no page: refused, call-free (the rollback's page fails too)");
+	alloc_fail = false;
 }
 
 static void
@@ -276,9 +337,12 @@ hyp_assign_rollback(void)
 	CHECK(hakios_wifi3990_hyp_assign(0x97500000, 0x180000) != NULL, "the refusal said");
 	CHECK(scm_n == 2, "the assignment and its rollback (%u)", scm_n);
 	check_scm_head(1);
-	CHECK(snaps[1].dst_size == 16, "rolled back to one destination (%#llx)", (unsigned long long)snaps[1].dst_size);
+	CHECK(snaps[1].dst_size == 24 && snaps[1].extra[2] == 24,
+	    "extra[2]: rolled back to one destination, 24 bytes (%#llx)", (unsigned long long)snaps[1].dst_size);
 	check_vm(snaps[1].dst[0], 0x3, "rollback dst (HLOS)");
-	CHECK(SAME(events, "FFFSFFFS"), "flushed before each call: %s", events);
+	CHECK(alloc_n == 2 && free_n == 2 && flush_n == 2, "two pages, two flushes (%u/%u, %u)", alloc_n, free_n,
+	    flush_n);
+	CHECK(SAME(events, "AFSD" "AFSD"), "each page flushed before its call, freed after it: %s", events);
 }
 
 static void
@@ -288,9 +352,12 @@ hyp_release(void)
 	CHECK(hakios_wifi3990_hyp_release(0x97500000, 0x180000) == NULL, "released");
 	CHECK(scm_n == 1, "one call (%u)", scm_n);
 	check_scm_head(0);
-	CHECK(snaps[0].dst_size == 16, "HLOS alone (%#llx)", (unsigned long long)snaps[0].dst_size);
+	CHECK(snaps[0].dst_size == 24 && snaps[0].extra[2] == 24,
+	    "extra[2]: HLOS alone, 24 bytes (%#llx)", (unsigned long long)snaps[0].dst_size);
 	check_vm(snaps[0].dst[0], 0x3, "release dst (HLOS)");
-	CHECK(SAME(events, "FFFS"), "flushed before the call: %s", events);
+	CHECK(alloc_n == 1 && free_n == 1 && flush_n == 1, "one page, one flush (%u/%u, %u)", alloc_n, free_n,
+	    flush_n);
+	CHECK(SAME(events, "AFSD"), "flushed before the call, freed after it: %s", events);
 	scm_fail_first = 2;
 	CHECK(hakios_wifi3990_hyp_release(0x97500000, 0x180000) != NULL, "a refused release said");
 	CHECK(hakios_wifi3990_hyp_release(0, 0) != NULL && scm_n == 2, "no memory refused, call-free");

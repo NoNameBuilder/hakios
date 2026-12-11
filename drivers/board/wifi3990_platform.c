@@ -14,10 +14,11 @@
  * needs nothing.
  *
  * The assignment is Linux secure_buffer.c's qcom_scm_mem_prot_assign() as board/mpss.c's
- * rmtfs_share() makes the same call: SCM_MEM_PROT_ASSIGN (board/scm.h) with seven arguments --
- * the memory, who has it (HLOS), who is to have it (the modem's MSA and the WLAN VMs, read and
- * write) -- the tables written out to memory first. A refusal is rolled back to HLOS alone, as
- * icnss.c rolls it back, before it is said.
+ * rmtfs_share() makes the same call: SCM_MEM_PROT_ASSIGN (board/scm.h) with seven logical
+ * arguments -- the memory, who has it (HLOS), who is to have it (the modem's MSA and the WLAN
+ * VMs, read and write) -- the first three in x2..x4 and the rest in the extra buffer x5 points
+ * at, all of it in one flushed page held until the call returns, as rmtfs_share() does. A
+ * refusal is rolled back to HLOS alone, as icnss.c rolls it back, before it is said.
  *
  * Not done, on purpose: giving the memory back on switch-off. board/wifi3990.c's rollback is
  * transport, XO, rails, with no point in it where the firmware is stopped and the MSA memory
@@ -26,6 +27,9 @@
  * is that undo, ready for whoever gives the rollback that shape; until then a failed
  * assignment undoes itself and a successful one is simply assigned again at the next on().
  */
+#include <mach/vm_param.h>
+#include <vm/vm_kern.h>
+#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
 #include "kernel.h"
 #include "regulator.h"
 #include "cache.h"
@@ -91,66 +95,97 @@ hakios_wifi3990_xo_disable(void)
 #define VMID_WLAN_CE		0x19
 #define VM_PERM_RW		6	/* PERM_READ | PERM_WRITE */
 
-struct hyp_info {			/* secure_buffer.c's mem_prot_info[] */
-	uint64_t address, size;
-};
-struct hyp_vm {				/* secure_buffer.c's scm_vm_info */
-	uint32_t vmid, perm, reserved[2];
+struct hyp_vm {				/* board/mpss.c's destination, as secure_buffer.c's scm_vm_info */
+	uint32_t vmid, perm;
+	uint64_t context;
+	uint32_t context_size, unused;
 };
 
-static struct hyp_info hyp_memory;
-static struct hyp_vm hyp_src[1], hyp_dst[3];
+/* The one page TrustZone reads, at board/mpss.c's rmtfs_share() offsets: the memory at +0,
+ * the source at +64, the destinations at +128 (24 bytes each), the extra buffer at +240. */
+struct hyp_page {
+	uint64_t address, size;		/* +0: the memory (secure_buffer.c's mem_prot_info[]) */
+	uint64_t pad0[6];
+	uint32_t src[1];		/* +64: who has it: HLOS alone, 4 bytes of it */
+	uint32_t pad1[15];
+	struct hyp_vm dst[3];		/* +128: who is to have it */
+	uint8_t pad2[40];
+	uint64_t extra[7];		/* +240: the logical arguments past the third */
+};
+
+_Static_assert(sizeof(struct hyp_vm) == 24, "a destination is 24 bytes");
+_Static_assert(sizeof(struct hyp_page) == 240 + 7 * 8, "the page ends with the extra buffer");
 
 /*
- * One assignment of hyp_memory from hyp_src to the first `count' of hyp_dst, tables flushed to
- * memory first (secure_buffer.c flushes before the call, as board/mpss.c's rmtfs_share() does).
- * True when TrustZone has made it: the caller's status and its answer both say so (board/mpss.c).
+ * One assignment of address+size from HLOS to the first `count' of dst, in a page of ours held
+ * until the call returns (board/mpss.c's rmtfs_share()): the page flushed whole before the
+ * call, x2 the memory table, x3 its 16 bytes, x4 the source, x5 the extra buffer holding
+ * {source size, destinations, their size, 0, 0, 0, 0}. True when TrustZone has made it: the
+ * call's status and its answer both say so (board/mpss.c).
  */
 static bool
-hyp_assign_to(const struct hyp_vm *dst, unsigned count)
+hyp_assign_to(uint64_t address, uint32_t size, const struct hyp_vm *dst, unsigned count)
 {
+	struct hyp_page *page;
+	vm_offset_t memory = 0;
 	uint64_t answer = ~0ull;
 	int status;
 
-	hakios_cache_flush((uintptr_t)&hyp_memory, (uintptr_t)&hyp_memory + sizeof(hyp_memory));
-	hakios_cache_flush((uintptr_t)hyp_src, (uintptr_t)hyp_src + sizeof(hyp_src));
-	hakios_cache_flush((uintptr_t)dst, (uintptr_t)dst + count * sizeof(*dst));
-	status = hakios_scm_call7(SCM_64 | SCM_SIP | SCM_MEM_PROT_ASSIGN, SCM_MEM_PROT_ARGS,
-	    kvtophys((vm_offset_t)&hyp_memory), sizeof(hyp_memory), kvtophys((vm_offset_t)hyp_src),
-	    sizeof(hyp_src), kvtophys((vm_offset_t)dst), count * sizeof(*dst), 0, &answer);
+	if (count > 3) {
+		return false;
+	}
+	if (kmem_alloc(kernel_map, &memory, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+		return false;
+	}
+	page = (void *)memory;
+	page->address = address;
+	page->size = size;
+	page->src[0] = VMID_HLOS;
+	for (unsigned i = 0; i < count; i++) {
+		page->dst[i] = dst[i];
+	}
+	page->extra[0] = sizeof(page->src);	/* the fourth logical argument: the source's size */
+	page->extra[1] = kvtophys((vm_offset_t)&page->dst[0]);
+	page->extra[2] = count * sizeof(page->dst[0]);
+	page->extra[3] = 0;			/* the rest of the zero page stays 0 */
+	hakios_cache_flush(memory, memory + PAGE_SIZE);
+	status = hakios_scm_call_ext(SCM_64 | SCM_SIP | SCM_MEM_PROT_ASSIGN, SCM_MEM_PROT_ARGS,
+	    kvtophys(memory), 16, kvtophys((vm_offset_t)&page->src[0]),
+	    kvtophys((vm_offset_t)page->extra), &answer);
+	kmem_free(kernel_map, memory, PAGE_SIZE);
 	return status == 0 && answer == 0;
 }
 
 const char *
 hakios_wifi3990_hyp_assign(uint64_t address, uint32_t size)
 {
+	struct hyp_vm dst[3] = {
+		{ VMID_MSS_MSA, VM_PERM_RW, 0, 0, 0 },
+		{ VMID_WLAN, VM_PERM_RW, 0, 0, 0 },
+		{ VMID_WLAN_CE, VM_PERM_RW, 0, 0, 0 },
+	};
+
 	if (address == 0 || size == 0) {
 		return "no MSA memory is described for the WCN3990";
 	}
-	hyp_memory = (struct hyp_info){ address, size };
-	hyp_src[0] = (struct hyp_vm){ VMID_HLOS, VM_PERM_RW, { 0, 0 } };
-	hyp_dst[0] = (struct hyp_vm){ VMID_MSS_MSA, VM_PERM_RW, { 0, 0 } };
-	hyp_dst[1] = (struct hyp_vm){ VMID_WLAN, VM_PERM_RW, { 0, 0 } };
-	hyp_dst[2] = (struct hyp_vm){ VMID_WLAN_CE, VM_PERM_RW, { 0, 0 } };
-	if (hyp_assign_to(hyp_dst, 3)) {
+	if (hyp_assign_to(address, size, dst, 3)) {
 		return NULL;
 	}
 	/* refused: give it to HLOS alone again, as icnss.c does, then say so */
-	hyp_dst[0] = (struct hyp_vm){ VMID_HLOS, VM_PERM_RW, { 0, 0 } };
-	(void)hyp_assign_to(hyp_dst, 1);
+	dst[0] = (struct hyp_vm){ VMID_HLOS, VM_PERM_RW, 0, 0, 0 };
+	(void)hyp_assign_to(address, size, dst, 1);
 	return "TrustZone would not give the MSA memory to the modem and the WLAN";
 }
 
 const char *
 hakios_wifi3990_hyp_release(uint64_t address, uint32_t size)
 {
+	struct hyp_vm dst[1] = { { VMID_HLOS, VM_PERM_RW, 0, 0, 0 } };
+
 	if (address == 0 || size == 0) {
 		return "no MSA memory is described for the WCN3990";
 	}
-	hyp_memory = (struct hyp_info){ address, size };
-	hyp_src[0] = (struct hyp_vm){ VMID_HLOS, VM_PERM_RW, { 0, 0 } };
-	hyp_dst[0] = (struct hyp_vm){ VMID_HLOS, VM_PERM_RW, { 0, 0 } };
-	if (hyp_assign_to(hyp_dst, 1)) {
+	if (hyp_assign_to(address, size, dst, 1)) {
 		return NULL;
 	}
 	return "TrustZone would not take the MSA memory back from the modem and the WLAN";

@@ -92,14 +92,15 @@ hakios_scm_call(uint64_t function, uint64_t arguments, uint64_t first, uint64_t 
 }
 
 /*
- * One SMC with seven arguments, made again with the session TrustZone gave back for as long as it says it was
- * preempted: board/mpss.c's rmtfs_share() had to pack a memory-protection assignment's last arguments into
- * the page the call points at, for want of registers. The seven go in x2..x8, the session where the call
- * above keeps it (x6, echoed in x9), and x10 is the fixed 0 x5 was. For SCM_MEM_PROT_ASSIGN above.
+ * One SMC whose arguments past the third travel in a buffer (stock qcom_scm's convention, and
+ * board/mpss.c's rmtfs_share()'s): only x0..x6 are inputs. x2, x3, x4 are the first three logical
+ * arguments, x5 the physical address of a buffer holding the rest (the fourth logical argument
+ * first), x6 the session, x7 0. TrustZone ignores anything in x7 and above, so packed registers
+ * past x4 -- the old hakios_scm_call7() -- never arrive. For SCM_MEM_PROT_ASSIGN above.
  */
 static inline int
-hakios_scm_once7(uint64_t function, uint64_t arguments, uint64_t first, uint64_t second, uint64_t third,
-    uint64_t fourth, uint64_t fifth, uint64_t sixth, uint64_t seventh, uint64_t *answer)
+hakios_scm_once_ext(uint64_t function, uint64_t arguments, uint64_t first, uint64_t second, uint64_t third,
+    uint64_t extra, uint64_t *answer)
 {
 #if defined(__arm64__) || defined(__aarch64__)
 	uint64_t session = 0;
@@ -110,15 +111,12 @@ hakios_scm_once7(uint64_t function, uint64_t arguments, uint64_t first, uint64_t
 		register uint64_t x2 __asm__("x2") = first;
 		register uint64_t x3 __asm__("x3") = second;
 		register uint64_t x4 __asm__("x4") = third;
-		register uint64_t x5 __asm__("x5") = fourth;
-		register uint64_t x6 __asm__("x6") = i == 0 ? fifth : session;
-		register uint64_t x7 __asm__("x7") = sixth;
-		register uint64_t x8 __asm__("x8") = seventh;
-		register uint64_t x9 __asm__("x9") = i == 0 ? 0 : session;
-		register uint64_t x10 __asm__("x10") = 0;
+		register uint64_t x5 __asm__("x5") = extra;
+		register uint64_t x6 __asm__("x6") = session;
+		register uint64_t x7 __asm__("x7") = 0;
 
 		__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3), "+r" (x4), "+r" (x5), "+r" (x6),
-		    "+r" (x7), "+r" (x8), "+r" (x9), "+r" (x10) : : "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+		    "+r" (x7) : : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
 		session = x6;
 		if (x0 != SCM_INTERRUPTED) {
 			*answer = x1;
@@ -126,16 +124,15 @@ hakios_scm_once7(uint64_t function, uint64_t arguments, uint64_t first, uint64_t
 		}
 	}
 #else
-	(void)function, (void)arguments, (void)first, (void)second, (void)third, (void)fourth, (void)fifth,
-	    (void)sixth, (void)seventh, (void)answer;
+	(void)function, (void)arguments, (void)first, (void)second, (void)third, (void)extra, (void)answer;
 #endif
 	return SCM_GAVE_UP;
 }
 
-/* One seven-argument call, made again while TrustZone says it is too busy for it, as hakios_scm_call(). */
+/* One extra-buffer call, made again while TrustZone says it is too busy for it, as hakios_scm_call(). */
 static inline int
-hakios_scm_call7(uint64_t function, uint64_t arguments, uint64_t first, uint64_t second, uint64_t third,
-    uint64_t fourth, uint64_t fifth, uint64_t sixth, uint64_t seventh, uint64_t *answer)
+hakios_scm_call_ext(uint64_t function, uint64_t arguments, uint64_t first, uint64_t second, uint64_t third,
+    uint64_t extra, uint64_t *answer)
 {
 	int status = SCM_BUSY;
 
@@ -143,7 +140,7 @@ hakios_scm_call7(uint64_t function, uint64_t arguments, uint64_t first, uint64_t
 		if (tries != 0) {
 			delay_for_interval(SCM_BUSY_WAIT_MS, NSEC_PER_MSEC);
 		}
-		status = hakios_scm_once7(function, arguments, first, second, third, fourth, fifth, sixth, seventh, answer);
+		status = hakios_scm_once_ext(function, arguments, first, second, third, extra, answer);
 	}
 	return status;
 }
