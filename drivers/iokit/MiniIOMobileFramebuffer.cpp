@@ -3181,13 +3181,22 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		IOLockUnlock(fLock);
 		return kIOReturnSuccess;
 
-	case kFBMethodSupportedFrameInfo:               /* in: type; out: how many, and their tags: none */
+	case kFBMethodSupportedFrameInfo:               /* in: type; out: how many, and their tags */
 		if (args->scalarOutputCount >= 1) {
-			out[0] = 0;
+			out[0] = 1;                             /* the one mode publishModes() advertises */
 			args->scalarOutputCount = 1;
 		}
 		if (args->structureOutput != NULL) {
 			bzero(args->structureOutput, args->structureOutputSize);
+			if (args->structureOutputSize >= 8) {
+				uint32_t ids[2] = { kFBColorID, kFBTimingID };   /* both 1, so order cannot matter */
+
+				memcpy(args->structureOutput, ids, sizeof(ids));
+			} else if (args->structureOutputSize >= 4) {
+				uint32_t id = kFBColorID;
+
+				memcpy(args->structureOutput, &id, sizeof(id));
+			}
 		}
 		return kIOReturnSuccess;
 
