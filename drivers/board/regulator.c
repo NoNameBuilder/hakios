@@ -113,6 +113,23 @@ regulator_write(const uint32_t *address, const uint32_t *data, unsigned count, b
 	return problem;
 }
 
+/* The address of a named resource in the command database mapped above; 0 = none there. */
+uint32_t
+hakios_regulator_cmd_db_address(const char *name)
+{
+	return regulator_address(name);
+}
+
+/* One write through RPMh where regulator_write() sends it, without the lock (the caller's). */
+const char *
+hakios_regulator_rpmh_send(const uint32_t *address, const uint32_t *data, unsigned count)
+{
+	if (!regulator_ensure_mapped()) {
+		return "not mapped";
+	}
+	return hakios_rpmh_send_rsc(rsc, hakios_board()->rpmh.tcs_offset, address, data, count);
+}
+
 const char *
 hakios_regulator_vote(const char *name, uint32_t millivolts, uint32_t *asked, bool leaving)
 {

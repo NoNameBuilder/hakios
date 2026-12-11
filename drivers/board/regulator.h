@@ -50,4 +50,13 @@ void hakios_regulator_off(const char *name, uint32_t *asked, bool leaving);
 const char *hakios_regulator_vote(const char *name, uint32_t millivolts, uint32_t *asked, bool leaving);
 const char *hakios_regulator_withdraw(const char *name, uint32_t *asked, bool leaving);
 
+/*
+ * The RPMh address of a named resource in the command database this file maps (0: none there), and
+ * one write through RPMh without its lock -- whoever sends takes hakios_rpmh_lock() around it, as
+ * board/rpmh.h says. For a clock voted by name (board/wifi3990_platform.c's XO), which is no
+ * regulator: its address has no 4 in bits 19:16 to check, and no voltage to ask.
+ */
+uint32_t hakios_regulator_cmd_db_address(const char *name);
+const char *hakios_regulator_rpmh_send(const uint32_t *address, const uint32_t *data, unsigned count);
+
 #endif /* HAKIOS_REGULATOR_H */
