@@ -12,13 +12,15 @@
  * (0x24, whose board id -- or 0xff when it gives none, board/wlfw.c's fallback -- names the
  * board data), the "MSA ready" indication waited for (0x2B), the board data down in pieces
  * (0x25, board/wlfw.c's send_file chunking), and "firmware ready" (0x21). Rollback is the
- * exact reverse: transport released, XO off, rails off in reverse, a rail whose vote failed
+ * exact reverse: the MSA memory given back first (when it was assigned, below), transport
+ * released, XO off, rails off in reverse, a rail whose vote failed
  * with its address already set (*asked, board/regulator.h) withdrawn first, as it may be in
  * force.
  *
  * Not wired here, honestly: the XO clock and the hypervisor assignment have no call in this
  * tree to make, so they are the weak hooks of board/wifi3990.h, defaulting to "xo not wired"
- * / "hyp assign not wired" -- until whoever has that mechanism overrides them, on() stops at
+ * / "hyp assign not wired" / "hyp release not wired" -- until whoever has that mechanism
+ * overrides them, on() stops at
  * the XO and rolls the rails back. No SMC and no clock register are written here to invent
  * the difference.
  *
@@ -77,6 +79,12 @@ hakios_wifi3990_hyp_assign(__unused uint64_t address, __unused uint32_t size)
 	return "hyp assign not wired";
 }
 
+const char *
+hakios_wifi3990_hyp_release(__unused uint64_t address, __unused uint32_t size)
+{
+	return "hyp release not wired";
+}
+
 const uint8_t *
 hakios_wifi3990_bdf(const char *name, uint64_t *size)
 {
@@ -132,6 +140,12 @@ hakios_wifi3990_hyp_assign(__unused uint64_t address, __unused uint32_t size)
 	return "hyp assign not wired";
 }
 
+__attribute__((weak)) const char *
+hakios_wifi3990_hyp_release(__unused uint64_t address, __unused uint32_t size)
+{
+	return "hyp release not wired";
+}
+
 __attribute__((weak)) const uint8_t *
 hakios_wifi3990_bdf(const char *name, uint64_t *size)
 {
@@ -142,6 +156,9 @@ hakios_wifi3990_bdf(const char *name, uint64_t *size)
 
 static enum { RADIO_OFF, RADIO_ON } radio_state = RADIO_OFF;
 static bool leaving, xo_on, handle_open;
+static bool hyp_assigned;			/* the MSA memory is handed over, to be given back */
+static uint64_t hyp_addr;			/* what was assigned (recorded after it succeeds) */
+static uint32_t hyp_size;
 static volatile bool server_seen, server_gone, msa_ready_seen, fw_ready_seen;
 static const struct hakios_board *radio_board;	/* the board last asked to be turned on */
 static uint32_t asked[4];				/* RPMh addresses, board/regulator.h */
@@ -333,10 +350,31 @@ send_board_data(uint32_t board_id)
 	return NULL;
 }
 
-/* the transport released, the XO off, the rails in reverse -- one way back, used by all */
+/*
+ * The MSA memory given back, once, when it was assigned: first in the rollback, as stock
+ * icnss.c's setup-failure path gives it back before its power-off (err_setup_msa:
+ * icnss_assign_msa_perm_all(penv, ICNSS_MSA_PERM_HLOS_ALL), then icnss_hw_power_off(penv),
+ * then icnss_clear_server(penv)) -- this tree's off is that shape (no message undoes the
+ * exchange; the rails falling stops the firmware). Best effort, as board/panel_s6e3fa9.c's
+ * rollback drops its clocks ((void)hakios_dsi_clocks_off(), "the original error wins"): a
+ * refusal here must not mask the error that brought us back, nor keep the rails on -- it is
+ * swallowed, and the state is cleared before the call, never retried.
+ */
+static void
+radio_hyp_release(void)
+{
+	if (!hyp_assigned) {
+		return;
+	}
+	hyp_assigned = false;
+	(void)hakios_wifi3990_hyp_release(hyp_addr, hyp_size);
+}
+
+/* the assignment given back, the transport released, the XO off, the rails in reverse -- one way back, used by all */
 static void
 radio_rollback(void)
 {
+	radio_hyp_release();
 	if (handle_open) {
 		qmi_handle_release(&handle);
 		handle_open = false;
@@ -380,7 +418,7 @@ hakios_wifi3990_on(void)
 	radio_board = board;
 	bzero(asked, sizeof(asked));
 	server_seen = server_gone = msa_ready_seen = fw_ready_seen = false;
-	xo_on = handle_open = false;
+	xo_on = handle_open = hyp_assigned = false;
 
 	for (unsigned i = 0; i < 4; i++) {
 		if (!hakios_regulator_on(rail_name(board, i), rail_mv[i], &asked[i], is_leaving())) {
@@ -462,6 +500,11 @@ hakios_wifi3990_on(void)
 		radio_rollback();
 		return problem;
 	}
+	/* recorded only now: a failed assignment undoes itself (board/wifi3990_platform.c) and
+	 * is never released here; a successful one is released exactly once, by the rollback */
+	hyp_addr = board->wifi.msa_memory;
+	hyp_size = board->wifi.msa_memory_size;
+	hyp_assigned = true;
 
 	bzero(&ready, sizeof(ready));
 	bzero(&ready_reply, sizeof(ready_reply));
@@ -513,8 +556,11 @@ hakios_wifi3990_quiesce(void)
 	if (radio_state == RADIO_OFF) {
 		return;
 	}
-	/* no send, no wait, no transport release here (board/wifi3990.h): the XO off and the
-	 * rails withdrawn without RPMh's lock */
+	/* no send, no wait, no transport release and no hyp release here (board/wifi3990.h):
+	 * the XO off and the rails withdrawn without RPMh's lock. The assignment is left in
+	 * place (the run is over, as the transport handle is): hyp_assigned is kept, so no
+	 * later off releases it -- off is a state-off no-op here -- and a later on() resets
+	 * the flag and assigns afresh */
 	if (xo_on) {
 		hakios_wifi3990_xo_disable();
 		xo_on = false;
