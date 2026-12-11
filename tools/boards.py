@@ -163,6 +163,8 @@ BOARD_SCHEMA = {
             'primitive_fifo': (int, True), 'hang_cycles': (int, True), 'uche_cmdq_config': (int, False),
             'speed_fuse': (int, True), 'gaming_fuse': (int, True), 'highest_bank_bit': (int, True),
             'gcc_debug_gpucc': (int, True), 'zap_must_authenticate': (bool, False),
+            'zap_header_name': (str, False), 'zap_segment_name': (str, False), 'zap_memory': (int, False), 'zap_memory_size': (int, False),
+            'gmu_name': (str, False), 'sqe_name': (str, False), 'gmu_legacy': (bool, False),
             'speeds_khz': ([int], True), 'speed_levels': ([int], True), 'default_speed': (int, True),
             'alt_model': (str, False), 'alt_bins': ([int], False)},
     'mic': {'codec_reset': (int, True)},
@@ -1298,6 +1300,9 @@ def table_text(socs, boards):
                 f'.highest_bank_bit = {gpu["highest_bank_bit"]},',
                 f'\t\t\t.gcc_debug_gpucc = {gpu["gcc_debug_gpucc"]:#x}, '
                 f'.zap_must_authenticate = {int(gpu.get("zap_must_authenticate", False))},',
+                f'\t\t\t.zap_header_name = {c_string(gpu.get("zap_header_name", "a660_zap.mdt"))}, .zap_segment_name = {c_string(gpu.get("zap_segment_name", "a660_zap.b02"))},',
+                f'\t\t\t.zap_memory = {gpu.get("zap_memory", 0):#x}, .zap_memory_size = {gpu.get("zap_memory_size", 0):#x},',
+                f'\t\t\t.gmu_name = {c_string(gpu["gmu_name"]) if "gmu_name" in gpu else "NULL"}, .sqe_name = {c_string(gpu["sqe_name"]) if "sqe_name" in gpu else "NULL"}, .gmu_legacy = {int(gpu.get("gmu_legacy", False))},',
                 f'\t\t\t.speed_count = {len(gpu["speeds_khz"])}, .default_speed = {gpu["default_speed"]},',
                 f'\t\t\t.speeds_khz = {{ {", ".join(str(v) for v in gpu["speeds_khz"])} }},',
                 f'\t\t\t.speed_levels = {{ {", ".join(str(v) for v in gpu["speed_levels"])} }},',
