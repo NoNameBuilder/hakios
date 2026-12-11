@@ -111,8 +111,11 @@ static void hc_print_state(const char *when);
 static void hc_take_back(const char *when);
 static void console_clear(void);        /* console.c (before this part in loader.c; stubbed in the host test) */
 
-/* Echo the returned kernel log on the console: the only copy a reader of the
- * screen gets when the log could not (or had nowhere to) be written. */
+/* Echo the returned kernel log on the console (QEMU / no log partition only,
+ * the bio==NULL path in write_logs): there it is the only copy a reader of
+ * the screen gets. Device builds never echo it (user order: no second
+ * screen): on a failed write the short "log: ..." line is said, the kernel's
+ * own console frame stays on screen, and the slack copy is the copy. */
 static void
 echo_kernel_log(const char *klog, uint64_t klog_len)
 {
@@ -169,7 +172,7 @@ write_logs(const char *klog, uint64_t klog_len)
 	}
 	uint64_t bs = bio->media->block_size, len;
 	efi_status ws, fs = 0, rs = 0;
-	int same = 0, slack_verified = 0, kernel_copy_verified = 0;
+	int same = 0;
 
 	/* only through UEFI's own transfer list (see hc_take_back): no write at all until the controller is known to be
 	 * in the state UEFI believes it is in, and that includes the panic log below. */
@@ -179,7 +182,6 @@ write_logs(const char *klog, uint64_t klog_len)
 			print("log: NOT WRITTEN to the log partition: UEFI's transfer list is not the one in the controller\n");
 		}
 		compose_logs(klog, klog_len);
-		echo_kernel_log(klog, klog_len);	/* not written is no reason to hide a panic from the screen */
 		return;
 	}
 
@@ -198,12 +200,8 @@ write_logs(const char *klog, uint64_t klog_len)
 		if (kbytes <= sizeof(block_buffer) && LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET + kbytes <= (bio->media->last_block + 1) * bs) {
 			memcpy(block_buffer, klog, klen);
 			memset(block_buffer + klen, 0, kbytes - klen);
-			if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, (LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET) / bs, kbytes, block_buffer)) &&
-			    !EFI_ERROR(bio->flush_blocks(bio))) {
-				efi_status krs = bio->read_blocks(bio, bio->media->media_id, (LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET) / bs, kbytes, block_buffer);
-
-				kernel_copy_verified = !EFI_ERROR(krs) && memcmp(block_buffer, klog, klen) == 0;
-			}
+			bio->write_blocks(bio, bio->media->media_id, (LOG_PARTITION_OFFSET + KERNEL_LOG_OFFSET) / bs, kbytes, block_buffer);
+			bio->flush_blocks(bio);
 		}
 	}
 
@@ -217,7 +215,6 @@ write_logs(const char *klog, uint64_t klog_len)
 		print("log: NOT WRITTEN to the log partition: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
 		    bio->media->last_block + 1, bs);
 		compose_logs(klog, klog_len);
-		echo_kernel_log(klog, klog_len);	/* same reason as above: a refused write must not hide the panic */
 		return;
 	}
 	/* only through UEFI's own transfer list (see hc_take_back) */
@@ -239,15 +236,14 @@ write_logs(const char *klog, uint64_t klog_len)
 		if (len <= sizeof(block_buffer)) {
 			rs = bio->read_blocks(bio, bio->media->media_id, LOG_PARTITION_OFFSET / bs, len, block_buffer);
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
-			slack_verified = same && kernel_copy_verified;
 		}
 	}
 	print("log: %d bytes written to the log partition (%x), flushed (%x), read back %s (%x)\n", len, ws, fs,
 	    EFI_ERROR(ws) ? "not tried" : EFI_ERROR(fs) ? "not tried: the flush FAILED" : same ? "the same" : "DIFFERENT", rs);
 	compose_logs(klog, klog_len);
-	if (kernel_panicked && !slack_verified) {
-		echo_kernel_log(klog, klog_len);	/* unverified write: a panic is shown before the hold, below (verified: the slack copy is the copy, no second screen) */
-	}
+	/* Device: never echo the kernel log here, verified or not (user order:
+	 * no second screen). The slack/kernel copies are the copies; on failure
+	 * the "log: ... read back ..." line above is all the screen gets. */
 }
 
 static void

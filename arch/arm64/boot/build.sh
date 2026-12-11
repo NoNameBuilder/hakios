@@ -36,6 +36,16 @@ if [ -f identity.h.new ]; then
 	if cmp -s identity.h.new identity.h; then rm identity.h.new; else mv identity.h.new identity.h; fi
 fi
 "$TOP/tools/gen_headers.py" > /dev/null
+# The A71's log lives in the slack tail of its "boot" partition (the 64 MiB boot partition past the
+# ~9 MiB image), at 0x3000000: conventions.h's -DLOG_PARTITION / -DLOG_PARTITION_OFFSET, default-on for
+# a build that knows the a71 (platform_a71 in the generated platforms.h), unless LOADER_CFLAGS already
+# names a log partition (a QEMU/non-A71 build passes its own, e.g. =u"logdump" with offset 0).
+if grep -q 'platform_a71' "$TOP/build/boards/platforms.h" 2>/dev/null; then
+	case $LOADER_CFLAGS in
+	*LOG_PARTITION=*) ;;
+	*) LOADER_CFLAGS="$LOADER_CFLAGS -DLOG_PARTITION=u\"boot\" -DLOG_PARTITION_OFFSET=0x3000000ULL" ;;
+	esac
+fi
 # shellcheck disable=SC2086  # (LOADER_CFLAGS: flags, one a word)
 "$LOADER_CC" --target="$LOADER_TARGET" -ffreestanding -fno-builtin -fno-stack-protector -fshort-wchar \
   -mgeneral-regs-only -O1 -Wall -Wextra -Wno-unused-parameter -I"$TOP/build/boards" $LOADER_CFLAGS \
