@@ -69,16 +69,14 @@ audits found no reliable value. Test results cite host logs in
   byte-identical (sha256 `b65b12a1...`; proved via `git archive` rebuild —
   the intervening logstore change is a +1 declaration, zero codegen).
   Cand66 image sha `0a45056d...` reconfirmed on disk.
-- `make test` rerun3 (`tmp/maketest3/`, head hakios `99df841`): 205
-  sections, exit 2, EXACTLY 1 FAIL = `touch_sec_ts` aarch64
-  `irq_initialized` publish race (test line 965, values matched mid-init).
-  Fixed after: flag published last via seq_cst store, single `done:` point
-  (hakios `064e251` / devices `12557df`); touch 24/24 host+aarch64 loop x5
-  PASS. Everything else PASS incl. `panel_s6e3fa9_test` 14x2,
-  `wifi3990_platform_test` 6x2, maintainers 14, docs-check. Full-suite
-  exit-0 rerun after race fix NOT yet re-run whole (targeted suites PASS);
-  next step optional full rerun. Prior rerun exit 0 (`tmp/maketest2/`, 201
-  sections) superseded as current verdict.
+- `make test` rerun4 (`tmp/maketest4/`, head hakios `064e251`): 205
+  sections, exit 0, 0 FAIL. Rerun3 (`tmp/maketest3/`, head `99df841`) had
+  exactly 1 FAIL = `touch_sec_ts` aarch64 `irq_initialized` publish race
+  (test line 965, values matched mid-init), fixed before rerun4: flag
+  published last via seq_cst store, single `done:` point (hakios `064e251` /
+  devices `12557df`); touch 24/24 host+aarch64. Includes
+  `panel_s6e3fa9_test` 14x2, `wifi3990_platform_test` 6x2, maintainers 14,
+  docs-check. Rerun2 exit 0 (`tmp/maketest2/`, 201 sections) superseded.
 
 ### Blocked on
 - Slack-gate objections, hardware-only: S1 BA rewritten while controller
@@ -346,10 +344,9 @@ readbacks pass, and SNOC schema keys land.
   `tmp/krebuild` deleted.
 - Slack gate hardware-only objections: BA-write-while-running (S1) and
   doorbell masking (S2) above.
-- `make check` docs-check FIXED (323 args; see Boot). `make test` rerun3
-  (`tmp/maketest3/`, head `99df841`): 205 sections, exit 2, exactly 1 FAIL
-  (touch publish race, fixed `064e251`/`12557df`, targeted 24/24 PASS);
-  full-suite exit-0 rerun after race fix NOT yet re-run whole.
+- `make check` docs-check FIXED (323 args; see Boot). `make test` rerun4
+  (`tmp/maketest4/`, head `064e251`): 205 sections, exit 0, 0 FAIL (rerun3's
+  single touch publish-race FAIL fixed `064e251`/`12557df`).
 - Mirrors CONVERGED: recount of tracked files (mode+sha via `ls-files
   -s`) — 1494 common files identical, 0 differ / 0 only-one-side (devices
   1664 tracked = 1494 common + 170 `a71/` excluded). Both clean at
@@ -394,4 +391,5 @@ No claim any image past cand60 was flashed.
 `tmp/touchtest2/`, `tmp/logpartfix/run2.log`, `tmp/initfix/`,
 `tmp/pscifix2/run.log`, `tmp/maketest2/make-test.log` (prior rerun exit 0,
 superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
-(rerun3, exit 2, 1 FAIL), `tmp/fwpaths/paths.md`.
+(rerun3, exit 2, 1 FAIL, since fixed), `tmp/maketest4/make-test.log`
+(rerun4, exit 0, 0 FAIL), `tmp/fwpaths/paths.md`.
