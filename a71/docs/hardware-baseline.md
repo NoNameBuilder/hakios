@@ -275,11 +275,13 @@ populated (idx 1–32, contiguous), idx 33–36 empty, A-only/slotless.
 | 22 | `recovery` | 119819..140015 | 82726912 B |
 | 23 | `vbmeta_samsung` | 140016..140031 | 65536 B |
 | 25 | `super` | 148224..2114303 | 7680 MiB (8053063680 B) |
-| 32 | `userdata`, renamed `darwin` | 2475264..31218654 | 117732929536 B |
+| 32 | `darwin` (pre-rename `userdata`) | 2475264..31218654 | 117732929536 B |
 
 Partition 32 (`/dev/block/sda32`) type and unique GUID are both
-`1B81E7E6-F50D-419B-A739-2AEEF8DA3335`; the canonical GPT artifacts are
-pre-rename (`userdata`), and the rename changes only that name.
+`1B81E7E6-F50D-419B-A739-2AEEF8DA3335`. Current primary and backup
+name it `darwin` (post-rename pull, entries CRC `0x737efeab`); the
+canonical `artifacts/android/gpt-head.bin` is the pre-rename
+(`userdata`, CRC `0xa0eefd56`) copy. The rename changes only that name.
 There is no physical `vendor`, `system`, `logfs`, `logdump`, or `abl`
 entry in this GPT: `vendor`/`system` are logical, inside `super`, and
 the `abl` partition is on `sdd5`, a different LUN. The boot slack
