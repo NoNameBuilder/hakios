@@ -15,6 +15,8 @@ p.add_argument('--out', required=True, help='output .payload file')
 p.add_argument('--ramdisk', required=True, help='APFS ramdisk to put in the ramdisk entry')
 p.add_argument('--append', default='', help='boot arguments appended to the cmdline entry')
 p.add_argument('--loader', default=None, help='replace the loader.efi entry with this file')
+p.add_argument('--allow-placeholder-loader', action='store_true',
+               help='pack a placeholder-identity loader anyway (a publishable payload: publish takes only those)')
 p.add_argument('--hakios-root', default=None, help='HakiOS checkout (for tools/image.py)')
 a = p.parse_args()
 
@@ -25,11 +27,19 @@ img = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(img)
 
 entries = img.payload_entries(open(a.payload, 'rb').read())
+loader = open(a.loader, 'rb').read() if a.loader else dict(entries).get('loader.efi', b'')
+loader_from = a.loader or f'{a.payload}:loader.efi'
+if loader:
+    if img.loader_identity(loader) == 'placeholder' and not a.allow_placeholder_loader:
+        sys.exit(f'repack-userdata: {loader_from} is built with a placeholder identity (sha256 {img.sha256(loader)}): '
+                 f'a real loader is arch/arm64/boot/build.sh with a real identity.h, passed with --loader; '
+                 f'--allow-placeholder-loader packs it anyway, for a payload to publish')
+    print(f'loader: {loader_from} sha256 {img.sha256(loader)} identity {img.loader_identity(loader)}')
 rd = open(a.ramdisk, 'rb').read()
 out_entries, saw_rd, saw_cmd = [], False, False
 for n, d in entries:
     if n == 'loader.efi' and a.loader:
-        d = open(a.loader, 'rb').read()
+        d = loader
     elif n == 'ramdisk':
         d, saw_rd = rd, True
     elif n == 'cmdline':
@@ -55,7 +65,7 @@ old = dict(entries)
 assert chk['ramdisk'] == rd
 assert chk['kernel'] == old['kernel']
 if a.loader:
-    assert chk['loader.efi'] == open(a.loader, 'rb').read()
+    assert chk['loader.efi'] == loader
 else:
     assert chk['loader.efi'] == old['loader.efi']
 if a.append:

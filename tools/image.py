@@ -291,6 +291,11 @@ def build(options):
     if b'\0' + name.encode() + b'\0' not in loader:
         die(f'{loader_path} does not know {name}: it was built before the package was here. arch/arm64/boot/build.sh '
             f'(or make loader), then the image again')
+    if loader_identity(loader) == 'placeholder' and not getattr(options, 'allow_placeholder_loader', False):
+        die(f'{loader_path} is built with a placeholder identity (sha256 {sha256(loader)}): a real loader is '
+            f'arch/arm64/boot/build.sh with a real identity.h, passed with --loader; --allow-placeholder-loader '
+            f'packs it anyway, for an image to publish')
+    say(f'loader: {loader_path} sha256 {sha256(loader)} identity {loader_identity(loader)}')
     preset = options.defconfig or DEFAULT_DEFCONFIG
     cmdline = boot_arguments(board, preset)
     preset = Path(preset).name.removesuffix('_defconfig')     # (a file of one's own: its name, not where it is)
@@ -633,6 +638,8 @@ def main(arguments=None):
     command.add_argument('--defconfig', help=f'the boot arguments of arch/arm64/configs/NAME_defconfig ({DEFAULT_DEFCONFIG})')
     command.add_argument('--kernel', help='the kernel (kernel/build.sh\'s)')
     command.add_argument('--loader', help='the loader (arch/arm64/boot/loader.efi)')
+    command.add_argument('--allow-placeholder-loader', action='store_true',
+                         help='pack a placeholder-identity loader anyway (a publishable image: publish takes only those)')
     command.add_argument('--uefi', help='the phone\'s UEFI build (firmware/NAME/uefi)')
     command.add_argument('--identity', help='an identity to carry: Apple\'s data, for your own phone')
     command.add_argument('--model', help='which iPhone\'s device tree, when --identity is an IPSW with several (n104ap)')
