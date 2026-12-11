@@ -20,12 +20,10 @@
  * at, all of it in one flushed page held until the call returns, as rmtfs_share() does. A
  * refusal is rolled back to HLOS alone, as icnss.c rolls it back, before it is said.
  *
- * Not done, on purpose: giving the memory back on switch-off. board/wifi3990.c's rollback is
- * transport, XO, rails, with no point in it where the firmware is stopped and the MSA memory
- * can safely change hands (it runs until its rails fall, and hakios_wifi3990_quiesce() sends
- * nothing), and no state tracking an assignment to undo. hakios_wifi3990_hyp_release() below
- * is that undo, ready for whoever gives the rollback that shape; until then a failed
- * assignment undoes itself and a successful one is simply assigned again at the next on().
+ * Giving the memory back: board/wifi3990.c tracks the assignment and calls
+ * hakios_wifi3990_hyp_release() below first in its shared rollback/off path, before transport,
+ * XO and rails fall (once only; a refusal there never blocks power-off). Quiesce keeps the
+ * assignment, as it keeps the rails: it sends nothing and the run is ending anyway.
  */
 #include <mach/vm_param.h>
 #include <vm/vm_kern.h>
