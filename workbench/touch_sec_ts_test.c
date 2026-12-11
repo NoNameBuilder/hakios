@@ -15,7 +15,9 @@
  * supplied SEC_TS_IRQ_TILE, the dirconn behind supplied SEC_TS_PDC_* bases, with the GIC, SCM and PDC
  * faked below) add: NONE is pure polling; a level event wakes, drains, then unmasks; edges raised
  * while masked coalesce to one delivery; quiesce with a latch pending posts nothing; double init is
- * rejected. (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
+ * rejected; and boot-arg touch_irq= (absent/0 none, 1 aggregator, 2 dirconn, anything else none, each
+ * said) is what the thread asks for -- a picked route without its supplies fails closed to polling.
+ * (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
  *   touch_sec_ts_test SCENARIO      one scenario a process: the driver keeps its state in statics
  */
@@ -936,6 +938,86 @@ irq_double_init_rejected(void)
 	return failures != 0;
 }
 
+/* the thread's own ask, driven by boot_args as a boot gives them: no touch_irq= is NONE/polling */
+static int
+touch_irq_absent_defaults_to_none(void)
+{
+	phone("phone-sec");
+	start("touchscreen=1");
+	WAIT_FOR(logged("touch screen ready"), 5000);
+	WAIT_FOR(irq_initialized, 2000);
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_NONE && irq_attach_n == 0,
+	    "absent touch_irq= is NONE, nothing attached (route %d, %u attached)", (int)sec_ts_irq_route(), irq_attach_n);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+touch_irq_1_selects_the_aggregator(void)
+{
+	phone("phone-sec");
+	fake_delay_divisor = 1;
+	event(1, ACTION_PRESS, 540, 1170, 0);
+	start("touchscreen=1 touch_irq=1");
+	WAIT_FOR(logged("touch screen ready"), 5000);
+	WAIT_FOR(irq_initialized, 2000);
+#ifdef SEC_TS_IRQ_TILE
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_AGGREGATOR && irq_attach_n == 1 &&
+	    irq_intid == SEC_TS_TOUCH_INTID_AGGREGATOR,
+	    "touch_irq=1 attached the aggregator (route %d, %u at %u)", (int)sec_ts_irq_route(), irq_attach_n, irq_intid);
+#else
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_NONE && irq_attach_n == 0 &&
+	    logged("the aggregator interrupt route has no tile"),
+	    "touch_irq=1 without a tile failed closed to polling: %s", log_text);
+	WAIT_FOR(posts >= 1, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+#endif
+	quiesce();
+	return failures != 0;
+}
+
+static int
+touch_irq_2_selects_dirconn(void)
+{
+	phone("phone-sec");
+	fake_delay_divisor = 1;
+	event(1, ACTION_PRESS, 540, 1170, 0);
+	start("touchscreen=1 touch_irq=2");
+	WAIT_FOR(logged("touch screen ready"), 5000);
+	WAIT_FOR(irq_initialized, 2000);
+#ifdef SEC_TS_HAVE_DIRCONN
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_DIRCONN && irq_attach_n == 1 &&
+	    irq_intid == SEC_TS_TOUCH_INTID_DIRCONN,
+	    "touch_irq=2 attached dirconn (route %d, %u at %u)", (int)sec_ts_irq_route(), irq_attach_n, irq_intid);
+#else
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_NONE && irq_attach_n == 0 &&
+	    logged("the dirconn interrupt route has no PDC bases"),
+	    "touch_irq=2 without PDC bases failed closed to polling: %s", log_text);
+	WAIT_FOR(posts >= 1, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+#endif
+	quiesce();
+	return failures != 0;
+}
+
+static int
+touch_irq_garbage_falls_back_to_polling(void)
+{
+	phone("phone-sec");
+	fake_delay_divisor = 1;
+	event(1, ACTION_PRESS, 540, 1170, 0);
+	start("touchscreen=1 touch_irq=9");
+	WAIT_FOR(logged("touch screen ready"), 5000);
+	WAIT_FOR(irq_initialized, 2000);
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_NONE && irq_attach_n == 0 &&
+	    logged("sec_ts: touch_irq=9 is not 0, 1 or 2: polling"),
+	    "touch_irq=9 said and fell back to NONE: %s", log_text);
+	WAIT_FOR(posts >= 1, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+	quiesce();
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -957,6 +1039,10 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "irq_edges_coalesce_to_one_wake", irq_edges_coalesce_to_one_wake },
 	{ "irq_quiesce_with_pending_posts_nothing", irq_quiesce_with_pending_posts_nothing },
 	{ "irq_double_init_rejected", irq_double_init_rejected },
+	{ "touch_irq_absent_defaults_to_none", touch_irq_absent_defaults_to_none },
+	{ "touch_irq_1_selects_the_aggregator", touch_irq_1_selects_the_aggregator },
+	{ "touch_irq_2_selects_dirconn", touch_irq_2_selects_dirconn },
+	{ "touch_irq_garbage_falls_back_to_polling", touch_irq_garbage_falls_back_to_polling },
 };
 
 int
