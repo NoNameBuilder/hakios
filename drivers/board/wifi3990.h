@@ -32,16 +32,19 @@
 const char *hakios_wifi3990_on(void);
 
 /*
- * Switch the radio off, transport first, then the XO, then the rails in reverse: NULL when it
- * is off (it is off either way). Idempotent: off when already off touches nothing. No message
- * is sent to the firmware: the exchange has no mode to undo before "firmware ready".
+ * Switch the radio off: the MSA memory given back first if it was assigned (best effort: a
+ * refusal neither surfaces nor keeps the rails on), then the transport, the XO, the rails in
+ * reverse: NULL when it is off (it is off either way). Idempotent: off when already off
+ * touches nothing, and the memory is released at most once. No message is sent to the
+ * firmware: the exchange has no mode to undo before "firmware ready".
  */
 const char *hakios_wifi3990_off(void);
 
 /*
  * At the run's end, with no on or off in flight: the rails withdrawn with `leaving' set (no
  * RPMh lock, board/regulator.h) and the XO turned off, no QMI send and no wait. The transport
- * handle is left as it stands (the run is over). Does nothing when the radio is off.
+ * handle is left as it stands (the run is over), and so is the hypervisor assignment: no
+ * release here, and a later on() assigns afresh. Does nothing when the radio is off.
  */
 void hakios_wifi3990_quiesce(void);
 
@@ -56,6 +59,9 @@ void hakios_wifi3990_quiesce(void);
 const char *hakios_wifi3990_xo_enable(void);
 void hakios_wifi3990_xo_disable(void);
 const char *hakios_wifi3990_hyp_assign(uint64_t address, uint32_t size);
+/* the assignment's undo (board/wifi3990_platform.h, strong there): the rollback calls it
+ * once, when the assignment succeeded, first, and swallows its refusal (board/wifi3990.c) */
+const char *hakios_wifi3990_hyp_release(uint64_t address, uint32_t size);
 const uint8_t *hakios_wifi3990_bdf(const char *name, uint64_t *size);
 
 #endif /* _HAKIOS_WIFI3990_H */

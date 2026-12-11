@@ -10,7 +10,7 @@
  *
  * What is tested: the on order verbatim (rails at their millivolts, XO, lookup 0x45/1/0,
  * 0x20, 0x34, 0x2D, hyp, 0x2E, 0x24, 0x2B waited for, 0x25 in pieces, 0x21) and the off order
- * (transport, XO, rails reversed); a refusal before any vote (another radio_model, no MSA
+ * (the hyp release when assigned, transport, XO, rails reversed); a refusal before any vote (another radio_model, no MSA
  * region, an unnamed named rail, no board-data file -- and, in a build without
  * WIFI3990_RAIL_33_NAME, the fourth rail, scenario rail33) calls nothing; a failure at each
  * step -- each rail, the XO, the transport down, the lookup, each request refused, the
@@ -91,17 +91,23 @@ check_seq(const char *expected)
 /* ---- fault injection --------------------------------------------------------------------------- */
 
 static const char *fail_reg_name;		/* regulator_on fails for this name (*asked already set) */
-static bool fail_xo, fail_hyp, transport_down, fail_msa_ind, fail_fw_ind;
+static bool fail_xo, fail_hyp, fail_hyp_rel, transport_down, fail_msa_ind, fail_fw_ind;
 static uint16_t fail_reply_msg;		/* this message id is refused (result failure) */
 static bool reg_leaving_seen;			/* `leaving' as the last regulator call saw it */
+static unsigned rel_count;			/* hyp releases asked for, and what they asked for */
+static uint64_t rel_addr;
+static uint32_t rel_size;
 
 static void
 fail_reset(void)
 {
 	fail_reg_name = NULL;
-	fail_xo = fail_hyp = transport_down = fail_msa_ind = fail_fw_ind = false;
+	fail_xo = fail_hyp = fail_hyp_rel = transport_down = fail_msa_ind = fail_fw_ind = false;
 	fail_reply_msg = 0;
 	reg_leaving_seen = false;
+	rel_count = 0;
+	rel_addr = 0;
+	rel_size = 0;
 	fake_delay_divisor = 1000;	/* the waits poll this many times shorter */
 }
 
@@ -160,6 +166,19 @@ hakios_wifi3990_hyp_assign(uint64_t address, uint32_t size)
 	snprintf(buf, sizeof(buf), "hyp:%llx", (unsigned long long)address);
 	log_entry(buf);
 	return fail_hyp ? "an injected hyp failure" : NULL;
+}
+
+const char *
+hakios_wifi3990_hyp_release(uint64_t address, uint32_t size)
+{
+	char buf[80];
+
+	rel_count++;
+	rel_addr = address;
+	rel_size = size;
+	snprintf(buf, sizeof(buf), "hyprel:%llx", (unsigned long long)address);
+	log_entry(buf);
+	return fail_hyp_rel ? "an injected hyp release failure" : NULL;
 }
 
 /* the board data: synthetic bytes, the name recorded (which file the board named) */
@@ -390,6 +409,7 @@ hakios_mpss_qrtr(void)
 #define ON_SEQ	RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|" \
 		"bdf:bell.bin|qmi:0025"
 #define OFF_SEQ	"qrtr_close|xo_off|" RAILS_OFF_REV
+#define OFF_SEQ_HYP	"hyprel:97500000|" OFF_SEQ	/* the rollback when the memory was assigned */
 
 static void
 phone_and_firmware(void)
@@ -437,7 +457,7 @@ happy(void)
 
 	log_reset();
 	CHECK(hakios_wifi3990_off() == NULL, "off");
-	check_seq(OFF_SEQ);
+	check_seq(OFF_SEQ_HYP);
 	CHECK(!reg_leaving_seen, "an ordinary off is not leaving");
 
 	check_off_idempotent();
@@ -461,7 +481,7 @@ bdf_chunks(void)
 	}
 	log_reset();
 	CHECK(hakios_wifi3990_off() == NULL, "off");
-	check_seq(OFF_SEQ);
+	check_seq(OFF_SEQ_HYP);
 }
 
 static void
@@ -596,7 +616,8 @@ fail_each_ask(void)
 		fail_reply_msg = ids[i];
 		log_reset();
 		CHECK(hakios_wifi3990_on() != NULL, "the refusal of %#x said", ids[i]);
-		snprintf(expected, sizeof(expected), "%s|" OFF_SEQ, before[i]);
+		/* given back only when the hypervisor was reached (0x2e on: ids[3..]) */
+		snprintf(expected, sizeof(expected), "%s|%s", before[i], i >= 3 ? OFF_SEQ_HYP : OFF_SEQ);
 		check_seq(expected);
 		check_off_idempotent();
 	}
@@ -620,7 +641,7 @@ no_msa_ind(void)
 	fail_msa_ind = true;
 	log_reset();
 	CHECK(hakios_wifi3990_on() != NULL, "the missing MSA ready said");
-	check_seq(RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|" OFF_SEQ);
+	check_seq(RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|" OFF_SEQ_HYP);
 	CHECK(chunk_count == 0, "no board data before MSA ready");
 	check_off_idempotent();
 }
@@ -632,7 +653,7 @@ no_fw_ind(void)
 	fail_fw_ind = true;
 	log_reset();
 	CHECK(hakios_wifi3990_on() != NULL, "the missing firmware ready said");
-	check_seq(ON_SEQ "|" OFF_SEQ);
+	check_seq(ON_SEQ "|" OFF_SEQ_HYP);
 	check_off_idempotent();
 }
 
@@ -674,7 +695,7 @@ cap_fallback(void)
 	    chunk_count ? chunk_file_id[0] : 0);
 	log_reset();
 	CHECK(hakios_wifi3990_off() == NULL, "off");
-	check_seq(OFF_SEQ);
+	check_seq(OFF_SEQ_HYP);
 }
 
 static void
@@ -699,6 +720,57 @@ cycle(void)
 	CHECK(strcmp(off1, off2) == 0, "the second off is the first, call for call");
 }
 
+/* the assignment given back exactly once: on the happy off, in a fail-after-assign
+ * rollback, never before the assignment, never twice -- and a refused release still
+ * lets the rails fall and is swallowed (off keeps saying NULL, board/wifi3990.h) */
+static void
+hyp_release(void)
+{
+	phone_and_firmware();
+	log_reset();
+	CHECK(hakios_wifi3990_on() == NULL, "on");
+	CHECK(rel_count == 0, "nothing released by on (%u)", rel_count);
+	log_reset();
+	CHECK(hakios_wifi3990_off() == NULL, "off");
+	check_seq(OFF_SEQ_HYP);		/* given back first, then transport, XO, rails */
+	CHECK(rel_count == 1 && rel_addr == 0x97500000 && rel_size == 0x180000,
+	    "released once, the assigned region (%u, %llx, %x)", rel_count,
+	    (unsigned long long)rel_addr, rel_size);
+	check_off_idempotent();
+	CHECK(rel_count == 1, "a second off releases nothing more (%u)", rel_count);
+
+	phone_and_firmware();
+	fail_reply_msg = 0x0024;	/* after the assignment (hyp, then 0x2e, then this) */
+	log_reset();
+	CHECK(hakios_wifi3990_on() != NULL, "the post-assign failure said");
+	CHECK(rel_count == 1, "the rollback released once (%u)", rel_count);
+	check_off_idempotent();
+	CHECK(rel_count == 1, "no second release from off (%u)", rel_count);
+
+	phone_and_firmware();
+	fail_hyp = true;		/* the assignment itself refused */
+	log_reset();
+	CHECK(hakios_wifi3990_on() != NULL, "the hyp failure said");
+	CHECK(rel_count == 0, "a failed assignment is never released (%u)", rel_count);
+
+	phone_and_firmware();
+	fail_reply_msg = 0x002d;	/* before the assignment */
+	log_reset();
+	CHECK(hakios_wifi3990_on() != NULL, "the pre-assign failure said");
+	CHECK(rel_count == 0, "nothing assigned, nothing released (%u)", rel_count);
+
+	phone_and_firmware();
+	fail_hyp_rel = true;
+	log_reset();
+	CHECK(hakios_wifi3990_on() == NULL, "on");
+	log_reset();
+	CHECK(hakios_wifi3990_off() == NULL, "off swallows the release refusal");
+	check_seq(OFF_SEQ_HYP);		/* the rails still fell, in order */
+	CHECK(rel_count == 1, "released (refused) once (%u)", rel_count);
+	check_off_idempotent();
+	CHECK(rel_count == 1, "no retry on a second off (%u)", rel_count);
+}
+
 static void
 quiesce(void)
 {
@@ -709,7 +781,9 @@ quiesce(void)
 	hakios_wifi3990_quiesce();
 	check_seq("xo_off|" RAILS_OFF_REV);	/* no send, no wait, no transport release */
 	CHECK(reg_leaving_seen, "the rails were withdrawn leaving");
+	CHECK(rel_count == 0, "quiesce releases nothing (%u)", rel_count);
 	check_off_idempotent();
+	CHECK(rel_count == 0, "off after quiesce releases nothing (%u)", rel_count);
 }
 
 #endif /* WIFI3990_RAIL_33_NAME: the failure scenarios above */
@@ -723,7 +797,7 @@ main(int argc, char **argv)
 		{ "fail_each_rail", fail_each_rail }, { "fail_xo", xo_failure }, { "fail_transport", fail_transport },
 		{ "fail_each_ask", fail_each_ask }, { "fail_hyp", hyp_failure }, { "fail_msa_ind", no_msa_ind },
 		{ "fail_fw_ind", no_fw_ind }, { "msa_outside", msa_outside }, { "cap_fallback", cap_fallback },
-		{ "cycle", cycle }, { "quiesce", quiesce },
+		{ "cycle", cycle }, { "hyp_release", hyp_release }, { "quiesce", quiesce },
 #else
 		{ "rail33", rail33 },
 #endif
