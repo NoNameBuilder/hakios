@@ -58,21 +58,42 @@ regulator_ensure_mapped(void)
 {
 	const struct hakios_board *b = hakios_board();
 
-	if (rsc != 0 && cmd_db != 0) {
-		return true;
-	}
-	if (b == NULL || b->rpmh.rsc == 0 || b->rpmh.cmd_db == 0) {
+	if (b == NULL || b->rpmh.rsc == 0) {
 		return false;
+	}
+	if (rsc != 0 && (cmd_db != 0 || b->rpmh.cmd_db == 0)) {
+		return true;
 	}
 	if (!regulator_mapped) {
 		regulator_mapped = true;
 		rsc = ml_io_map(RSC_PHYS, RSC_SIZE);
-		cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);
+		if (b->rpmh.cmd_db != 0) {
+			cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);
+		}
 	}
-	return rsc != 0 && cmd_db != 0;
+	return rsc != 0 && (cmd_db != 0 || b->rpmh.cmd_db == 0);
 }
 
-/* The RPMh address of a regulator by its name in the command database the boot loader left; 0 = none. */
+/* A named resource's board-data address (soc: rpmh { } fallback-*), for while no blob base is
+ * known; 0 = none there. Exact name only, as in the command database. */
+static uint32_t
+regulator_fallback_address(const char *name)
+{
+	const struct hakios_board *b = hakios_board();
+
+	if (b == NULL) {
+		return 0;
+	}
+	for (unsigned i = 0; i < 8; i++) {
+		if (b->rpmh.fallback_name[i] != NULL && strcmp(b->rpmh.fallback_name[i], name) == 0) {
+			return b->rpmh.fallback_addr[i];
+		}
+	}
+	return 0;
+}
+
+/* The RPMh address of a regulator by its name in the command database the boot loader left, or --
+ * while the SoC file names no blob (cmd_db == 0) -- in the board data's fallback table; 0 = none. */
 static uint32_t
 regulator_address(const char *name)
 {
@@ -81,6 +102,9 @@ regulator_address(const char *name)
 	if (!regulator_ensure_mapped()) {
 		hakios_say("regulator: RPMh or its command database is not mapped\n");
 		return 0;
+	}
+	if (cmd_db == 0) {
+		return regulator_fallback_address(name);
 	}
 	db = (const struct cmd_db_header *)cmd_db;
 	if (!hakios_cmd_db_valid(db)) {

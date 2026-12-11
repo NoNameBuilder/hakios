@@ -156,6 +156,8 @@
 		cmd-db-size = <0x20000>;        // ... and size
 		rsc = <0x18220000>;             // the qcom,rpmh-rsc with qcom,drv-id = <2> (apps_rsc): its reg "drv-2"
 		tcs-offset = <0xd00>;           // qcom,tcs-offset of that node
+		fallback-names = "ldoa9";       // optional, paired with fallback-addrs: names answered from this table while cmd-db is 0
+		fallback-addrs = <0x41d00>;     // optional, paired with fallback-names, in order: the RPMh address each name is asked at; a harvested cmd-db wins
 	};
 
 	// The Adreno's blocks, for the feature "gpu-a660". From the SoC's -gpu.dtsi (qcom,kgsl-3d0 and qcom,gmu,

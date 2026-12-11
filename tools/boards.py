@@ -108,7 +108,8 @@ SOC_SCHEMA = {
               'lpi': (int, True), 'lpi_slew': (int, True), 'swr_tx_pins': ([int], True), 'swr_tx_slew': ([int], True)},
     'ipc': {'aoss': (int, True), 'ipcc': (int, True), 'smem': (int, True), 'smem_size': (int, True),
             'smem_lock': (int, True)},
-    'rpmh': {'cmd_db': (int, True), 'cmd_db_size': (int, True), 'rsc': (int, True), 'tcs_offset': (int, True)},
+    'rpmh': {'cmd_db': (int, True), 'cmd_db_size': (int, True), 'rsc': (int, True), 'tcs_offset': (int, True),
+             'fallback_names': ([str], False), 'fallback_addrs': ([int], False)},
     'scmi_perf': {'shmem': (int, True), 'mailbox': (int, True), 'doorbell': (int, True)},
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
@@ -612,6 +613,15 @@ def load_soc(path, problems):
                          '(two to four, 0 to 15), swr_tx_slew each one\'s field in the slew register (an even bit, 0 to 30)')
     if isinstance(lpass, dict) and isinstance(lpass.get('tx_swr_hctl'), int) and lpass['tx_swr_hctl'] & 3:
         problems.add(f'{shown(path)} [lpass]', 'tx_swr_hctl is a register: its address is a multiple of 4')
+    rpmh = data.get('rpmh')
+    if isinstance(rpmh, dict) and ('fallback_names' in rpmh or 'fallback_addrs' in rpmh):
+        names = rpmh.get('fallback_names') if isinstance(rpmh.get('fallback_names'), list) else []
+        addrs = rpmh.get('fallback_addrs') if isinstance(rpmh.get('fallback_addrs'), list) else []
+        if len(names) != len(addrs) or not names or len(names) > 8 or len(set(names)) != len(names) or \
+                any(not re.fullmatch(r'[a-z0-9.]{1,7}', name) for name in names) or any(not addr for addr in addrs):
+            problems.add(f'{shown(path)} [rpmh]', 'fallback-names and fallback-addrs go together, paired, one to eight: '
+                         'different command-database resource names ("ldoa9") and the RPMh address each is asked at, '
+                         'for while cmd-db itself is 0')
     camera = data.get('camera')
     if isinstance(camera, dict) and all(isinstance(camera.get(key), list) for key in CAMCC_LISTS):
         mclks, phys = [len(camera[key]) for key in CAMCC_LISTS[:2]], [len(camera[key]) for key in CAMCC_LISTS[2:]]
@@ -1139,8 +1149,12 @@ def table_text(socs, boards):
                        f'.smem_size = {ipc["smem_size"]:#x}, .smem_lock = {ipc["smem_lock"]:#010x} }},')
         rpmh = soc.get('rpmh')
         if rpmh:
+            fallback = ''
+            if 'fallback_names' in rpmh and 'fallback_addrs' in rpmh:
+                fallback = (f', .fallback_name = {{ {", ".join(c_string(name) for name in rpmh["fallback_names"])} }}, '
+                            f'.fallback_addr = {{ {", ".join(f"{addr:#x}" for addr in rpmh["fallback_addrs"])} }}')
             out.append(f'\t\t.rpmh = {{ .cmd_db = {rpmh["cmd_db"]:#010x}, .cmd_db_size = {rpmh["cmd_db_size"]:#x}, '
-                       f'.rsc = {rpmh["rsc"]:#010x}, .tcs_offset = {rpmh["tcs_offset"]:#x} }},')
+                       f'.rsc = {rpmh["rsc"]:#010x}, .tcs_offset = {rpmh["tcs_offset"]:#x}{fallback} }},')
         keys = board.get('buttons')
         if keys:
             names = ''.join(f', .{key} = {c_string(keys[key])}' for key in ('pon_name', 'volume_up_name') if key in keys)
