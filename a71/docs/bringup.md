@@ -3,16 +3,17 @@
 Date: 2026-12-11.
 
 Scope: host-only status. Device experiments stopped by user order; the phone
-is resting, device use still revoked (adb empty). Nothing here is
+is resting, device revocation still ACTIVE (user chose keep, adb empty).
+Nothing here is
 device-proven beyond the cand60 boot residue class. Cand64-cand66 below are
 host images only; none was flashed. Cand65 PASS and cand66 VERIFIED PASS are
 host verification only; the boot partition still carries cand60. A cand66
 runbook is ready host-only (`tmp/fwextract/runbook-cand66.txt`, 146 lines:
 gates, flash, slack, discriminators, rollback to cand60 `a3414431...`).
-Git heads snapshot at writing (2026-12-11; concurrent agents were still
-landing, so these move): hakios `common` ahead 25 (`52359c27`, clean),
-devices `devices` ahead 45 (`2b7068fe`, dirty only by this file), xnu
-`hakios` branch `ed4ee3b3` (clean, no upstream). Pushes blocked on credentials.
+Git heads snapshot at writing (2026-12-11, verified at end): hakios
+`common` ahead 39 (`064e251b`, clean), devices `devices` ahead 60
+(`12557dfc`, dirty only by this file), xnu `hakios` branch `ed4ee3b`
+(clean, no upstream). Pushes blocked on credentials.
 Hardware values come from `docs/hardware-baseline.md`; **UNKNOWN** means the
 audits found no reliable value. Test results cite host logs in
 `/home/signalss/a71/tmp/` only where they exist.
@@ -55,9 +56,9 @@ audits found no reliable value. Test results cite host logs in
   loop unreachable when BA sticks. (v1 `harness.py` A1-A6 superseded.)
   Hardware-only objections below are unchanged.
 - `make check` docs-check FIXED: `Documentation/boot-args.md` regenerated
-  (322 args incl. `fb_clean`/`fb_direct`; hakios `ac30bd0`, devices
-  `a7d3482`). The earlier `tmp/hakios-check/make-check.log` failure at
-  `docs-check` is superseded.
+  (323 args incl. `fb_clean`/`fb_direct`/`touch_irq`; hakios `ac30bd0`,
+  devices `a7d3482`, `59420e3` for `touch_irq`). The earlier
+  `tmp/hakios-check/make-check.log` failure at `docs-check` is superseded.
 - Loader tests fixed stale (hakios `582af6c7`, devices `d6da9814`): clock
   tz sign, `format_lines` `%u`; logstore test 10/10
   (`tmp/logpartfix/run2.log`, `SCENARIOS_FAILED=0`). PSCI test now expects
@@ -68,13 +69,16 @@ audits found no reliable value. Test results cite host logs in
   byte-identical (sha256 `b65b12a1...`; proved via `git archive` rebuild —
   the intervening logstore change is a +1 declaration, zero codegen).
   Cand66 image sha `0a45056d...` reconfirmed on disk.
-- `make test` full rerun DONE exit 0 (`tmp/maketest2/make-test.log`,
-  `make-test.exit` 0; 201 sections, 0 failed: boards 86 OK, mkboot 8+29 OK,
-  porting 46/46, `drivers_list` host+aarch64 ok, `tools_test` 22 OK;
-  `docs-check` exit 0, `tmp/maketest2/docs-check.log`). Fixes that got
-  there: template intf-flush-bit (hakios `bf44dfd7` / devices `a47fb3ea`),
-  `pdc.h` includer bases (hakios `935fb08d` / devices `cac74268`), test
-  fixtures (hakios `52359c27` / devices `2b7068fe`).
+- `make test` rerun3 (`tmp/maketest3/`, head hakios `99df841`): 205
+  sections, exit 2, EXACTLY 1 FAIL = `touch_sec_ts` aarch64
+  `irq_initialized` publish race (test line 965, values matched mid-init).
+  Fixed after: flag published last via seq_cst store, single `done:` point
+  (hakios `064e251` / devices `12557df`); touch 24/24 host+aarch64 loop x5
+  PASS. Everything else PASS incl. `panel_s6e3fa9_test` 14x2,
+  `wifi3990_platform_test` 6x2, maintainers 14, docs-check. Full-suite
+  exit-0 rerun after race fix NOT yet re-run whole (targeted suites PASS);
+  next step optional full rerun. Prior rerun exit 0 (`tmp/maketest2/`, 201
+  sections) superseded as current verdict.
 
 ### Blocked on
 - Slack-gate objections, hardware-only: S1 BA rewritten while controller
@@ -91,8 +95,10 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-`make test` verdict collected (DONE exit 0, see Host-proven). No device
-run; the cand66 runbook waits on a user lift.
+Optional full `make test` rerun for exit-0 confirmation after the race fix
+(targeted suites PASS; full suite NOT yet re-run whole). No device run;
+device revocation still ACTIVE (user chose keep); cand66 unflashed, runbook
+ready.
 
 ## Display
 
@@ -144,6 +150,11 @@ run; the cand66 runbook waits on a user lift.
   four rails (vddio/lab/ibb/vdda) stay firmware-left-on. Pool candidate
   `supply-mv = <1800 4600 4600 3000>` is unproven for S6E (baseline,
   devices `08bb1f8a`); `board.dts` keeps zeros pending device readback.
+- Panel driver IN-TREE uncalled (hakios `a24bc3c`, reg `095589b`):
+  `drivers/board/panel_s6e3fa9.{c,h}`, extern DCS tables only (GPL decision
+  still pending user — deferred, no bytes in tree), host test 14 scenarios,
+  `supply-mv` zeros fail-closed unchanged, no wiring (`drivers.c`/Kconfig
+  untouched).
 
 ### Host-proven
 - Candidate with `USE_CUSTOM_DISPLAY_DRIVER = 1` built 2026-12-09, not
@@ -158,8 +169,8 @@ run; the cand66 runbook waits on a user lift.
   lost (baseline: Display).
 - Panel driver SKELETON `tmp/paneldrv/` ALL PASS: `mv=0` fail-closed per
   supply, clocks-present precondition (no in-tree clocks-on export; clocks
-  are firmware-left-on). No in-tree driver yet — the GPL DCS table decision
-  is pending the user.
+  are firmware-left-on). Superseded by in-tree uncalled driver (hakios
+  `a24bc3c`, 14 scenarios); extern DCS tables only, GPL decision pending.
 
 ### Blocked on
 - Panel supply vote for vddio/lab/ibb/vdda **UNKNOWN** (stock votes only
@@ -172,11 +183,11 @@ run; the cand66 runbook waits on a user lift.
   relies on bootloader splash state (baseline: Vendor cross-check).
 
 ### Next host step
-Panel in-tree implementation next blocked on (a) user GPL-table decision
-(the `tmp/paneldrv/` skeleton is host-only) and (b) `supply-mv` device
-readback; produce the panel XML from the embedded stock DisplayDxe XML
-(authoritative) and diff it host-side against the hand XML; keep
-`supply-mv` zeros pending device readback.
+Panel driver in-tree uncalled; blocked on (a) user GPL-table decision (no
+DCS bytes in tree yet) and (b) `supply-mv` device readback; produce the
+panel XML from the embedded stock DisplayDxe XML (authoritative) and diff
+it host-side against the hand XML; keep `supply-mv` zeros pending device
+readback.
 
 ## Touch
 
@@ -200,27 +211,32 @@ readback; produce the panel XML from the embedded stock DisplayDxe XML
 - `sec_ts` wiring in devices COMPLETE (mirror batch C `ba1490ee`:
   Kconfig `TOUCH_SEC_TS` + `drivers.c` init branch; `kconfig_test` in
   devices 5/5 with `HAKIOS_DEVICES` env).
+- Touch IRQ complete default-off (hakios `4bf837c` routes aggregator/dirconn
+  in `sec_ts.c`; `59420e3` bootarg `touch_irq=` 0/1/2, docs 323 args):
+  missing tile/PDC bases fail-closed to polling, polling byte-unchanged
+  when NONE.
 
 ### Host-proven
-- `tmp/touchtest2/` + `tmp/tlmmtest/`: `touch_sec_ts_test` 15/15 and
-  `tlmm_test` 8/8, ALL PASS on host. Model of the chip only.
-- Touch IRQ wiring SKELETON `tmp/touchirq/` ALL PASS: route switch
-  NONE / AGGREGATOR INTID 240 / DIRCONN INTID 569, no tree wiring. Gaps:
-  no pin->tile rule known; dirconn trigger doc-silent. Device readback
-  must pick the route.
+- `tmp/touchtest2/` + `tmp/tlmmtest/`: `touch_sec_ts_test` 24/24
+  host+aarch64 loop x5 PASS after race fix (hakios `064e251`), `tlmm_test`
+  8/8, ALL PASS on host. Model of the chip only.
+- Touch IRQ wiring SKELETON `tmp/touchirq/` ALL PASS superseded by in-tree
+  default-off implementation (hakios `4bf837c`/`59420e3`): route switch
+  NONE / AGGREGATOR INTID 240 / DIRCONN INTID 569 via `touch_irq=`.
+  Device readback must still pick the route.
 
 ### Blocked on
 - Firmware `tsp_sec/y771_a71_1l.bin` lives in chip flash; no upload path.
   Chip in boot mode (`0x10`) is reported and not used (baseline).
 - Real I2C/power/IRQ behaviour is runtime-only; no device run since cand60.
-- IRQ routing via PDC undecided: stock-exact dirconn pin 57 -> INTID 569
-  vs aggregator INTID 240 passthrough; pick after device readback. PDC
-  dirconn helpers are in-tree host-only; the IRQ path itself is skeleton
-  only (`tmp/touchirq/`), no tree wiring.
+- IRQ routing via PDC implemented default-off (`touch_irq=` 0/1/2), route
+  undecided device-side: stock-exact dirconn pin 57 -> INTID 569 vs
+  aggregator INTID 240 passthrough; pick after device readback. Missing
+  tile/PDC bases fail-closed to polling.
 
 ### Next host step
-Keep the 15-scenario model green on any `sec_ts.c` change. Nothing
-host-side proves the physical chip.
+Keep the 24-scenario model green on any `sec_ts.c` change. Nothing
+host-side proves the physical chip; touch IRQ route device readback gated.
 
 ## GPU
 
@@ -228,8 +244,10 @@ host-side proves the physical chip.
 - Adreno 618, chipid `0x6010800`, IRQ SPI `0x12c`,
   `gpu_region@97715000` removed-dma-pool, KGSL SMMU `0x5040000`,
   `gfx3d_user` CB `0x1c5` (baseline: GPU).
-- Zap blob `a630_zap.mbn` vs `a615_zap.mbn`: **UNKNOWN** (conflicting
-  listings, pending).
+- Zap blob pinned by firmware paths audit (`tmp/fwpaths/paths.md`):
+  `a615_zap` (.mdt+.b*) under `/vendor/firmware_mnt/image` HIGH;
+  `a630_zap.mbn` name LOW/conflicting. GMU name corrected to `a618_gmu.bin`
+  (pull both a618/a630).
 
 ### Implemented
 - Generic `hakios/drivers/board/adreno.c` (+ `adreno_profile.h`); boot-args
@@ -244,8 +262,9 @@ host-side proves the physical chip.
   (hakios `403394e4` suite 11/11; devices suite 12/12, see WiFi).
 
 ### Blocked on
-- Blobs absent on host: `a630_gmu.bin`, `a630_sqe.fw`, `a630_zap.mbn`
-  (`proprietary-files.txt`); zap filename **UNKNOWN**.
+- Blobs absent on host (paths audit DONE): `a618_gmu.bin` added (a630_gmu
+  conflict, pull both), `a630_sqe.fw` confirmed, `a615_zap` pinned;
+  all under firmware dir, extraction device-gated.
 - Power/clock/SMMU behaviour runtime-only.
 
 ### Next host step
@@ -264,11 +283,22 @@ After `extract-files.py` exists, header-check the zap blob on host
   `5df496b`): feature `wifi-wcn3990` (`HAKIOS_HAS_WIFI_WCN3990`,
   `1u << 24`), `radio-model` 2, MSA `msa-memory 0x97500000` /
   `msa-memory-size 0x180000`; A71 `board.dts` carries the live `wifi {}`
-  and the feature. NO driver: `hakios/drivers/board/wifi.c` (and
-  `wlfw.c`, QMI WLFW) remain WCN6750-only, gated on
-  `HAKIOS_HAS_WIFI_WCN6750`; the boot-arg text says so honestly
-  (`wifi=1` on a non-WCN6750 board refuses). SNOC reg / SID / regulator
-  voltages are still omitted-from-schema (no keys).
+  and the feature. Legacy `hakios/drivers/board/wifi.c`/`wlfw.c` remain
+  WCN6750-only (`wifi=1` on a non-WCN6750 board refuses); new WCN3990
+  driver/platform below are in-tree uncalled. SNOC reg / SID / regulator
+  voltages still omitted-from-schema (no keys).
+- Generator `tools/mk-wlfw3990.sh` (hakios `650ecff`, 19 ei tables
+  build-time).
+- Driver `drivers/board/wifi3990.{c,h}` uncalled (hakios `d98be40`, 16
+  scenarios incl. rail33 + hyp_release); hyp_release wired once-only in
+  `wifi3990.c` (hakios `9489d99`).
+- Platform `drivers/board/wifi3990_platform.{c,h}` (hakios `2e871e9` +
+  hyp SMC extra-buffer fix `3a90206` — call7 REMOVED, mpss model x5 extra
+  buffer; XO rfclka1 cmd-db fail-closed). MP_ASSIGN discrepancy note:
+  mpss.c model correct per `qcom_scm.c` evidence.
+- Registrations hakios `774a2bb`/`5866b20` (`wifi3990_test` outside
+  `run.sh` loop, needs generated header + per-TU flags; platform test IN
+  loop).
 
 ### Host-proven
 - Devices `workbench/board_test.c` `a71_wifi_profile` scenario asserts
@@ -276,25 +306,31 @@ After `extract-files.py` exists, header-check the zap blob on host
   `wifi-wcn3990` listed, and no WCN6750 driver claimed (suite 12/12).
   Generic QMI suite results in `tmp/hakios-check/make-test.log` are not
   A71 proof.
+- `wifi3990_test` 16 scenarios (incl. rail33 + hyp_release, per-TU flags,
+  outside `run.sh` loop) and `wifi3990_platform_test` 6x2 host+aarch64
+  PASS in rerun3 (`tmp/maketest3/`); platform test IN loop.
 
 ### Blocked on
-- Blobs absent on host: `wlanmdsp.mbn`, `bdwlan.bin` (baseline WLAN;
-  `proprietary-files.txt:18`).
-- SNOC/QMI runtime path unproven.
+- Blobs absent on host: `wlanmdsp.mbn`, `bdwlan.bin` (paths audit:
+  `bdwlan` subdir + `wlanmdsp` still LOW/UNKNOWN; baseline WLAN).
+- SNOC/QMI runtime path unproven; driver/platform in-tree uncalled.
+- Device readbacks pending: rfclka1 cmd-db presence, SMC hyp status.
 
 ### Next host step
 Write `scripts/extract-files.py` (pending; pull list prepared, see
-Cross-cutting) host-side; no WiFi enable claim until blobs exist and
-the SNOC schema keys land with a driver.
+Cross-cutting) host-side; no WiFi enable claim until blobs exist, device
+readbacks pass, and SNOC schema keys land.
 
 ## Cross-cutting blockers
 
-- Firmware blobs not on host (`/vendor/firmware_mnt/image` on device only);
-  `scripts/extract-files.py` pending. Pull list prepared:
-  `tmp/fwextract/-needed.txt` — 18 blobs (11 under
-  `/vendor/firmware_mnt/image/`, rest UNKNOWN-dir, no dir invented);
-  absence re-verified on host 2026-12-11 (0 hits). Extraction is
-  device-gated (revoked). Affects GPU, WiFi, ADSP/CDSP/modem.
+- Firmware blobs not on host; paths audit DONE (`tmp/fwpaths/paths.md`):
+  `a615_zap`/`venus`/`npu`/`tsp_sec` paths pinned under
+  `/vendor/firmware_mnt/image`, `a618_gmu.bin` added (a630 names conflict,
+  pull both), `ipa_fws` both dirs (`firmware_mnt/image` + `/vendor/firmware`
+  yupik), `bdwlan` subdir + `wlanmdsp` still LOW/UNKNOWN.
+  `scripts/extract-files.py` pending; pull list `tmp/fwextract/-needed.txt`.
+  Extraction device-gated (revocation ACTIVE). Affects GPU, WiFi,
+  ADSP/CDSP/modem.
 - Panel supply vote **UNKNOWN** (stock votes `vddi`/`vddr` only; see
   Display — `supply-mv` zeros pending device readback).
 - Guard: both Enhanced-V2 restrictions exempted host-side (xnu
@@ -303,13 +339,17 @@ the SNOC schema keys land with a driver.
   host image, VERIFIED PASS host-side. Third-restriction audit DONE:
   cand66 sufficient inferred (launchd COPY_SEND 19 via MIG types; no dest
   exemption at `ipc_kmsg.c:2492-2494`); discriminator `EXC_GUARD` flag
-  `0x01<<56` if wrong, recipe ready. No device proof.
+  `0x01<<56` if wrong, recipe ready. No device proof. Kernel guard2
+  rebuild check DONE: NOT byte-identical (fresh `c3ef398f...` same size;
+  with date/objroot pinning only 3928B differ = LC_UUID + `__FILE__`
+  prefixes; nm count identical 68088) — source-identical verdict,
+  `tmp/krebuild` deleted.
 - Slack gate hardware-only objections: BA-write-while-running (S1) and
   doorbell masking (S2) above.
-- `make check` docs-check FIXED (322 args; see Boot). `make test` full
-  rerun DONE exit 0 (`tmp/maketest2/make-test.log`; 201 sections, 0
-  failed; see Boot Host-proven for boards/mkboot/porting/drivers_list/
-  tools_test/docs-check detail).
+- `make check` docs-check FIXED (323 args; see Boot). `make test` rerun3
+  (`tmp/maketest3/`, head `99df841`): 205 sections, exit 2, exactly 1 FAIL
+  (touch publish race, fixed `064e251`/`12557df`, targeted 24/24 PASS);
+  full-suite exit-0 rerun after race fix NOT yet re-run whole.
 - Mirrors CONVERGED: recount of tracked files (mode+sha via `ls-files
   -s`) — 1494 common files identical, 0 differ / 0 only-one-side (devices
   1664 tracked = 1494 common + 170 `a71/` excluded). Both clean at
@@ -322,9 +362,9 @@ the SNOC schema keys land with a driver.
   trees (`intf_flush_bit` fixed).
 - Scratch cleanup (main agent): deleted `tmp/loaderrebuild` (58M) +
   `tmp/work/a71.payload.bak-*` (591M); payload backups regenerable.
-  USER-DECISION pending, untouched: `tmp/work/darwin-cand20.bin` 6.5G,
-  `tmp/hunt51cache` 2.6G (dyld cache fragments, regenerable from
-  `ios-check/os.img`).
+  `tmp/work/darwin-cand20.bin` + `tmp/hunt51cache` DELETED by user
+  decision (was pending in pass4); `tmp/maketest3/` logs kept,
+  `tmp/krebuild` deleted (see Guard).
 
 ## Candidate lineage
 
@@ -352,5 +392,6 @@ No claim any image past cand60 was flashed.
 `tmp/fwextract/runbook-cand66.txt`, `tmp/paneldrv/`, `tmp/touchirq/`,
 `tmp/dcstest/`, `tmp/clockofftest/`, `tmp/tlmmtest/run.log`,
 `tmp/touchtest2/`, `tmp/logpartfix/run2.log`, `tmp/initfix/`,
-`tmp/pscifix2/run.log`, `tmp/maketest2/make-test.log` (full rerun DONE
-exit 0), `tmp/maketest2/docs-check.log`.
+`tmp/pscifix2/run.log`, `tmp/maketest2/make-test.log` (prior rerun exit 0,
+superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
+(rerun3, exit 2, 1 FAIL), `tmp/fwpaths/paths.md`.
