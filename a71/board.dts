@@ -119,6 +119,15 @@
 		board-data = "bdwlan.bin";        // its board data (proprietary-files.txt:18)
 	};
 
+	// gpu { } (feature "gpu-a660") is NOT added here yet: it needs every mandatory key
+	// (speeds/fuses/...), still unknown for this phone. When it lands, the zap lines are:
+	// 		zap-header-name = "a615_zap.mdt";
+	// 		zap-segment-name = "a615_zap.b02";
+	// 		zap-memory = <0x97715000>;      // stock gpu_region@97715000
+	// 		zap-memory-size = <0x2000>;
+	// 		gmu-legacy;			// GEN1: flat <=0x8000 GMU fw to ITCM; name tried a618_gmu.bin, then a630_gmu.bin
+	// 		sqe-name = "a630_sqe.fw";	// unanimous in stock/mainline trees
+
 	// The display panel (S6E3FA9, ss_dsi_panel_S6E3FA9_AMB667UM06.c): only recorded so far, no panel
 	// driver reads it yet. Its supplies in order vddio, lab, ibb, vdda: vddio and vdda by their RPMh
 	// names, lab and ibb "" while the PMIC's LCDB (SPMI) that feeds them is undesigned -- no RPMh name

@@ -247,6 +247,14 @@
 		// gcc-debug-gpucc = <0x13c>;   // the GPU clock controller in GCC's debug multiplexer (Linux's debugcc)
 		// zap-must-authenticate;       // stop when TrustZone does not confirm the zap shader. Without it the driver
 		//                              // goes on with the one presumed to remain from the firmware
+		// zap-header-name = "a660_zap.mdt";   // the zap shader's header file; left out: a660_zap.mdt (another phone names its own)
+		// zap-segment-name = "a660_zap.b02";  // the zap shader's segment file; left out: a660_zap.b02
+		// zap-memory = <0x8b71a000>;          // where TrustZone gives up the zap shader; left out: 0x8b71a000 (the 642 phone)
+		// zap-memory-size = <0x2000>;         // the size of that place; left out: 0x2000
+		// gmu-name = "a660_gmu.bin";          // the GMU's firmware file; left out: a660_gmu.bin
+		// sqe-name = "a660_sqe.fw";           // the SQE microcode file; left out: a660_sqe.fw
+		// gmu-legacy;                         // a GEN1 GMU (a618/a630): flat firmware to its ITCM, a618_gmu.bin then
+		//                              // a630_gmu.bin tried, at most 0x8000 bytes. Left out: the a660 block format
 		// speeds-khz = <285000 365000 443000 490000>; // qcom,gpu-pwrlevels of the phone's speed bin, slowest first
 		// speed-levels = <64 80 128 144>; // the supply level of each (qcom,level / the OPP table's opp-level)
 		// default-speed = <4>;         // which of them to run at, counted from 1

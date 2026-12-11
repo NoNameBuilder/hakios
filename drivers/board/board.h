@@ -149,6 +149,7 @@ struct hakios_board {
 	struct {
 		const char *model;              /* "Adreno 642" */
 		const char *firmware;           /* the small image's directory with a660_gmu.bin, a660_sqe.fw, a660_zap.* */
+		const char *gmu_name, *sqe_name; uint8_t gmu_legacy;        /* NULL: a660 defaults; legacy GMU: a618_gmu.bin then a630_gmu.bin, flat <=0x8000 to ITCM */
 		const char *alt_model;          /* what the parts with the speed bins alt_bins are sold as; NULL: none */
 		uint32_t alt_bins[2];
 		uint32_t chip_id, gmem_bytes;
@@ -156,6 +157,8 @@ struct hakios_board {
 		uint32_t speed_fuse, gaming_fuse;       /* where in the fuses the speed and gaming bins are */
 		uint32_t highest_bank_bit;
 		uint32_t gcc_debug_gpucc;       /* the GPU clock controller's place in GCC's debug multiplexer */
+		const char *zap_header_name, *zap_segment_name; /* NULL: a660_zap.mdt / a660_zap.b02 */
+		uint32_t zap_memory, zap_memory_size;           /* 0: 0x8b71a000 / 0x2000 (the 642 phone) */
 		uint8_t zap_must_authenticate;  /* stop when TrustZone does not confirm the zap shader */
 		uint8_t speed_count, default_speed;     /* how many of speeds_khz; the one to run at, counted from 1 */
 		uint32_t speeds_khz[5], speed_levels[5];        /* the core clock's steps and their supply levels */

@@ -1604,6 +1604,10 @@ image_file(const char *directory, const char *name, uint64_t *size)
 	return NULL;
 }
 
+static bool gmu_legacy(void) { return gpu_profile && gpu_profile->gmu_legacy; }	/* GEN1: flat GMU fw; no gmu_name: try a618, then a630 */
+static const char *sqe_file(void) { return gpu_profile && gpu_profile->sqe_name ? gpu_profile->sqe_name : "a660_sqe.fw"; }
+static const uint8_t *gmu_image(uint64_t *size) { const char *d = gpu_profile ? gpu_profile->firmware_directory : "fw"; const uint8_t *fw; if (gpu_profile && gpu_profile->gmu_name) return image_file(d, gpu_profile->gmu_name, size); if (gmu_legacy()) { fw = image_file(d, "a618_gmu.bin", size); return fw ? fw : image_file(d, "a630_gmu.bin", size); } return image_file(d, "a660_gmu.bin", size); }
+
 /*
  * The first of the three calls with which Linux has a zap shader loaded (mdt_loader.c:
  * qcom_mdt_pas_init, qcom_scm.c: qcom_scm_pas_init_image): TrustZone is given the image's header --
@@ -1616,6 +1620,10 @@ image_file(const char *directory, const char *name, uint64_t *size)
  * ("creates SHM bridges on behalf of Linux"), and that TrustZone protects the memory while it
  * works: so it is not touched again here, and never freed.
  */
+/* Zap names/place from the board's gpu { } (NULL/0: the 642 phone's a660_zap.* at 0x8b71a000+0x2000). */
+static const char *zap_file(bool header) { const char *n = gpu_profile ? (header ? gpu_profile->zap_header_name : gpu_profile->zap_segment_name) : NULL; return n ? n : (header ? "a660_zap.mdt" : "a660_zap.b02"); }
+static uint64_t zap_memory(void) { return gpu_profile && gpu_profile->zap_memory ? gpu_profile->zap_memory : 0x8b71a000ull; }
+static uint32_t zap_memory_size(void) { return gpu_profile && gpu_profile->zap_memory_size ? gpu_profile->zap_memory_size : 0x2000u; }
 /* The zap shader's header in a page of ours, as TrustZone wants it; where that page is in physical memory. */
 static bool
 zap_header(uint64_t *phys)
@@ -1625,7 +1633,7 @@ zap_header(uint64_t *phys)
 	uint64_t size = 0;
 	uint32_t segments, hashes;
 
-	header = image_file(gpu_profile ? gpu_profile->firmware_directory : "fw", "a660_zap.mdt", &size);
+	header = image_file(gpu_profile ? gpu_profile->firmware_directory : "fw", zap_file(true), &size);
 	if (header == NULL) {
 		return false;
 	}
@@ -1663,7 +1671,7 @@ step_zap_signature(void)
 	uint64_t header = 0, answer = ~0ull;
 	int32_t result;
 
-	announce("find the zap shader's header, fw/a660_zap.mdt, in the small image that came with the kernel");
+	announce("find the zap shader's header in the small image that came with the kernel");
 	if (!zap_header(&header)) {
 		return false;
 	}
@@ -1725,12 +1733,13 @@ step_gmu_space(void)
 	if (!cx_ready()) {
 		return false;
 	}
-	announce("find the GMU's firmware, fw/a660_gmu.bin, in the small image, and make the memory it asks for");
-	gmu_firmware = image_file(gpu_profile ? gpu_profile->firmware_directory : "fw", "a660_gmu.bin", &gmu_firmware_size);
+	announce("find the GMU's firmware in the small image, and make the memory it asks for");
+	gmu_firmware = gmu_image(&gmu_firmware_size);
 	if (gmu_firmware == NULL) {
 		return false;
 	}
-	for (uint64_t at = 0; at + sizeof(struct gmu_firmware_block) <= gmu_firmware_size;) {
+	if (gmu_legacy() && (gmu_firmware_size == 0 || gmu_firmware_size > 0x8000)) { printf("adreno: %u: legacy GMU firmware is %llu bytes, over the 0x8000 its code memory holds\n", step, gmu_firmware_size); return false; }
+	for (uint64_t at = 0; !gmu_legacy() && at + sizeof(struct gmu_firmware_block) <= gmu_firmware_size;) {
 		struct gmu_firmware_block block;
 
 		memcpy(&block, gmu_firmware + at, sizeof(block));
@@ -1776,9 +1785,14 @@ step_gmu_firmware(void)
 	if (!cx_ready() || gmu_firmware == NULL) {
 		return false;
 	}
-	announce("load the GMU's firmware: its first 16K of code and of data through the GMU's registers (its block "
-	    "+ 0x3000 and + 0x7000), the rest into the memory just made");
+	announce("load the GMU's firmware through its registers and into the memory just made");
 	put(&gmu, "cm3_sysreset", GMU_CM3_SYSRESET, 1);
+	if (gmu_legacy()) {	/* flat image, whole, into the code memory: a630/a618 GMU firmware */
+		for (uint64_t o = 0; o < gmu_firmware_size; o += 4) { uint32_t w = 0; memcpy(&w, gmu_firmware + o, gmu_firmware_size - o < 4 ? gmu_firmware_size - o : 4); wr(gmu.base + GMU_ITCM + o, w); }
+		for (uint64_t o = 0; o < gmu_firmware_size; o += 4) { uint32_t w = 0; memcpy(&w, gmu_firmware + o, gmu_firmware_size - o < 4 ? gmu_firmware_size - o : 4); if (rd(gmu.base + GMU_ITCM + o) != w) { printf("adreno: %u: legacy GMU firmware does not read back at +%llu\n", step, o); return false; } }
+		printf("adreno: %u: THE GMU'S FIRMWARE IS LOADED (legacy flat, %llu bytes to its ITCM)\n", step, gmu_firmware_size);
+		return true;
+	}
 	for (int pass = 0; pass < 2; pass++) {
 		for (uint64_t at = 0; at + sizeof(struct gmu_firmware_block) <= gmu_firmware_size;) {
 			struct gmu_firmware_block block;
@@ -2587,8 +2601,8 @@ step_core_space(void)
 	if (private) {
 		printf("adreno: gpu_private=1: the ring and the fences are the core's privileged accesses' alone\n");
 	}
-	announce("make the 3D core's memory: its ring, its microcode (fw/a660_sqe.fw), a page to try writing to");
-	microcode = image_file(gpu_profile ? gpu_profile->firmware_directory : "fw", "a660_sqe.fw", &size);
+	announce("make the 3D core's memory: its ring, its microcode, a page to try writing to");
+	microcode = image_file(gpu_profile ? gpu_profile->firmware_directory : "fw", sqe_file(), &size);
 	if (microcode == NULL || size < 8 || size > 0x40000 ||
 	    !block_new(&core_space, &core_ring, CORE_RING_ADDRESS, CORE_RING_SIZE, kernels) ||
 	    !block_new(&core_space, &core_sqe, CORE_SQE_ADDRESS, (uint32_t)size - 4, PTE_CORE | PTE_READ_ONLY) ||
@@ -2644,8 +2658,6 @@ step_core_space(void)
  * (Step 21 is what tells whether the 3D core gets out of secure mode with it.) There was a
  * boot-arg adreno_zap=0 for the second and later runs of a started phone; nothing reads it now.
  */
-#define ZAP_MEMORY              0x8b71a000ull
-#define ZAP_MEMORY_SIZE         0x2000u
 
 /* TrustZone is to give the zap shader up, and its memory with it. */
 static bool
@@ -2667,10 +2679,13 @@ step_zap_load(void)
 	if (!cx_ready() || !core_is_on) {
 		return false;
 	}
+	if (gpu_profile == NULL || zap_memory_size() < 0x1000 || (zap_memory() & 0xfff) != 0) {
+		return false; /* fail closed: no board zap place, no SCM, no write */
+	}
 	announce("ask TrustZone to give up a zap shader that a kernel before this one may have left");
 	printf("adreno: %u: %s\n", step, zap_unload() ? "TrustZone has given up what it had (it says so with none, too)" :
 	    "TRUSTZONE DOES NOT GIVE IT UP: the next answers tell whether it keeps one");
-	segment = image_file(gpu_profile ? gpu_profile->firmware_directory : "fw", "a660_zap.b02", &size);
+	segment = image_file(gpu_profile ? gpu_profile->firmware_directory : "fw", zap_file(false), &size);
 	if (segment == NULL || size == 0 || size > 0x1000) {
 		return false;
 	}
@@ -2690,7 +2705,7 @@ step_zap_load(void)
 		zap_is_loaded = true;
 		return true;
 	}
-	if (scm("where the image will be", SCM_64 | SCM_SIP | SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_GPU, ZAP_MEMORY, 0x1000,
+	if (scm("where the image will be", SCM_64 | SCM_SIP | SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_GPU, zap_memory(), 0x1000,
 	    &answer) != 0 || answer != 0) {
 		printf("adreno: %u: TrustZone does not take the place (%#llx)\n", step, answer);
 		if (gpu_profile != NULL && gpu_profile->zap_must_authenticate) {
@@ -2702,12 +2717,12 @@ step_zap_load(void)
 		return true;
 	}
 	/* (the memory is looked at only now: TrustZone has just said that it is not its own) */
-	memory = (volatile uint8_t *)ml_io_map_wcomb(ZAP_MEMORY, ZAP_MEMORY_SIZE);
+	memory = (volatile uint8_t *)ml_io_map_wcomb(zap_memory(), zap_memory_size());
 	printf("adreno: %u: the reserved memory begins %02x %02x %02x %02x, the zap shader %02x %02x %02x %02x\n", step,
 	    memory[0], memory[1], memory[2], memory[3], size > 0 ? segment[0] : 0, size > 1 ? segment[1] : 0,
 	    size > 2 ? segment[2] : 0, size > 3 ? segment[3] : 0);     /* (a file of fewer than four bytes: not read past) */
-	printf("adreno: %u: about to write %llu bytes at %#llx\n", step, size, ZAP_MEMORY);
-	snprintf(last_write, sizeof(last_write), "step %u wrote the zap shader into memory at %#llx", step, ZAP_MEMORY);
+	printf("adreno: %u: about to write %llu bytes at %#llx\n", step, size, zap_memory());
+	snprintf(last_write, sizeof(last_write), "step %u wrote the zap shader into memory at %#llx", step, zap_memory());
 	hold(true);
 	for (uint64_t i = 0; i < 0x1000; i++) {
 		memory[i] = i < size ? segment[i] : 0;
@@ -4402,7 +4417,7 @@ hakios_display_scan(uint32_t *frame, uint32_t *line)
 static bool
 start_by_itself(void)
 {
-	static const char *const files[] = { "a660_gmu.bin", "a660_sqe.fw", "a660_zap.mdt", "a660_zap.b02" };
+	const char *const files[] = { zap_file(true), zap_file(false) };	/* GMU and SQE are probed by name below */
 	/* where the steps read it from: the profile's firmware directory (gpu { } firmware) */
 	const char *directory = gpu_profile ? gpu_profile->firmware_directory : "fw";
 	const char *missing = NULL;
@@ -4413,6 +4428,7 @@ start_by_itself(void)
 		return false;
 	}
 	image_asked_quietly = true;
+	if (gmu_image(&size) == NULL) { missing = gpu_profile && gpu_profile->gmu_name ? gpu_profile->gmu_name : gmu_legacy() ? "a618_gmu.bin/a630_gmu.bin" : "a660_gmu.bin"; } else if (image_file(directory, sqe_file(), &size) == NULL) { missing = sqe_file(); }
 	for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]) && missing == NULL; i++) {
 		if (image_file(directory, files[i], &size) == NULL) {
 			missing = files[i];

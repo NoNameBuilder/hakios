@@ -780,7 +780,8 @@ class Generate(Sandbox):
         for expected in ('HAKIOS_HAS_CPUFREQ_EPSS | HAKIOS_HAS_GPU_A660,', '.model = "Adreno 642", .firmware = "fw-phone",',
                          '.alt_model = "Adreno 643", .alt_bins = { 0xac, 0xac },',       # (not bin 0 in the empty place)
                          '.chip_id = 0x06060010, .gmem_bytes = 1536 * 1024,', '.uche_cmdq_config = 0x0,',
-                         '.gcc_debug_gpucc = 0x13c, .zap_must_authenticate = 1,', '.speed_count = 2, .default_speed = 2,',
+                         '.gcc_debug_gpucc = 0x13c, .zap_must_authenticate = 1,', '.zap_header_name = "a660_zap.mdt", .zap_segment_name = "a660_zap.b02",', '.zap_memory = 0x0, .zap_memory_size = 0x0,',
+                         '.gmu_name = NULL, .sqe_name = NULL, .gmu_legacy = 0,', '.speed_count = 2, .default_speed = 2,',
                          '.speeds_khz = { 285000, 490000 },', '.speed_levels = { 64, 144 },',
                          '.gpu = 0x03d00000, .gmu = 0x03d6a000, .gpucc = 0x03d90000,',
                          '.pdc = 0x0b290000, .qfprom = 0x00780000, .tsens = 0x00000000,'):
