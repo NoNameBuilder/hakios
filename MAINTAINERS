@@ -451,6 +451,8 @@ WI-FI AND THE NETWORK
 F:	drivers/board/wifi.c
 F:	drivers/board/wifi3990.c
 F:	drivers/board/wifi3990.h
+F:	drivers/board/wifi3990_platform.c
+F:	drivers/board/wifi3990_platform.h
 F:	drivers/board/wlfw.c
 F:	drivers/board/lx.c
 F:	drivers/board/sta.c
@@ -466,6 +468,7 @@ F:	kernel/lx/src/lx_wpa.c
 F:	kernel/lx/src/lx_wpa.h
 T:	workbench/wifi_driver_test.c
 T:	workbench/wifi3990_test.c
+T:	workbench/wifi3990_platform_test.c
 T:	workbench/apple80211_test.c
 T:	workbench/station_test.c
 T:	workbench/lx_test.c
