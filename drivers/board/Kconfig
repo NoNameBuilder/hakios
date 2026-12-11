@@ -236,6 +236,13 @@ config WIFI_WCN6750
 	  driver (kernel/lx) behind a station boundary, Apple80211's requests answered (board/wifi.c, the board's
 	  "wifi-wcn6750", wifi=1).
 
+config WIFI_WCN3990
+	bool "WCN3990 Wi-Fi on SNOC"
+	default y
+	help
+	  ath10k's exchange with the WCN3990 over the modem's QRTR (board/wifi3990.c). Built but not
+	  started: nothing calls it yet, until the platform readbacks are in.
+
 config AUDIO_DSP
 	bool "The audio DSP: sound, the microphones, the battery's details"
 	default y
