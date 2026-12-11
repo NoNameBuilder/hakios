@@ -70,6 +70,39 @@ mkdir -p "$XNUDEPS/boards"
 update "$XNU_SRC/bsd/dev/board/board_table.h" < "$XNUDEPS/boards/board_table.h"
 # ... and the kernel's configuration, of KCONFIG_FRAGMENTS (build.config.arm64): which drivers are started
 update "$XNU_SRC/bsd/dev/board/kconfig.h" < "$XNUDEPS/boards/kconfig.h"
+# WCN3990's message descriptions (tools/mk-wlfw3990.sh): ath10k's qmi_wlfw_v01 of a pinned Linux,
+# as kernel/lx/build.sh pins ath11k's. Extracted once beside the tree, generated anew each build
+# into the tree (kernel/lib.sh TREE_EXCLUDES). Without the header wifi3990.c compiles its stub
+# while wifi3990_platform.c defines the same symbols strongly: a duplicate at link, so stop here.
+# Pinned 6.12.119, not the newest: 7.2's ath10k no longer defines WLFW_SERVICE_ID_V01, which
+# board/wifi3990.c looks the service up by (0x45 in 6.12).
+WLFW3990_VERSION=6.12.119
+WLFW3990_SHA256=143b287965acb9e270095b95894e59e2eba306d7e1f6b260d4ba74fca70c0333
+ATH10K3990=$XNUDEPS/build/ath10k3990
+if [ "$(cat "$ATH10K3990/.release" 2>/dev/null)" != "$WLFW3990_VERSION $WLFW3990_SHA256" ]; then
+	mkdir -p "$ATH10K3990/src"
+	TARBALL=${WLFW3990_TARBALL:-$HOME/Downloads/Archives/linux-$WLFW3990_VERSION.tar.xz}
+	[ -f "$TARBALL" ] || TARBALL=$HOME/work/upstream/linux-$WLFW3990_VERSION.tar.xz
+	if [ ! -f "$TARBALL" ]; then
+		TARBALL=$ATH10K3990/linux-$WLFW3990_VERSION.tar.xz
+		[ -f "$TARBALL" ] || curl -sL --fail -o "$TARBALL" \
+			"https://cdn.kernel.org/pub/linux/kernel/v${WLFW3990_VERSION%%.*}.x/linux-$WLFW3990_VERSION.tar.xz" ||
+			die "no pinned Linux tarball for ath10k (set WLFW3990_TARBALL)"
+	fi
+	if command -v sha256sum >/dev/null; then
+		echo "$WLFW3990_SHA256  $TARBALL" | sha256sum -c - >/dev/null || die "$TARBALL: unexpected checksum"
+	else
+		echo "$WLFW3990_SHA256  $TARBALL" | shasum -a 256 -c - >/dev/null || die "$TARBALL: unexpected checksum"
+	fi
+	tar xJf "$TARBALL" -C "$ATH10K3990/src" --strip-components=6 \
+		"linux-$WLFW3990_VERSION/drivers/net/wireless/ath/ath10k/qmi_wlfw_v01.c" \
+		"linux-$WLFW3990_VERSION/drivers/net/wireless/ath/ath10k/qmi_wlfw_v01.h" ||
+		die "cannot unpack ath10k's qmi_wlfw_v01 from $TARBALL"
+	echo "$WLFW3990_VERSION $WLFW3990_SHA256" > "$ATH10K3990/.release"
+fi
+"$HAKIOS/tools/mk-wlfw3990.sh" "$ATH10K3990/src" "$XNUDEPS/build/wlfw_wcn3990.h" ||
+	die "generating wlfw_wcn3990.h failed (tools/mk-wlfw3990.sh)"
+update "$XNU_SRC/bsd/dev/board/wlfw_wcn3990.h" < "$XNUDEPS/build/wlfw_wcn3990.h"
 
 # --- 2. the dependency directory --------------------------------------------------------------
 # Apple's open sources and the host tools (mig, tcsh, unifdef): a darwin-renoir checkout has them
