@@ -26,6 +26,12 @@ STARTS(hakios_thermal_init) STARTS(hakios_wifi_init) STARTS(hakios_adsp_init) ST
 STARTS(hakios_virtio_sound_init) STARTS(hakios_speaker_init) STARTS(hakios_haptic_init) STARTS(hakios_imu_init) STARTS(hakios_torch_init)
 STARTS(hakios_camera_init) STARTS(hakios_virtio_blk_init) STARTS(hakios_sparse_init) STARTS(hakios_apfs_check_init)
 
+/* the panel's on (board/panel_s6e3fa9.c): recorded like the starts; no board here lists the
+ * panel-s6e3fa9 feature, so drivers.c must not ask for it (the driver itself is panel_s6e3fa9_test's) */
+struct hakios_board;
+static unsigned panel_on_calls;
+const char *hakios_panel_s6e3fa9_on(const struct hakios_board *board) { (void)board; panel_on_calls++; strcat(started, "hakios_panel_s6e3fa9_on "); return NULL; }
+
 #pragma GCC diagnostic ignored "-Wformat"
 #define KERNEL 1
 #define APFS 1
@@ -75,6 +81,7 @@ all_once(const char *touch)
 	for (unsigned i = 0; i < sizeof(every) / sizeof(every[0]); i++) {
 		CHECK(times(every[i]) == 1, "%sis started %u times", every[i], times(every[i]));
 	}
+	CHECK(panel_on_calls == 0, "the panel is not turned on for a board without its feature: %s", started);
 	CHECK(times("hakios_fts_init ") == (strcmp(touch, "hakios_fts_init ") == 0), "the FT3658U's driver: %s", started);
 	CHECK(times("hakios_goodix_init ") == (strcmp(touch, "hakios_goodix_init ") == 0), "the Goodix driver: %s", started);
 	CHECK(times("hakios_ft5x06_init ") == (strcmp(touch, "hakios_ft5x06_init ") == 0), "the FT5x06 family's driver: %s", started);

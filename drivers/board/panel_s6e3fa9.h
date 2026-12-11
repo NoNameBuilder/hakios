@@ -3,8 +3,9 @@
  * commanded as its board's panel { } says: the supplies vddio, lab, ibb and vdda, the GPIO
  * supplies vddi and vddr behind their pins, and the reset and TE pins.
  *
- * NOT RUN ON A PHONE, and nothing calls this yet: no panel driver is wired to it here (as
- * board/lcdb.c was left). Its DCS command tables are in this tree (below).
+ * NOT RUN ON A PHONE. Called once from drivers/board/drivers.c (hakios_drivers_init, after
+ * the backlight's start) on a board with the feature; a failure is said there and the boot
+ * carries on. Its DCS command tables are in this tree (below).
  *
  * Thread context only, like everything they call: hakios_dsi_send() polls with delays and
  * takes a lock, and sleep_ms() sleeps; never from an interrupt, never at the run's end
