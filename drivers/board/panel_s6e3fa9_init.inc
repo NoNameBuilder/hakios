@@ -1,0 +1,62 @@
+/*
+ * S6E3FA9 AMB667UM06 init/off DCS command transcription (host-only extraction).
+ *
+ * TX ON:  dsi_panel_S6E3FA9_AMB667UM06_fhd_octa_cmd.dtsi:1225-1264,
+ *         state :1271 qcom,mdss-dsi-on-command-state = "dsi_hs_mode";
+ * TX OFF: dsi_panel_S6E3FA9_AMB667UM06_fhd_octa_cmd.dtsi:1266-1269,
+ *         state :1272 qcom,mdss-dsi-off-command-state = "dsi_lp_mode";
+ * Reset (not a DCS table entry): dtsi:77
+ *         qcom,mdss-dsi-reset-sequence = <0 10>, <1 10>;
+ *
+ * Bytes are the full source token row per line, in source order, including
+ * the 7-byte header parsed at dsi_panel.c:2594-2618 (type,last,channel,
+ * flags,wait,data[5..6]=tx_len,payload). delay_ms = token byte 4
+ * (post_wait_ms = data[4], dsi_panel.c:2599). Mode is the block state
+ * string above; source has no per-row mode.
+ * Commented-out source rows dtsi:1239-1241,1244-1248 are omitted (no
+ * bytes for them in source blob or overlay).
+ * NOTE source inconsistency, preserved not resolved: dtsi:1226 comment
+ * "Sleep out, wait 120ms(0x78)" but encoded byte4 at :1227 is 0x0A,
+ * so delay_ms below is 10 for that row.
+ *
+ * Licensing, ss_dsi_panel_S6E3FA9_AMB667UM06.c:17-19 verbatim:
+ *  * This program is free software; you can redistribute it and/or modify
+ *  * it under the terms of the GNU General Public License version 2 and
+ *  * only version 2 as published by the Free Software Foundation.
+ */
+#ifndef S6E3FA9_INIT_INC
+#define S6E3FA9_INIT_INC
+
+struct s6e3fa9_dcs_cmd {
+	unsigned char bytes[32];
+	unsigned int len;
+	unsigned int delay_ms;
+	const char *mode;
+};
+
+/* TX ON: dsi_panel_S6E3FA9_AMB667UM06_fhd_octa_cmd.dtsi:1225-1264,1271 */
+static const struct s6e3fa9_dcs_cmd s6e3fa9_tx_on[] = {
+	{ {0x05,0x01,0x00,0x00,0x0A,0x00,0x02,0x11,0x00}, 9, 10, "dsi_hs_mode" }, /* :1227 Sleep out */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xF0,0x5A,0x5A}, 10, 0, "dsi_hs_mode" }, /* :1230 TE Vsync On */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x02,0x35,0x00}, 9, 0, "dsi_hs_mode" }, /* :1231 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xF0,0xA5,0xA5}, 10, 0, "dsi_hs_mode" }, /* :1232 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x05,0x2A,0x00,0x00,0x04,0x37}, 12, 0, "dsi_hs_mode" }, /* :1235 PAGE Address Setting */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x05,0x2B,0x00,0x00,0x09,0x5F}, 12, 0, "dsi_hs_mode" }, /* :1236 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xF0,0x5A,0x5A}, 10, 0, "dsi_hs_mode" }, /* :1251 ERR_FG Setting */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xFC,0x5A,0x5A}, 10, 0, "dsi_hs_mode" }, /* :1252 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x02,0xE5,0x13}, 9, 0, "dsi_hs_mode" }, /* :1253 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xED,0x00,0x4C}, 10, 0, "dsi_hs_mode" }, /* :1254 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xF0,0xA5,0xA5}, 10, 0, "dsi_hs_mode" }, /* :1255 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xFC,0xA5,0xA5}, 10, 0, "dsi_hs_mode" }, /* :1256 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xF0,0x5A,0x5A}, 10, 0, "dsi_hs_mode" }, /* :1259 TSP HSYNC Setting */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x0A,0xB9,0x00,0x80,0xE8,0x09,0x00,0x00,0x00,0x11,0x03}, 17, 0, "dsi_hs_mode" }, /* :1260 */
+	{ {0x29,0x00,0x00,0x00,0x00,0x00,0x03,0xF0,0xA5,0xA5}, 10, 0, "dsi_hs_mode" }, /* :1261 */
+};
+
+/* TX OFF: dsi_panel_S6E3FA9_AMB667UM06_fhd_octa_cmd.dtsi:1266-1269,1272 */
+static const struct s6e3fa9_dcs_cmd s6e3fa9_tx_off[] = {
+	{ {0x05,0x01,0x00,0x00,0x14,0x00,0x02,0x28,0x00}, 9, 20, "dsi_lp_mode" }, /* :1267 */
+	{ {0x05,0x01,0x00,0x00,0x78,0x00,0x02,0x10,0x00}, 9, 120, "dsi_lp_mode" }, /* :1268 wait 120ms(0x78) */
+};
+
+#endif

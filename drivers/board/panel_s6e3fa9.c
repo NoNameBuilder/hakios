@@ -7,8 +7,8 @@
  * high 10 ms), and the on commands replayed high-speed. Off is the off commands low-power,
  * 1 ms, the reset low, the supplies in reverse, and the DSI clocks off once.
  *
- * NOT RUN ON A PHONE, and nothing calls this yet. The DCS tables are extern only, pending
- * the license decision on their bytes (panel_s6e3fa9.h).
+ * NOT RUN ON A PHONE, and nothing calls this yet. The DCS tables are defined in
+ * board/panel_s6e3fa9_dcs.c from board/panel_s6e3fa9_init.inc (panel_s6e3fa9.h).
  *
  * Precondition, not done here: the DSI clocks are on. The firmware leaves them on, there is
  * no clocks-on call in the tree to make, and their ownership is the backlight driver's
@@ -38,6 +38,7 @@ static const struct hakios_board *panel_board;	/* the board last asked to be tur
 static bool panel_leaving;				/* the run is ending (quiesce) */
 static enum { PANEL_OFF, PANEL_ON } panel_state = PANEL_OFF;
 static uint32_t asked_vddio, asked_vdda;		/* RPMh addresses, board/regulator.h */
+static uint32_t adopted_lab_mv, adopted_ibb_mv;	/* LCDB readback taken by panel_validate; 0 = none */
 
 HAKIOS_DEFINE_SAY(!__atomic_load_n(&panel_leaving, __ATOMIC_SEQ_CST) && ml_get_interrupts_enabled())
 
@@ -70,10 +71,17 @@ panel_is_leaving(void)
 
 /* "not said" is 0 millivolts or an empty name (board/board.h), and is refused as it stands:
  * a supply that is not said is not guessed at, and lab/ibb are checked against the LCDB's
- * range here as well as there. Refuses before any write. */
+ * range here as well as there. Refuses before any write. One exception, lab/ibb both not
+ * said: at this first entry into the driver (there is no probe separate from the on) what
+ * the firmware left the LCDB at is read back (board/lcdb.h) and adopted for this on only,
+ * and only when the block was left enabled with its outputs up at codes inside 4000..6000;
+ * any other outcome -- not left on, a read failing, codes aside -- refuses exactly as a
+ * voltage not said does, the adopted values staying 0 and nothing written. lab/ibb only:
+ * the LCDB block owns no other rail, so vddio and vdda are never read back here. */
 static const char *
 panel_validate(const struct hakios_board *board)
 {
+	adopted_lab_mv = adopted_ibb_mv = 0;
 	if (board->pins.tlmm == 0) {
 		return "the SoC file does not say where the pins are";
 	}
@@ -86,11 +94,22 @@ panel_validate(const struct hakios_board *board)
 	if (PANEL->supply_mv[SUPPLY_VDDIO] == 0) {
 		return "vddio's millivolts are not said";
 	}
-	if (PANEL->supply_mv[SUPPLY_LAB] < LCDB_MV_MIN || PANEL->supply_mv[SUPPLY_LAB] > LCDB_MV_MAX) {
-		return "lab's millivolts are not said or outside 4000 to 6000";
-	}
-	if (PANEL->supply_mv[SUPPLY_IBB] < LCDB_MV_MIN || PANEL->supply_mv[SUPPLY_IBB] > LCDB_MV_MAX) {
-		return "ibb's millivolts are not said or outside 4000 to 6000";
+	if (PANEL->supply_mv[SUPPLY_LAB] == 0 && PANEL->supply_mv[SUPPLY_IBB] == 0) {
+		uint32_t mv[2];
+		const char *problem = hakios_lcdb_left_on(mv);
+
+		if (problem != NULL) {
+			return problem;	/* fail-closed: adopted_* stay 0, nothing written */
+		}
+		adopted_lab_mv = mv[0];
+		adopted_ibb_mv = mv[1];
+	} else {
+		if (PANEL->supply_mv[SUPPLY_LAB] < LCDB_MV_MIN || PANEL->supply_mv[SUPPLY_LAB] > LCDB_MV_MAX) {
+			return "lab's millivolts are not said or outside 4000 to 6000";
+		}
+		if (PANEL->supply_mv[SUPPLY_IBB] < LCDB_MV_MIN || PANEL->supply_mv[SUPPLY_IBB] > LCDB_MV_MAX) {
+			return "ibb's millivolts are not said or outside 4000 to 6000";
+		}
 	}
 	if (PANEL->supply[SUPPLY_VDDA][0] == '\0') {
 		return "vdda's supply is not named";
@@ -196,7 +215,8 @@ hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 	}
 	completed = 1;
 
-	problem = hakios_lcdb_voltage(HAKIOS_LCDB_LDO, PANEL->supply_mv[SUPPLY_LAB]);
+	problem = hakios_lcdb_voltage(HAKIOS_LCDB_LDO, PANEL->supply_mv[SUPPLY_LAB] != 0 ?
+	    PANEL->supply_mv[SUPPLY_LAB] : adopted_lab_mv);
 	if (problem != NULL) {
 		panel_rollback(board, completed);
 		return problem;
@@ -208,7 +228,8 @@ hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 	}
 	completed = 2;
 
-	problem = hakios_lcdb_voltage(HAKIOS_LCDB_NCP, PANEL->supply_mv[SUPPLY_IBB]);
+	problem = hakios_lcdb_voltage(HAKIOS_LCDB_NCP, PANEL->supply_mv[SUPPLY_IBB] != 0 ?
+	    PANEL->supply_mv[SUPPLY_IBB] : adopted_ibb_mv);
 	if (problem != NULL) {
 		panel_rollback(board, completed);
 		return problem;

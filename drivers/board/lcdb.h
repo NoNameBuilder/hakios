@@ -40,4 +40,12 @@ const char *hakios_lcdb_on(enum hakios_lcdb_rail r);
  * is a no-op (board/regulator.h: hakios_regulator_withdraw of an unasked regulator). */
 const char *hakios_lcdb_off(enum hakios_lcdb_rail r);
 
+/* What the block was left at, read back: NULL and mv[0..1] (LDO, NCP) only when the
+ * module enable is set, the outputs are up and both voltage codes decode inside
+ * 4000..6000; else what went wrong and mv[] untouched. Reads only (no write, no
+ * reference, nothing stored): a rail never asked for in this run cannot be told
+ * from the block never having been switched on except by the enable and outputs-up
+ * bits, which is why both are required. */
+const char *hakios_lcdb_left_on(uint32_t mv[2]);
+
 #endif /* HAKIOS_LCDB_H */

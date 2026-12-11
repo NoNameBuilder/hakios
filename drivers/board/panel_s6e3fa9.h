@@ -4,7 +4,7 @@
  * supplies vddi and vddr behind their pins, and the reset and TE pins.
  *
  * NOT RUN ON A PHONE, and nothing calls this yet: no panel driver is wired to it here (as
- * board/lcdb.c was left). Its DCS command tables are not in this tree either (below).
+ * board/lcdb.c was left). Its DCS command tables are in this tree (below).
  *
  * Thread context only, like everything they call: hakios_dsi_send() polls with delays and
  * takes a lock, and sleep_ms() sleeps; never from an interrupt, never at the run's end
@@ -20,12 +20,12 @@ struct hakios_board;
 
 /*
  * One DCS command to send, and how long the panel is then left alone. The tables themselves
- * (hakios_panel_tx_on_cmds, hakios_panel_tx_off_cmds) are only declared here: their bytes
- * live outside this tree pending a license decision on them, and no bytes are copied in.
- * The reference outside the tree is tmp/paneldcs/s6e3fa9_init.inc, unmodified: a table made
- * from it takes each row's payload at bytes[7..], its length bytes[5] | bytes[6] << 8 and
- * its delay from byte 4, sent high-speed for on and low-power for off (hakios_dsi_send()
- * takes neither a payload under 2 bytes nor one of 13 or more, and its rows are 2 to 10).
+ * (hakios_panel_tx_on_cmds, hakios_panel_tx_off_cmds) are defined in board/panel_s6e3fa9_dcs.c
+ * from board/panel_s6e3fa9_init.inc, kept unmodified with its attribution (Samsung, GPL version
+ * 2 only; see that file's head). Each row's payload is at bytes[7..], its length is
+ * (bytes[5] << 8) | bytes[6] and its delay is byte 4, sent high-speed for on and low-power for
+ * off (hakios_dsi_send() takes neither a payload under 2 bytes nor one of 13 or more, and its
+ * rows are 2 to 10).
  */
 struct hakios_panel_tx {
 	const uint8_t *data;
@@ -43,8 +43,10 @@ extern const unsigned hakios_panel_tx_off_count;
  * Power the panel described by `board' (its panel { }) and replay the on commands: NULL
  * when it is on, else what went wrong, and then what was switched on is switched off again.
  * A board that does not describe this panel (model, a supply or its millivolts, a pin) is
- * refused before anything is touched: 0 millivolts is "not said" (board/board.h), and a
- * supply that is not said is not guessed at. Assumes the DSI clocks are already on (the
+ * refused before any write: 0 millivolts is "not said" (board/board.h), and a
+ * supply that is not said is not guessed at -- except lab and ibb both not said, where
+ * what the firmware left the LCDB at is read back and adopted for this on (board/lcdb.h);
+ * the readback writes nothing. Assumes the DSI clocks are already on (the
  * firmware leaves them on; there is no clocks-on call to make here, and ownership is
  * backlight.c's, board/backlight_core.h). Already on: said, and nothing touched.
  */
