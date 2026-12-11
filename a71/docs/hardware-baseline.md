@@ -113,12 +113,16 @@ them values from other phones: `TzAppsRegnSize` was `0x02200000` (the
 LG/Lenovo/OnePlus value; stock is `0x04B00000`), `DDRInfoNotifyFlag` was `1`
 (stock `0`), and `EnableSecurityHoleForSplashPartition` does not exist in the
 A71's XBL at all. Those three are now the stock values or gone. The fourth,
-`SpecialLogPartition = "LOGFS:\"`, is in the stock text but cannot be
-represented in the numeric descriptor, so the loader finds that partition by
-its GPT name instead.
+`SpecialLogPartition = "LOGFS:"`, is in the stock text but cannot be
+represented in the numeric descriptor. **Pending:** no `logfs` entry
+exists in the `sda` GPT (32 populated entries, idx 1–32; see Partitions
+below), so whether that name resolves on another LUN, or not at all on
+this phone, is unverified.
 
 Two entries deliberately differ from stock: `EnableLogFsSyncInRetail` is `1`
-(stock `0`) so the bootloader's log also lands on `logfs`; and `EnableUfsIOC`
+(stock `0`), intended so the bootloader's log also lands on `logfs`; with
+no `logfs` in the `sda` GPT that destination is **pending** verification
+on another LUN; and `EnableUfsIOC`
 and `UfsSmmuConfigForOtherBootDev` are both `0` although the A71's XBL has
 neither key, because Samsung's TZ owns the UFS SMMU contexts and reprogramming
 them faults. A boot image built after these corrections is still to be run.
@@ -256,6 +260,31 @@ has different ones, and the stock partitions are slotless (`modem`, not
 SLPI has no node and no image on SM7150, so its section is removed. None of this
 is used today: `[AUTO]` and `[RETAIL]` are empty and HakiOS starts the ADSP from
 its own driver, but a stale region is worse than none if PIL is ever asked.
+
+## Partitions (`sda` GPT)
+
+Measured from the device GPT pull (4096-byte LBAs). 36 entries, 32
+populated (idx 1–32, contiguous), idx 33–36 empty, A-only/slotless.
+
+| idx | name | LBA (4 KiB) | Size |
+| --- | --- | --- | --- |
+| 1–2 | `modemst1`, `modemst2` | 264..775, 776..1287 | 2 MiB each |
+| 18 | `modem` | 70923..92682 | 85 MiB (89128960 B) |
+| 20 | `dtbo` | 100875..103434 | 10 MiB |
+| 21 | `boot` | 103435..119818 | 64 MiB (67108864 B) |
+| 22 | `recovery` | 119819..140015 | 82726912 B |
+| 23 | `vbmeta_samsung` | 140016..140031 | 65536 B |
+| 25 | `super` | 148224..2114303 | 7680 MiB (8053063680 B) |
+| 32 | `userdata`, renamed `darwin` | 2475264..31218654 | 117732929536 B |
+
+Partition 32 (`/dev/block/sda32`) type and unique GUID are both
+`1B81E7E6-F50D-419B-A739-2AEEF8DA3335`; the canonical GPT artifacts are
+pre-rename (`userdata`), and the rename changes only that name.
+There is no physical `vendor`, `system`, `logfs`, `logdump`, or `abl`
+entry in this GPT: `vendor`/`system` are logical, inside `super`, and
+the `abl` partition is on `sdd5`, a different LUN. The boot slack
+at 48 MiB + 4 MiB fits inside the 64 MiB `boot` partition with 12 MiB
+to spare.
 
 ## Boot progress
 
