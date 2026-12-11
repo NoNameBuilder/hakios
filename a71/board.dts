@@ -128,16 +128,17 @@
 	// 		gmu-legacy;			// GEN1: flat <=0x8000 GMU fw to ITCM; name tried a618_gmu.bin, then a630_gmu.bin
 	// 		sqe-name = "a630_sqe.fw";	// unanimous in stock/mainline trees
 
-	// The display panel (S6E3FA9, ss_dsi_panel_S6E3FA9_AMB667UM06.c): only recorded so far, no panel
-	// driver reads it yet. Its supplies in order vddio, lab, ibb, vdda: vddio and vdda by their RPMh
-	// names, lab and ibb "" while the PMIC's LCDB (SPMI) that feeds them is undesigned -- no RPMh name
-	// is faked for them. The voltages are doc-silent: 0 (not said) stands until a value is measured,
-	// the ranges the checker allows being 1696..1904 mV for vddio, 2800..3000 for vdda, and any
-	// 1..6000 for lab/ibb (their minimum is unknown). VDDI, VDDR, reset and TE are SoC pins.
+	// The display panel (S6E3FA9, ss_dsi_panel_S6E3FA9_AMB667UM06.c). Its supplies in order vddio,
+	// lab, ibb, vdda: vddio and vdda by their RPMh names, lab and ibb "" (the PMIC's LCDB feeds them;
+	// no RPMh name is faked). vddio 1696 and vdda 3000 are the stock-init values (ldoa13 init-voltage
+	// and ldoa18 XOB-fixed in sdmmagpie-regulator.dtsi), inside the checker ranges 1696..1904 and
+	// 2800..3000 -- stock-init ranges, not proven panel votes. lab/ibb stay 0 (not said): the panel
+	// driver adopts them at validate-time from the LCDB left on by firmware, fail-closed otherwise.
+	// VDDI, VDDR, reset and TE are SoC pins.
 	panel {
 		model = "S6E3FA9_AMB667UM06";
 		supplies = "ldoa13", "", "", "ldoa18";
-		supply-mv = <0 0 0 0>;
+		supply-mv = <1696 0 0 3000>;
 		vddi-gpio = <69>;
 		vddr-gpio = <64>;
 		reset = <11>;

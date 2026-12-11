@@ -149,6 +149,14 @@ hakios_lcdb_off(enum hakios_lcdb_rail r)
 	return NULL;
 }
 
+/* no scenario adopts (lab/ibb are said, or exactly one is zeroed): the fake only
+ * satisfies the link, logs nothing and adopts nothing (board/lcdb.h) */
+const char *
+hakios_lcdb_left_on(uint32_t mv[2] __unused)
+{
+	return "the LCDB was not left on";
+}
+
 bool
 hakios_dsi_send(const uint8_t *pkt, unsigned len, bool high_speed)
 {

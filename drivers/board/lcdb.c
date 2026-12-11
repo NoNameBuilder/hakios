@@ -188,6 +188,60 @@ lcdb_ensure(void)
 	return lcdb_write != 0 ? NULL : "no channel is the LCDB";
 }
 
+/* a voltage code read back as millivolts, either rail: the inverse of lcdb_rail_sel
+ * (4000 is 0, 4600 is 6, 4950 is 10, 6000 is 31) */
+static uint32_t
+lcdb_rail_mv(uint8_t code)
+{
+	code &= 0x1f;
+	return code < 10 ? 4000 + 100 * code : 4950 + 50 * (code - 10);
+}
+
+/* what the block was left at, read back: NULL and mv[0..1] (LDO, NCP) only when the
+ * module enable (0x46 bit 7) is set, the outputs are up (0x10 bit 0) and both codes
+ * (0x71/0x81, mask 0x1f) decode inside 4000..6000 -- checked in that order, so a block
+ * that is off refuses before its (stale, maybe 0) codes are ever decoded. On any other
+ * outcome mv[] is untouched. Reads only: nothing written, no reference taken, nothing
+ * stored (lcdb_mv and lcdb_enabled are unchanged), so a caller that goes on to switch
+ * the block on still goes through lcdb_enable as it would today. */
+const char *
+hakios_lcdb_left_on(uint32_t mv[2])
+{
+	uint8_t en = 0, ok = 0, code[2] = { 0, 0 };
+	uint32_t v[2];
+	const char *problem = lcdb_ensure();
+
+	if (problem == NULL) {
+		problem = lcdb_get(LCDB_ENABLE_CTL1, &en);
+	}
+	if (problem == NULL && !(en & 0x80)) {
+		return "the LCDB was not left on";
+	}
+	if (problem == NULL) {
+		problem = lcdb_get(LCDB_INT_RT_STS, &ok);
+	}
+	if (problem == NULL && !(ok & 1)) {
+		return "the LCDB outputs are not up";
+	}
+	if (problem == NULL) {
+		problem = lcdb_get(LCDB_LDO_VOLTAGE, &code[0]);
+	}
+	if (problem == NULL) {
+		problem = lcdb_get(LCDB_NCP_VOLTAGE, &code[1]);
+	}
+	if (problem != NULL) {
+		return problem;
+	}
+	v[0] = lcdb_rail_mv(code[0]);
+	v[1] = lcdb_rail_mv(code[1]);
+	if (v[0] < LCDB_MV_MIN || v[0] > LCDB_MV_MAX || v[1] < LCDB_MV_MIN || v[1] > LCDB_MV_MAX) {
+		return "the LCDB codes are outside 4000 to 6000";
+	}
+	mv[0] = v[0];
+	mv[1] = v[1];
+	return NULL;
+}
+
 /* the boost first, then each rail asked for in `mv' (the rest left alone) */
 static const char *
 lcdb_put_voltages(const uint32_t mv[2])
