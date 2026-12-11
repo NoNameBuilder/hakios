@@ -20,34 +20,29 @@ SupportedFrameInfo count1/{1,1} committed hakios `540a7061` /
 devices `47602022` (`tmp/framefix/`, `tmp/frameR1/`). MIG fix
 `ipc_kmsg` OOL expansion +38/-1 built scratch-only (`tmp/migfix2/` on
 `23bcd67`; combined `tmp/kall/` kernel `fabd510c...`, evidence PASS
-a-d, NOT committed to xnu main). Boot partition NOW: cand79
-`1d929e23...` flashed heimdall `--BOOT` user-go exact-sha and
-BOOTED (prefix readback exact `1d929e23...`; fresh slack79
-`6b4f2f17...`, `tmp/cand79pack/parse79.txt`, audit
-`tmp/lwait79/`). Slack79 `6b4f2f17...` clean: raw 4 MiB counts
-are staged+kernel duplicates (fresh logical x1), `[3MiB,4MiB)`
-tail nonzero 0, residue prev-identical. Fresh: `32 applications
-waiting`, `hello from launchd.1` fresh, then register3 retained:
-`MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1`,
-`ENTERDIAG register3 task=0xfffffff4300cf7f0 p1=0x6348e700
-p2=0x0 p3=0x0 self=1`, `REPLYDIAG id=3503 size=44 dcnt=0
-ret=0 (0x0)`; INHERITDIAG, stub3403 and ns7 0 raw. Timer
-discriminator (hbstall P1/P2, fresh x1): `HBEAT fire pre=0
-en=0` x1, `HBEAT2 timer KERNEL fire#%u flavor=%d` 0 raw —
-KERNEL `thread_call_delayed_timer` entry never reached in
->=50 s, beat 2 never entered `hv_wdt_pet`; promotion-dead
-class confirmed (`tmp/timerprom/`, `tmp/lwait79/` §3.1),
-dispatch-dead/starvation refuted as heartbeat cause,
-sub-cause still open. Launchd discriminator (P3): `LWAIT
-trap#1 rcv_name=0x50f timeout=0 opt=0x8004070200000003`,
-trap#2 same rcv, trap#3 `rcv_name=0xe03` same timeout/opt —
-sync-MIG SEND|RCV|KOBJECT_CALL, timeout=0 without
-RCV_TIMEOUT = wait-forever (not poll); trap#3 blocked in a
-pre-dispatch sync-MIG receive is rank 1 hypothesis (Fork C,
-`tmp/lwait79/` §3.2), entry-only, not proven. HUNG note
-`heartbeat 1` hang-detector >=50 s, no PANIC. Next: cand80
-timerfix HOLD v2 pending (review CONDITIONAL PASS, must-fix
-1-2 open, NOT flashed, no image sha claimed). Earlier
+a-d, NOT committed to xnu main). Boot partition NOW: cand80v2
+`cf32d50d...` flashed heimdall `--BOOT` user-go exact-sha and
+PANICKED on boot (prefix readback proven: boot80rb head-sha ==
+`cf32d50d...`; fresh slack80 `3ee4c23d...`, harvest4
+device-side dd file pull `skip=48 count=4` -> `/tmp/slack80.bin`
+then pull, no exec-out tail, `tmp/harvest4/out/summary.txt`;
+parse `tmp/slack80parse/VERDICT.md`). Fresh (staged abs=3845,
+kernel mirror abs=2097776):
+`== PANIC: thread_call.c:2096 Assertion failed: ml_timer_forced_evaluation() == TRUE at pc 0xfffffff0073c0f38, lr 0xfffffff0073c0f28`
+Fresh counts all ZERO: heartbeat/HUNG line, HBEAT fire, HBEAT2
+timer, LWAIT, REPLYDIAG, ENTERDIAG (panic pre-register3/
+pre-heartbeat, early thread_call promotion; THE KERNEL HUNG 0,
+PANIC path not hang-detector). Verdict: timerfix-v2 DO NOT
+FLASH, panic-proven (forced_evaluation return contract: v2
+split returns internal flag FALSE on thread/QoS path,
+expire_local=FALSE, breaking stock TRUE asserted at
+thread_call.c:2096). Parse footnote: parse53 fresh_end=24583,
+kernel fresh=21349, common_prefix=21349; parser exit 1 at
+timestamps section (bytes/str ljust bug `parse_slack53.py:353`;
+signatures complete before crash). Next: timerfix-v3
+amendment in flight PENDING (return TRUE on thread path when
+rescue on; no v3 sha/flash claimed), cand82 HOLD. Phone in
+TWRP (user); cand79 rollback image host-preserved. Earlier
 host-only candidates unchanged:
 cand72cheap `cc16004e...` (`apfs_cheap=0` cmdline append only;
 token `tmp/cheaparg/`, audit `tmp/apfslock/`), cand73
@@ -57,7 +52,9 @@ flashed itself; cand76 = cand75all kernel/loader + applog
 cmdline append, BOOTED, see lineage; cand77 = cand76 + diag77
 kernel/loader, BOOTED; cand78b = cand77 + gatefix3403/replydiag2
 kernel `4ce85789...`, BOOTED; cand79 = cand78b + hbstall diag
-kernel `4a9d1592...`, loader/cmdline/identity/ramdisk carried).
+kernel `4a9d1592...`, loader/cmdline/identity/ramdisk carried;
+cand80v2 = cand79 + timerfix-v2 kernel `9da1fa34...`,
+loader/cmdline/identity/ramdisk carried).
 Mu-Silicium/UEFI-PC:
 user-tested black screen, track dropped. Linux mainline prep cancelled (user own test
 failed; do not revive). History: Cand67 built host-only PASS
@@ -78,10 +75,12 @@ sha `bd727499...`, 9054208 B, vs cand68 diff = kernel only, loader
 `ipc_legacy`) unchanged, verify PASS incl. 9MiB readback; runbook
 `tmp/cand69/runbook-cand69.txt`. Tarball
 `/home/signalss/work/upstream/linux-6.12.119.tar.xz` sha `143b2879...`
-verified in build. Rollback: cand78b `ccb139c3...`, cand77
+verified in build. Rollback: cand79 `1d929e23...` (host
+image preserved), cand78b `ccb139c3...`, cand77
 `0535fb3c...`, cand76 `d8566f0c...`, cand68 `9840736c...`,
-cand67 `fc565f74...`, cand66 `0a45056d...` (cand79
-`1d929e23...` is current on the boot partition). Upstream `sec_ts` fix committed
+cand67 `fc565f74...`, cand66 `0a45056d...` (cand80v2
+`cf32d50d...` panic image is current on the boot partition;
+DO NOT FLASH / not a rollback target). Upstream `sec_ts` fix committed
 (hakios `6fa914d6` / devices `471bbb98`, `#include <kern/sched_prim.h>`;
 syntax+touch tests PASS) — cand69 proves the committed-tree rebuild needs
 no scratch include (cand67/cand68 kernels still carry the scratch-built
@@ -109,7 +108,7 @@ readback = true-hardware vs RPMh sysfs cached-request-only; fill
 matrix lab/ibb ec46+ec10+decoded+no-consumer, l13 never on TWRP
 evidence alone, l18 conditional; lcdbprobe design running.
 Git heads snapshot at writing (2026-12-11, verified before edit):
-hakios `ac1c1ceb`, devices `3778339b` (plus this docs commit), xnu
+hakios `ac1c1ceb`, devices `fbb395bf` (plus this docs commit), xnu
 `c88bd807` (mssport `5763d106`/`7e0e4cba`, GMU
 `ac1c1ceb`/`bb0352d5` in chain); refresh this snapshot at apply
 time (applier job). `make test` exit 0, 207 sections
@@ -196,53 +195,47 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Boot partition holds cand79 `1d929e23...` (flashed heimdall
-`--BOOT` user-go exact-sha, BOOTED, prefix readback exact
-`1d929e23...`; fresh slack79 `6b4f2f17f6807aefd5da237a0ecc9ff1e91e027add80de5109f6d882dde5d332`,
-`tmp/cand79pack/parse79.txt`, audit `tmp/lwait79/`). Slack79
-clean: raw 4 MiB counts are staged+kernel duplicates (fresh
-logical x1); `[3MiB,4MiB)` tail nonzero 0. Verbatim diag,
-fresh in staged + kernel copy:
-`MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1`;
-`ENTERDIAG register3 task=0xfffffff4300cf7f0 p1=0x6348e700 p2=0x0 p3=0x0 self=1`;
-`REPLYDIAG id=3503 size=44 dcnt=0 ret=0 (0x0)` (register3
-ret=0 retained from cand78b), INHERITDIAG/stub3403/ns7 0 raw.
-Timer branch (hbstall P1/P2): `HBEAT fire pre=0 en=0` x1
-fresh (raw x2 staged+kernel duplicates), `HBEAT2 timer
-KERNEL fire#%u flavor=%d` 0 raw — P2 entry never reached in
->=50 s and beat 2 never entered `hv_wdt_pet`: promotion-dead
-class CONFIRMED (`tmp/timerprom/` ranks 1-3; timer sub-cause
-1a-1e still open, `tmp/lwait79/` §3.1); dispatch-dead (rank 4)
-and starvation (rank 5) refuted as heartbeat cause (both
-downstream of P2). HUNG note `THE KERNEL HUNG on core 700:
-no sign of life for 50 seconds, heartbeat 1; its log follows`
-= hang-detector snapshot, no PANIC. Launchd branch (P3):
-`LWAIT trap#1 rcv_name=0x50f timeout=0 opt=0x8004070200000003`;
-`LWAIT trap#2 rcv_name=0x50f timeout=0 opt=0x8004070200000003`;
-`LWAIT trap#3 rcv_name=0xe03 timeout=0 opt=0x8004070200000003`
-(fresh x1 each, raw x2 duplicates; total in [3,100000)).
-Decode (`tmp/lwait79/` §1): SEND|RCV|KOBJECT_CALL sync MIG,
-no RCV_TIMEOUT, so timeout=0 is deadline-0 wait-forever, not
-poll. Hypothesis rank 1 (Fork C, §3.2): pid1 thread blocked
-in trap#3's pre-dispatch sync-MIG receive, post-register3;
-Fork A (construct loop) rank 2, Fork B (dispatch_main
-starved) rank 3 — both survive only as traps completed then
-silent elsewhere. Entry-only prints cannot prove the block
-(send-fail skips receive, exits/thread-id unprinted); zero
-spawn/exec tokens, no `Successfully spawned`/`opened by`.
-Next: cand80 timerfix HOLD v2 pending — static review
-CONDITIONAL PASS (`tmp/timerfixreview/`), must-fix 1-2 open
-before flash: (1) restrict local expire in thread/QoS
-evaluate (coalition_policy_lock held, self-deadlock risk),
-(2) gate evaluate+F4 on `hakios_timer_rescue` for a clean
-=0 kill-switch; SHOULD: `mach_approximate_time()` spin +
-verify `idle_timer_notify==NULL`. Cand80 NOT flashed, no
-image sha claimed (pending). The `tmp/lwait79/` §4 cand80
-diag design (P3 entry+exit pairing + CONSTRUCTDIAG S1/S2)
-remains audit design only in that report, not a flashed
-image. Cand72cheap/cand73/cand74/cand75all remain host-only,
-NOT flashed; cand76/cand77/cand78b records stand in lineage.
-No device run by assistant.
+Boot partition holds cand80v2
+`cf32d50d0af1474174cb63a691f1b19da6debeded2b1d69e096024d65a2e04c5`
+(flashed heimdall `--BOOT` user-go exact-sha, PANICKED on
+boot; prefix readback proven: boot80rb head-sha ==
+`cf32d50d...`; fresh slack80
+`3ee4c23d9a2edd6b340c63d32f5f7719d22b300d540523470a4a718292030017`,
+harvest4 device-side dd file pull (`bs=1M skip=48 count=4` ->
+`/tmp/slack80.bin`, then pull; no exec-out tail),
+`tmp/harvest4/out/summary.txt`, verdict
+`tmp/slack80parse/VERDICT.md`). Parse53: fresh_end=24583,
+kernel fresh=21349, common_prefix=21349
+(COPY_COMPARE_STAGED_SECTION); parser exit 1 at timestamps
+section (bytes/str ljust bug `parse_slack53.py:353`;
+signatures section complete before crash). Fresh PANIC
+(staged abs=3845, kernel mirror abs=2097776):
+`== PANIC: thread_call.c:2096 Assertion failed: ml_timer_forced_evaluation() == TRUE at pc 0xfffffff0073c0f38, lr 0xfffffff0073c0f28`
+Fresh counts all ZERO: heartbeat/HUNG line, HBEAT fire, HBEAT2
+timer, LWAIT, REPLYDIAG, ENTERDIAG — panic pre-register3/
+pre-heartbeat during early thread_call promotion; THE KERNEL
+HUNG 0 hits (PANIC path, not hang-detector). Verdict:
+timerfix-v2 (kernel `9da1fa34...`) DO NOT FLASH, panic-proven.
+Root-cause hypothesis (v3 to confirm in source): v2 split made
+`ml_timer_forced_evaluation()` return internal flag FALSE on
+thread/QoS path (expire_local=FALSE), breaking stock TRUE
+contract asserted at thread_call.c:2096. Next: timerfix-v3
+amendment in flight PENDING (returns TRUE when rescue on:
+rescan+remote signal performed, no local expire; local expire
+idle-only; rescue=0 stock; smallest amendment on v2, not
+redesign; `tmp/timerfix2review/report.md` absent at docs
+start, no v3 sha/flash claimed). Cand82 HOLD (do not flash if
+packed with v2 lineage; alt-v2 `833dc2fc...` and v1
+`f074ec42...` same lineage also do-not-flash per VERDICT).
+Loaderonly cand81 `e90d957a...` held after slack80, NOT
+flashed. Modem B-hunt negative: harvest4 section B found no
+modem_pr/mcfg on /firmware (list-only, no pull). Launchd
+branch unchanged from cand79: trap#3 sync-MIG block Fork C
+rank 1 hypothesis (`tmp/lwait79/`); unfix designed only
+(`tmp/unfix/`, NOT applied); xpctrigger scan pending
+(`tmp/xpctrigger/`, scan only, no verdict report). Cand79
+rollback image `1d929e23...` host-preserved; phone in TWRP
+(user), TWRP unaffected. No device run by assistant.
 
 ## Display
 
@@ -527,9 +520,10 @@ readbacks pass, and SNOC schema keys land.
 ## Candidate lineage
 
 Images in `/home/signalss/a71/tmp/work/` (`boot-phoenixNN.img`) and
-per-candidate scratch dirs. Cand79 flashed heimdall `--BOOT`
-user-go exact-sha, now on boot partition and BOOTED
-(supersedes cand78b there). Cand72cheap/cand73/cand74/cand75all host-only, NOT
+per-candidate scratch dirs. Cand80v2 flashed heimdall `--BOOT`
+user-go exact-sha, now on boot partition and PANICKED on boot
+(supersedes cand79 there; cand79 `1d929e23...` host-preserved
+rollback). Cand72cheap/cand73/cand74/cand75all host-only, NOT
 flashed (each needs user exact-sha go).
 
 | Cand | sha256 (prefix) | Delta |
@@ -552,6 +546,7 @@ flashed (each needs user exact-sha go).
 | cand77 | `0535fb3c` | Diag77 kernel `ae423064...` + heartbeat-print loader `8f74ace0...` only vs cand76 `d8566f0c...`; cmdline 401 B/identity/ramdisk byte-identical, verify PASS `tmp/cand77pack/`; flashed heimdall `--BOOT` exact-sha, BOOTED. Fresh slack77 `a509ec36486fb64a29f7428e86fc78e8ffcd64c1c2d98966fa2305a76c194422` (`tmp/cand77pack/parse77.txt`, `tmp/timeline77/`): init PASSED, hello fresh, `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `MIGDIAG stub3403 check=-304 size=64 dcnt=1 bits=0x80001211` / `REPLYDIAG id=3503 size=44 dcnt=0` (no `ret=`), ENTERDIAG/INHERITDIAG 0 raw, heartbeat 1, ns7 panic pre-spawn. B2a: gate size equality `ipc_kmsg.c:2944`, kernel 64 vs required 52. Next cand78v2 gatefix3403 bounded+normalize. |
 | cand78b | `ccb139c3` | Gatefix3403+replydiag2 kernel `4ce85789...` only vs cand77 `0535fb3c...`; loader `8f74ace0...` + cmdline 401 B/identity/ramdisk carried byte-identical, verify PASS `tmp/cand78bpack/`; flashed heimdall `--BOOT` exact-sha, BOOTED, boot-prefix readback match `ccb139c3...`. Fresh slack78 `b674243a2aa31613658471d481f22d9a44388a721392b459f8c086aaa29814e5` (`tmp/cand78bpack/parse78.txt`, `tmp/timeline78/`): init PASSED, hello fresh, `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `ENTERDIAG register3 task=0xfffffff50fece838 p1=0x100b4fe0 p2=0x0 p3=0x0 self=1` / `REPLYDIAG id=3503 size=44 dcnt=0 ret=0 (0x0)`, success combo S0, INHERITDIAG/stub3403/ns7 0 raw; post-ret=0 `Darwin Bootstrapper Version 7.0.0` + boot-args Notice incl. `applog_name=backboardd exec_log=backboardd`, zero spawn/exec; HUNG `heartbeat 1` hang-detector, no PANIC. Next blocker: launchd wedge post-boot-args pre-exec (hypothesis rank 1); cand78c injection DEFERRED. |
 | cand79 | `1d929e23` | Hbstall diag kernel `4a9d15923a1835f23d368191fd89a6bb1559fb5040a70b23e01c55464c33159d` only vs cand78b `ccb139c3...`; loader `8f74ace0...` + cmdline 401 B `b1f4c54a...`/identity/ramdisk carried byte-identical, verify PASS `tmp/cand79pack/`; flashed heimdall `--BOOT` user-go exact-sha, BOOTED, prefix readback exact `1d929e23...`. Fresh slack79 `6b4f2f17f6807aefd5da237a0ecc9ff1e91e027add80de5109f6d882dde5d332` (`tmp/cand79pack/parse79.txt`, `tmp/lwait79/`): `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `ENTERDIAG register3 task=0xfffffff4300cf7f0 p1=0x6348e700 p2=0x0 p3=0x0 self=1` / `REPLYDIAG id=3503 size=44 dcnt=0 ret=0 (0x0)`, `HBEAT fire pre=0 en=0` x1 fresh, `HBEAT2` 0 raw, `LWAIT trap#1 rcv_name=0x50f timeout=0 opt=0x8004070200000003` / trap#2 same / trap#3 `rcv_name=0xe03` same timeout/opt, INHERITDIAG/stub3403/ns7 0 raw; HUNG `heartbeat 1` hang-detector, no PANIC. Timer-death confirmed (promotion entry never reached); trap#3 sync-MIG block Fork C rank 1 hypothesis (entry-only). Next cand80 timerfix HOLD v2 pending, review must-fix 1-2, NOT flashed, no sha claimed. |
+| cand80v2 | `cf32d50d` | Timerfix-v2 kernel `9da1fa34cd3c0e681cf4edce99df0e2ee3bda14d4a5a4027571f3722c80c9b9e` only vs cand79 `1d929e23...`; loader `8f74ace0...` + cmdline 401 B `b1f4c54a...`/identity/ramdisk carried byte-identical, verify PASS `tmp/cand80v2pack/`; flashed heimdall `--BOOT` user-go, prefix readback proven (boot80rb head-sha == `cf32d50d...`). Fresh slack80 `3ee4c23d9a2edd6b340c63d32f5f7719d22b300d540523470a4a718292030017` (harvest4 device-side dd file pull, no exec-out tail; `tmp/slack80parse/VERDICT.md`): `== PANIC: thread_call.c:2096 Assertion failed: ml_timer_forced_evaluation() == TRUE at pc 0xfffffff0073c0f38, lr 0xfffffff0073c0f28` (staged abs=3845), all diag counts 0 (panic pre-register3/pre-heartbeat); parse53 timestamps bug footnote (exit 1, signatures complete). Verdict DO NOT FLASH panic-proven (forced_evaluation TRUE return contract). Next timerfix-v3 amendment PENDING (return TRUE thread path), cand82 HOLD. |
 
 ## Sources
 
@@ -592,4 +587,8 @@ superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
 `tmp/cand79pack/report.md`, `tmp/lwait79/report.md`,
 `tmp/hbstall/report.md`, `tmp/timerprom/report.md`,
 `tmp/timerfixreview/report.md`, `tmp/mssportexec/report.md`,
-`tmp/gmuapplyexec/report.md`.
+`tmp/gmuapplyexec/report.md`, `tmp/cand80v2pack/report.md`,
+`tmp/slack80parse/VERDICT.md`, `tmp/slack80parse/parse80.txt`,
+`tmp/harvest4/out/summary.txt`, `tmp/loaderonly/report.md`,
+`tmp/unfix/report.md`, `tmp/senderhunt/report.md`,
+`tmp/xpctrigger/scan_out.txt`.
