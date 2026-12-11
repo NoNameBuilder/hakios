@@ -69,8 +69,9 @@ audits found no reliable value. Test results cite host logs in
   byte-identical (sha256 `b65b12a1...`; proved via `git archive` rebuild —
   the intervening logstore change is a +1 declaration, zero codegen).
   Cand66 image sha `0a45056d...` reconfirmed on disk.
-- `make test` rerun4 (`tmp/maketest4/`, head hakios `064e251`): 205
-  sections, exit 0, 0 FAIL. Rerun3 (`tmp/maketest3/`, head `99df841`) had
+- `make test` rerun5 (`tmp/maketest5/`, head hakios `afb6d995`): 205
+  sections, exit 0, 0 FAIL (WiFi rail33 `afb6d995` + surface try-lock
+  `36096ab` included; rerun4 exit 0 at `064e251` superseded). Rerun3 (`tmp/maketest3/`, head `99df841`) had
   exactly 1 FAIL = `touch_sec_ts` aarch64 `irq_initialized` publish race
   (test line 965, values matched mid-init), fixed before rerun4: flag
   published last via seq_cst store, single `done:` point (hakios `064e251` /
@@ -344,8 +345,8 @@ readbacks pass, and SNOC schema keys land.
   `tmp/krebuild` deleted.
 - Slack gate hardware-only objections: BA-write-while-running (S1) and
   doorbell masking (S2) above.
-- `make check` docs-check FIXED (323 args; see Boot). `make test` rerun4
-  (`tmp/maketest4/`, head `064e251`): 205 sections, exit 0, 0 FAIL (rerun3's
+- `make check` docs-check FIXED (323 args; see Boot). `make test` rerun5
+  (`tmp/maketest5/`, head `afb6d995`): 205 sections, exit 0, 0 FAIL (rerun3's
   single touch publish-race FAIL fixed `064e251`/`12557df`).
 - Mirrors CONVERGED: recount of tracked files (mode+sha via `ls-files
   -s`) — 1494 common files identical, 0 differ / 0 only-one-side (devices
@@ -392,4 +393,5 @@ No claim any image past cand60 was flashed.
 `tmp/pscifix2/run.log`, `tmp/maketest2/make-test.log` (prior rerun exit 0,
 superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
 (rerun3, exit 2, 1 FAIL, since fixed), `tmp/maketest4/make-test.log`
-(rerun4, exit 0, 0 FAIL), `tmp/fwpaths/paths.md`.
+(rerun4, exit 0, 0 FAIL), `tmp/maketest5/make-test.log` (rerun5, exit 0,
+0 FAIL), `tmp/fwpaths/paths.md`.
