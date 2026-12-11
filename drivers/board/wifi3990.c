@@ -294,7 +294,8 @@ wait_seen(volatile bool *seen, uint32_t unites)
 /*
  * The board data in pieces, board/wlfw.c's send_file chunking (down to "what is left" as the
  * total, one structure reused): the bytes are the provider hook's (board/wifi3990.h), the
- * file the board names. NULL: what went wrong.
+ * file stock icnss2's board-id naming (0xff: bdwlan.bin, >=0x100: bdwlan.%03x, else
+ * bdwlan.b%02x). NULL: what went wrong.
  */
 static const char *
 send_board_data(uint32_t board_id)
@@ -302,10 +303,25 @@ send_board_data(uint32_t board_id)
 	static struct wlfw_bdf_download_req_msg_v01 request;
 	struct wlfw_bdf_download_resp_msg_v01 reply;
 	const uint8_t *data;
+	const char *want = "bdwlan.bin";
+	char name[24];
 	uint64_t size = 0;
 	uint32_t left;
 
-	data = hakios_wifi3990_bdf(radio_board->wifi.board_data, &size);
+	if (board_id >= 0x100) {
+		snprintf(name, sizeof(name), "bdwlan.%03x", board_id);
+		want = name;
+	} else if (board_id != 0xff) {
+		snprintf(name, sizeof(name), "bdwlan.b%02x", board_id);
+		want = name;
+	}
+	data = hakios_wifi3990_bdf(want, &size);
+	/* ponytail: stock has no fallback (a missing variant aborts); ours falls back to the
+	 * generic bdwlan.bin because the A71 CAP board_id is unproven yet. Remove the fallback
+	 * when the CAP board_id is proven on device. */
+	if (data == NULL && board_id != 0xff) {
+		data = hakios_wifi3990_bdf("bdwlan.bin", &size);
+	}
 	if (data == NULL || size < 4 || size > 256 * 1024) {
 		return "the board data is not in the small image";
 	}

@@ -94,6 +94,7 @@ static const char *fail_reg_name;		/* regulator_on fails for this name (*asked a
 static bool fail_xo, fail_hyp, fail_hyp_rel, transport_down, fail_msa_ind, fail_fw_ind;
 static uint16_t fail_reply_msg;		/* this message id is refused (result failure) */
 static bool reg_leaving_seen;			/* `leaving' as the last regulator call saw it */
+static bool bdf_refuse_variant;		/* the small image holds no variant file, only the generic */
 static unsigned rel_count;			/* hyp releases asked for, and what they asked for */
 static uint64_t rel_addr;
 static uint32_t rel_size;
@@ -105,6 +106,7 @@ fail_reset(void)
 	fail_xo = fail_hyp = fail_hyp_rel = transport_down = fail_msa_ind = fail_fw_ind = false;
 	fail_reply_msg = 0;
 	reg_leaving_seen = false;
+	bdf_refuse_variant = false;
 	rel_count = 0;
 	rel_addr = 0;
 	rel_size = 0;
@@ -193,6 +195,10 @@ hakios_wifi3990_bdf(const char *name, uint64_t *size)
 
 	snprintf(buf, sizeof(buf), "bdf:%s", name);
 	log_entry(buf);
+	if (bdf_refuse_variant && strcmp(name, "bdwlan.bin") != 0) {
+		*size = 0;
+		return NULL;
+	}
 	*size = bdf_size;
 	return bdf_bytes;
 }
@@ -408,7 +414,9 @@ hakios_mpss_qrtr(void)
 #define RAILS_ON	"reg_on:cxmx:752|reg_on:xo18:1800|reg_on:rfa13:1304|reg_on:ch33:3312"
 #define RAILS_OFF_REV	"reg_off:ch33|reg_off:rfa13|reg_off:xo18|reg_off:cxmx"
 #define ON_SEQ	RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|" \
-		"bdf:bell.bin|qmi:0025"
+		"bdf:bdwlan.b42|qmi:0025"
+#define ON_SEQ_GENERIC	RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|" \
+		"bdf:bdwlan.bin|qmi:0025"
 #define OFF_SEQ	"qrtr_close|xo_off|" RAILS_OFF_REV
 #define OFF_SEQ_HYP	"hyprel:97500000|" OFF_SEQ	/* the rollback when the memory was assigned */
 
@@ -471,7 +479,7 @@ bdf_chunks(void)
 	log_reset();
 	CHECK(hakios_wifi3990_on() == NULL, "on");
 	check_seq(RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|"
-	    "bdf:bell.bin|qmi:0025|qmi:0025|qmi:0025");
+	    "bdf:bdwlan.b42|qmi:0025|qmi:0025|qmi:0025");
 	CHECK(chunk_count == 3, "3 pieces (%u)", chunk_count);
 	static const uint32_t left[3] = { 13000, 13000 - 6144, 13000 - 2 * 6144 };
 	static const uint32_t len[3] = { 6144, 6144, 712 };
@@ -603,7 +611,7 @@ fail_each_ask(void)
 		RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e",
 		RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024",
 		RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|"
-		"bdf:bell.bin|qmi:0025",
+		"bdf:bdwlan.b42|qmi:0025",
 	};
 
 	for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
@@ -687,9 +695,37 @@ cap_fallback(void)
 	fake_board_given = false;	/* no board id given: ath11k takes 0xff (board/wlfw.c) */
 	log_reset();
 	CHECK(hakios_wifi3990_on() == NULL, "on without a board id");
-	check_seq(ON_SEQ);
+	check_seq(ON_SEQ_GENERIC);
 	CHECK(chunk_count == 1 && chunk_file_id[0] == 0xff, "the board data went down as 0xff (%#x)",
 	    chunk_count ? chunk_file_id[0] : 0);
+	log_reset();
+	CHECK(hakios_wifi3990_off() == NULL, "off");
+	check_seq(OFF_SEQ_HYP);
+}
+
+/* board-id variant naming (stock icnss2): >=0x100 is bdwlan.%03x, and a variant absent
+ * from the small image falls back to the generic bdwlan.bin (the ponytail in the driver) */
+static void
+board_variant(void)
+{
+	phone_and_firmware();
+	fake_board_id = 0x102;
+	log_reset();
+	CHECK(hakios_wifi3990_on() == NULL, "on with board id 0x102");
+	check_seq(RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|"
+	    "bdf:bdwlan.102|qmi:0025");
+	CHECK(chunk_count == 1 && chunk_file_id[0] == 0x102, "the board data went down for board %#x",
+	    chunk_count ? chunk_file_id[0] : 0);
+	log_reset();
+	CHECK(hakios_wifi3990_off() == NULL, "off");
+	check_seq(OFF_SEQ_HYP);
+
+	phone_and_firmware();
+	bdf_refuse_variant = true;	/* bdwlan.b42 absent, only the generic is in the image */
+	log_reset();
+	CHECK(hakios_wifi3990_on() == NULL, "on falls back to the generic board data");
+	check_seq(RAILS_ON "|xo_on|qrtr_open|lookup:45:1:0|qmi:0020|qmi:0034|qmi:002d|hyp:97500000|qmi:002e|qmi:0024|"
+	    "bdf:bdwlan.b42|bdf:bdwlan.bin|qmi:0025");
 	log_reset();
 	CHECK(hakios_wifi3990_off() == NULL, "off");
 	check_seq(OFF_SEQ_HYP);
@@ -791,6 +827,7 @@ main(int argc, char **argv)
 		{ "fail_each_rail", fail_each_rail }, { "fail_xo", xo_failure }, { "fail_transport", fail_transport },
 		{ "fail_each_ask", fail_each_ask }, { "fail_hyp", hyp_failure }, { "fail_msa_ind", no_msa_ind },
 		{ "fail_fw_ind", no_fw_ind }, { "msa_outside", msa_outside }, { "cap_fallback", cap_fallback },
+		{ "board_variant", board_variant },
 		{ "cycle", cycle }, { "hyp_release", hyp_release }, { "quiesce", quiesce },
 	};
 

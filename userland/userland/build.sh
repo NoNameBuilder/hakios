@@ -663,9 +663,9 @@ fi
 # (bsd/dev/board/wifi.c; 7.6 MB), with what the radio's firmware is sent once it runs: the phone's
 # board data and regulatory database (bd*, regdb*, in image/ or a directory of the chip's there), of
 # which the kernel takes those the board's wifi { } names (board-data, regdb)
-if [ -f ../fw-wifi/wpss.mdt ]; then
+if [ -f ../fw-wifi/wpss.mdt ] || [ -f ../fw-wifi/bdwlan.bin ]; then
 	mkdir -p root/fw
-	install -m 0644 ../fw-wifi/wpss.mdt ../fw-wifi/wpss.b0[2-9] root/fw/
+	[ -f ../fw-wifi/wpss.mdt ] && install -m 0644 ../fw-wifi/wpss.mdt ../fw-wifi/wpss.b0[2-9] root/fw/
 	for f in ../fw-wifi/bd* ../fw-wifi/regdb* ../fw-wifi/*/bd* ../fw-wifi/*/regdb*; do
 		if [ -f "$f" ]; then install -m 0644 "$f" root/fw/; fi
 	done
