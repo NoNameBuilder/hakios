@@ -102,8 +102,9 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
  *   SEC_TS_PDC_BASE and SEC_TS_PDC_SPI_CFG_BASE   the dirconn route's bases, as board/pdc.h:33-38
  *                            requires of its includer. No board field names the PDC block (board.h's
  *                            pins { } is tlmm only), so there is no board value to take either from here.
- * With neither (the default kernel build) sec_ts_irq_init() of a non-NONE route fails closed, says so,
- * and the polling path above is the whole driver. SEC_TS_IRQ_DEFAULT_ROUTE is what sec_ts_thread() asks
+ * The aggregator's tile is now supplied in-file below (SEC_TS_IRQ_TILE's default), so that route is
+ * complete in the default kernel build; the dirconn's bases still are not, and that route fails closed
+ * to polling. SEC_TS_IRQ_DEFAULT_ROUTE is what sec_ts_thread() asks
  * for at bring-up when no touch_irq= boot argument is given (default NONE); a caller that has already
  * init()ed is left alone. The boot argument picks a route at runtime but supplies none: without its
  * tile/bases a picked route takes the same fail-closed path above and polling continues.
@@ -118,6 +119,12 @@ enum sec_ts_irq_route {
 #define SEC_TS_TOUCH_INTID_DIRCONN      569
 #ifndef SEC_TS_IRQ_DEFAULT_ROUTE
 #define SEC_TS_IRQ_DEFAULT_ROUTE        SEC_TS_IRQ_ROUTE_NONE
+#endif
+#ifndef SEC_TS_IRQ_TILE
+#define SEC_TS_IRQ_TILE                 0x509UL         /* gpio9's NORTH tile: tlmm.h:66 gives 0x03400000 + 0x1000*0x509 + 8 = 0x03909008 */
+#endif
+#ifndef SEC_TS_SPI_CFG_BASE
+#define SEC_TS_SPI_CFG_BASE             0x17c000f0UL
 #endif
 
 extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context); /* bt_wcn6750.c:56 */
@@ -148,7 +155,7 @@ static int
 sec_ts_spi_cfg_level(uint32_t intid)
 {
 	uint32_t val;
-	uint64_t reg = 0x17c000f0UL + (((intid - 32) / 32) * 4);
+	uint64_t reg = SEC_TS_SPI_CFG_BASE + (((intid - 32) / 32) * 4);
 	uint32_t bit = 1u << ((intid - 32) % 32);
 	int result = hakios_scm_io_read(reg, &val);
 
@@ -163,12 +170,14 @@ static enum sec_ts_irq_route irq_route = SEC_TS_IRQ_ROUTE_NONE; /* default: poll
 static uint32_t irq_intid;
 static bool irq_initialized;
 static volatile bool irq_pending;
+static uint32_t irq_handler_count;
 static int irq_event;               /* bt_wcn6750.c's rx_event analog */
 
 /* Interrupt context, interrupts off: mask first, never post here (thread-only), latch pending, wake. */
 static void
 sec_ts_irq_handler(__unused void *context, uint32_t intid)
 {
+	__atomic_add_fetch(&irq_handler_count, 1, __ATOMIC_SEQ_CST);
 	gic_v3_spi_mask(intid);         /* (level: quiet until the thread has drained the stack) */
 	if (irq_route == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
 #ifdef SEC_TS_IRQ_TILE
@@ -285,6 +294,12 @@ sec_ts_irq_init(enum sec_ts_irq_route want)
 	}
 	gic_v3_spi_mask(irq_intid);             /* (bt_wcn6750.c:1523: unmasked only while waiting) */
 	__atomic_store_n(&irq_pending, false, __ATOMIC_SEQ_CST);
+#ifdef SEC_TS_IRQ_TILE
+	if (irq_route == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
+		say("sec_ts: touch interrupt attached: INTID %u, tile %#lx, intr_cfg %#x\n",
+		    irq_intid, (unsigned long)SEC_TS_IRQ_TILE, rd(TLMM_INTR_CFG(SEC_TS_IRQ_TILE)));
+	}
+#endif
 	ret = 0;
 done:
 	/* Published last, on every path incl. fail-closed: irq_initialized observers (the thread's
@@ -868,7 +883,7 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 
 	(void)PE_parse_boot_argn("touchscreen", &looking_only, sizeof(looking_only));
 	looking_only = looking_only == -1;
-	tlmm = ml_io_map(TLMM_PHYS, 0x100000);
+	tlmm = ml_io_map(TLMM_PHYS, 0x510000UL); /* (wider than TLMM_SIZE: covers the NORTH tile page 0x03909000..0x03909fff) */
 	if (tlmm == 0) {
 		say("sec_ts: the pins could not be mapped\n");
 		thread_terminate(current_thread());
@@ -931,8 +946,9 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 		}
 		__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 		if (tick % (60 * 1000 / POLL_MS) == 0) {
-			say("sec_ts: so far %u reports, %u events, %u positions, %u reads failed; the interrupt line reads %s\n",
-			    seen.reports, seen.events, seen.positions, seen.reads_failed, gpio_get(PIN_INT) ? "high" : "low");
+			say("sec_ts: so far %u reports, %u events, %u positions, %u reads failed, %u interrupts; the interrupt line reads %s\n",
+			    seen.reports, seen.events, seen.positions, seen.reads_failed,
+			    __atomic_load_n(&irq_handler_count, __ATOMIC_SEQ_CST), gpio_get(PIN_INT) ? "high" : "low");
 		}
 		if (irq_route != SEC_TS_IRQ_ROUTE_NONE) {
 			(void)sec_ts_irq_wait(POLL_MS); /* (an interrupt wakes it inside the tick; the tick and its fallback count as before) */
