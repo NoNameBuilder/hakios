@@ -20,22 +20,30 @@ SupportedFrameInfo count1/{1,1} committed hakios `540a7061` /
 devices `47602022` (`tmp/framefix/`, `tmp/frameR1/`). MIG fix
 `ipc_kmsg` OOL expansion +38/-1 built scratch-only (`tmp/migfix2/` on
 `23bcd67`; combined `tmp/kall/` kernel `fabd510c...`, evidence PASS
-a-d, NOT committed to xnu main). Boot partition NOW: cand76
-`d8566f0c...` flashed exact-sha and BOOTED (user manual 2+min test;
-boot proven by `tmp/cand76applog/`
-readback, slack76 `abe371ae...`). Fresh parse
-(`tmp/cand76applog/parse76.txt`): init PASSED stall window
-(`32 applications waiting` fresh), `hello from launchd.1` fresh, then
-namespace7 FRESH panic `could not set up inheritance port`;
-INHERITDIAG 0 raw despite guaranteed capture + MIG kall kernel;
-HUNG fresh = post-panic snapshot (heartbeat unproven); no
-`spawned`/`opened by` (launchd dies pre-spawn, applog tokens
-untested). Earlier host-only candidates unchanged: cand72cheap
+a-d, NOT committed to xnu main). Boot partition NOW: cand77
+`0535fb3c...` flashed heimdall `--BOOT` exact-sha and BOOTED
+(fresh slack77 `a509ec36...`, `tmp/cand77pack/parse77.txt`, audit
+`tmp/timeline77/`). Fresh: init PASSED (`32 applications waiting`,
+`44 checks, 0 failed`), `hello from launchd.1` fresh, then the
+register3 diag round-trip: `MIGDIAG copyin id=3403 size=64 dcnt=1
+type0=2 aux0=1`, `MIGDIAG stub3403 check=-304 size=64 dcnt=1
+bits=0x80001211`, `REPLYDIAG id=3503 size=44 dcnt=0` (no `ret=` in
+cand77); ENTERDIAG 0 raw, INHERITDIAG 0 raw; HUNG note
+`heartbeat 1` (H1: sync first pet ran, detector fired after
+>=50 s silence); namespace7 panic `could not set up inheritance
+port` pre-spawn, no `Successfully spawned`/`opened by`. Root
+cause B2a: OOL expansion gate is size EQUALITY
+(`ipc_kmsg.c:2944`): kernel `msgh_size=64` != required
+`ikm_kdata_size=52` at dcnt=1, so expansion is skipped and the
+server count/size gate rejects -304. Next: cand78v2 gatefix3403
+bounded+normalize (K-only, needs user exact-sha go). Earlier
+host-only candidates unchanged: cand72cheap
 `cc16004e...` (`apfs_cheap=0` cmdline append only; token
 `tmp/cheaparg/`, audit `tmp/apfslock/`), cand73 `0f9f3876...` (MIG
 kernel), cand74 `87763ddc...` (framefix kernel `e5a1ee51...`),
 cand75all `d0b041ce...` (verify PASS, not flashed itself; cand76 =
-cand75all kernel/loader + applog cmdline append). Mu-Silicium/UEFI-PC:
+cand75all kernel/loader + applog cmdline append, BOOTED, see
+lineage; cand77 = cand76 + diag77 kernel/loader). Mu-Silicium/UEFI-PC:
 user-tested black screen, track dropped. Linux mainline prep cancelled (user own test
 failed; do not revive). History: Cand67 built host-only PASS
 (`tmp/cand67/boot-phoenix67.img`, sha `fc565f744ffe...`, 9052160 B; kernel
@@ -84,7 +92,7 @@ readback = true-hardware vs RPMh sysfs cached-request-only; fill
 matrix lab/ibb ec46+ec10+decoded+no-consumer, l13 never on TWRP
 evidence alone, l18 conditional; lcdbprobe design running.
 Git heads snapshot at writing (2026-12-11, verified before edit):
-hakios `63c9071b`, devices `5b2aa945` (plus this docs commit), xnu
+hakios `027de8c3`, devices `b401f961` (plus this docs commit), xnu
 `800c627d`; all clean before edit. `make test` exit 0, 207 sections
 (`tmp/maketest8/`). Mirror 1504 identical (`tmp/mirrorrecount/`).
 Hardware values come from `hardware-baseline.md`; **UNKNOWN** means the
@@ -169,19 +177,25 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Boot partition holds cand76 `d8566f0c...` (flashed exact-sha, BOOTED
-user manual 2+min; fresh slack76 `abe371ae...`,
-`tmp/cand76applog/parse76.txt`). Init PASSED stall window and
-launchd hello fresh; failure now namespace7 inheritance-port panic
-pre-spawn, INHERITDIAG 0 raw, HUNG fresh post-panic (heartbeat
-unproven), no `spawned`/`opened by`. Next: diag77 patch design ready
-in scratch `tmp/cand77diag/` (24 lines ENTERDIAG/MIGDIAG/REPLYDIAG/
-hung-note heartbeat, apply-check PASS, NOT applied to trees;
-tentative kernel build prep running `tmp/cand77build/` at write
-time, not done); diagzero audit `tmp/diagzero/` running at write
-time (no verdict yet). Cand72cheap/cand73/cand74/cand75all remain
-host-only, NOT flashed; each needs user exact-sha go. No device run
-by assistant.
+Boot partition holds cand77 `0535fb3c...` (flashed heimdall
+`--BOOT` exact-sha, BOOTED; fresh slack77 `a509ec36...`,
+`tmp/cand77pack/parse77.txt`, audit `tmp/timeline77/`:
+B2a+H1). Verbatim diag, fresh in staged + kernel copy:
+`MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1`;
+`MIGDIAG stub3403 check=-304 size=64 dcnt=1 bits=0x80001211`;
+`REPLYDIAG id=3503 size=44 dcnt=0`; ENTERDIAG 0 raw,
+INHERITDIAG 0 raw, `heartbeat 1`, ns7 panic pre-spawn, no
+`Successfully spawned`/`opened by`. Root cause: expansion gate
+is size equality (`ipc_kmsg.c:2944`), kernel 64 vs required 52
+at dcnt=1; gate missed, server count/size gate rejects -304,
+stub propagates it in the perfect 44/0 reply. Next: cand78v2 =
+gatefix3403 bounded+normalize (`52 <= 64 <= 84`, then normalize
+to the exact expanded size; `tmp/gatefix3403/`), K-only repack
+on the cand78 basis, needs user exact-sha go; discriminators:
+ENTERDIAG present (gatefix worked), stub -300 (B2b), or stub
+-304 unchanged (fold/link failure). Cand72cheap/cand73/cand74/
+cand75all remain host-only, NOT flashed; cand76 record stands
+in lineage. No device run by assistant.
 
 ## Display
 
@@ -466,9 +480,10 @@ readbacks pass, and SNOC schema keys land.
 ## Candidate lineage
 
 Images in `/home/signalss/a71/tmp/work/` (`boot-phoenixNN.img`) and
-per-candidate scratch dirs. Cand76 flashed exact-sha, now on boot
-partition and BOOTED (user manual 2+min). Cand72cheap/cand73/cand74/
-cand75all host-only, NOT flashed (each needs user exact-sha go).
+per-candidate scratch dirs. Cand77 flashed heimdall `--BOOT`
+exact-sha, now on boot partition and BOOTED (supersedes cand76
+there). Cand72cheap/cand73/cand74/cand75all host-only, NOT
+flashed (each needs user exact-sha go).
 
 | Cand | sha256 (prefix) | Delta |
 | --- | --- | --- |
@@ -487,6 +502,7 @@ cand75all host-only, NOT flashed (each needs user exact-sha go).
 | cand74 | `87763ddc` | Framefix kernel only vs cand72: kernel `e5a1ee51...` (hakios `540a7061` selector74 count1/{1,1} + xnu `23bcd67`); loader/cmdline cand72. Host-only, NOT flashed. |
 | cand75all | `d0b041ce` | Packing at task brief; kall 4-fix kernel `fabd510c...` (xnu `800c627d` heartbeat + diagmirror + framefix + MIG scratch-only, evidence PASS a-d in `tmp/kall/`, MIG NOT committed to xnu main) vs cand72 kernel only; image appeared host-only during this edit, verify PASS. NOT flashed. |
 | cand76 | `d8566f0c` | Cand75all kernel/loader + applog cmdline append (`applog_name=backboardd exec_log=backboardd`, verify PASS `tmp/cand76applog/`); flashed exact-sha, BOOTED user manual 2+min. Fresh slack76 `abe371ae...`: init PASSED stall, hello from launchd.1 fresh, ns7 panic inheritance port, INHERITDIAG 0 raw, HUNG post-panic (heartbeat unproven), no spawned/opened-by. |
+| cand77 | `0535fb3c` | Diag77 kernel `ae423064...` + heartbeat-print loader `8f74ace0...` only vs cand76 `d8566f0c...`; cmdline 401 B/identity/ramdisk byte-identical, verify PASS `tmp/cand77pack/`; flashed heimdall `--BOOT` exact-sha, BOOTED. Fresh slack77 `a509ec36486fb64a29f7428e86fc78e8ffcd64c1c2d98966fa2305a76c194422` (`tmp/cand77pack/parse77.txt`, `tmp/timeline77/`): init PASSED, hello fresh, `MIGDIAG copyin id=3403 size=64 dcnt=1 type0=2 aux0=1` / `MIGDIAG stub3403 check=-304 size=64 dcnt=1 bits=0x80001211` / `REPLYDIAG id=3503 size=44 dcnt=0` (no `ret=`), ENTERDIAG/INHERITDIAG 0 raw, heartbeat 1, ns7 panic pre-spawn. B2a: gate size equality `ipc_kmsg.c:2944`, kernel 64 vs required 52. Next cand78v2 gatefix3403 bounded+normalize. |
 
 ## Sources
 
@@ -519,4 +535,6 @@ superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
 `tmp/psciwarn/report.md`, `tmp/core0/report.md`, `tmp/touchready/`,
 `tmp/cand76applog/parse76.txt`, `tmp/cand77diag/report.md`,
 `tmp/bdadapt/report.md`, `tmp/fwpull/`, `tmp/zapadapt/report.md`,
-`tmp/wifigaps/report.md`, `tmp/panelplan/report.md`.
+`tmp/wifigaps/report.md`, `tmp/panelplan/report.md`,
+`tmp/cand77pack/parse77.txt`, `tmp/timeline77/report.md`,
+`tmp/gatefix3403/report.md`.
