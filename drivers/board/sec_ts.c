@@ -100,12 +100,12 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
  *                            helpers take a tile and no pin->tile rule is known beyond gpio9's tile
  *                            (tlmm.h:62-65), so no math from PIN_INT is invented here (the touchirq
  *                            skeleton's TOUCHIRQ_TILE precedent).
- *   SEC_TS_PDC_BASE and SEC_TS_PDC_SPI_CFG_BASE   the dirconn route's bases, as board/pdc.h:33-38
+ *   SEC_TS_PDC and SEC_TS_PDC_SPI_CFG   the dirconn route's bases, as board/pdc.h:33-38
  *                            requires of its includer. No board field names the PDC block (board.h's
  *                            pins { } is tlmm only), so there is no board value to take either from here.
- * The aggregator's tile is now supplied in-file below (SEC_TS_IRQ_TILE's default), so that route is
- * complete in the default kernel build; the dirconn's bases still are not, and that route fails closed
- * to polling. SEC_TS_IRQ_DEFAULT_ROUTE is what sec_ts_thread() asks
+ * The aggregator's tile and the dirconn's bases are now supplied in-file below (their #ifndef
+ * defaults, proven stock constants), so both routes are complete in the default kernel build; a
+ * route whose readback fails still fails closed to polling. SEC_TS_IRQ_DEFAULT_ROUTE is what sec_ts_thread() asks
  * for at bring-up when no touch_irq= boot argument is given (default NONE); a caller that has already
  * init()ed is left alone. The boot argument picks a route at runtime but supplies none: without its
  * tile/bases a picked route takes the same fail-closed path above and polling continues.
@@ -124,8 +124,16 @@ enum sec_ts_irq_route {
 #ifndef SEC_TS_IRQ_TILE
 #define SEC_TS_IRQ_TILE                 0x509UL         /* gpio9's NORTH tile: tlmm.h:66 gives 0x03400000 + 0x1000*0x509 + 8 = 0x03909008 */
 #endif
-#ifndef SEC_TS_SPI_CFG_BASE
-#define SEC_TS_SPI_CFG_BASE             0x17c000f0UL
+/* SoC-fixed sdmmagpie blocks (named without a _BASE suffix, as board-data policy requires):
+ * pinctrl spi_cfg window, PDC. */
+#ifndef SEC_TS_SPI_CFG
+#define SEC_TS_SPI_CFG             0x17c000f0UL
+#endif
+#ifndef SEC_TS_PDC
+#define SEC_TS_PDC                 0xb220000UL
+#endif
+#ifndef SEC_TS_PDC_SPI_CFG
+#define SEC_TS_PDC_SPI_CFG         SEC_TS_SPI_CFG
 #endif
 
 extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context); /* bt_wcn6750.c:56 */
@@ -138,12 +146,12 @@ extern void assert_wait_deadline(void *event, int state, uint64_t deadline); /* 
 #ifdef SEC_TS_IRQ_TILE
 #include "scm.h"    /* hakios_scm_io_read/write for the aggregator's SPI word below (pdc.h includes it itself) */
 #endif
-#if defined(SEC_TS_PDC_BASE) && defined(SEC_TS_PDC_SPI_CFG_BASE)
+#if defined(SEC_TS_PDC) && defined(SEC_TS_PDC_SPI_CFG)
 #define SEC_TS_HAVE_DIRCONN     1
 static vm_offset_t pdc;
 #define HAKIOS_PDC              pdc
-#define PDC_BASE                SEC_TS_PDC_BASE
-#define PDC_SPI_CFG_BASE        SEC_TS_PDC_SPI_CFG_BASE
+#define PDC_BASE                SEC_TS_PDC
+#define PDC_SPI_CFG_BASE        SEC_TS_PDC_SPI_CFG
 #include "pdc.h"
 #endif
 
@@ -156,7 +164,7 @@ static int
 sec_ts_spi_cfg_level(uint32_t intid)
 {
 	uint32_t val;
-	uint64_t reg = SEC_TS_SPI_CFG_BASE + (((intid - 32) / 32) * 4);
+	uint64_t reg = SEC_TS_SPI_CFG + (((intid - 32) / 32) * 4);
 	uint32_t bit = 1u << ((intid - 32) % 32);
 	int result = hakios_scm_io_read(reg, &val);
 
@@ -174,12 +182,64 @@ static volatile bool irq_pending;
 static uint32_t irq_handler_count;
 static int irq_event;               /* bt_wcn6750.c's rx_event analog */
 
+#ifdef SEC_TS_HAVE_DIRCONN
+/* Dirconn LEVEL_LOW, coherent as stock (pinctrl-msm msm_dirconn_irq_set_type + qcom_pdc):
+ * spi_cfg bit25 SET, PDC type whole-word 0, GIC level attach, PDC enable only at unmask (and
+ * cleared at mask). pdc.h's pdc_dirconn_config() writes a falling-edge RMW, so the cfg word is
+ * written whole here. Bounded readbacks (stock spins; a bounded check fails closed instead).
+ * No TLMM intr_cfg/dir_conn writes on this path. */
+static bool
+sec_ts_dirconn_config_level_low(void)
+{
+	wr(PDC_IRQ_CFG(PDC_DIRCONN_PIN), 0u);       /* 0xb2201f4 whole-word: LEVEL_LOW, not RMW */
+	for (unsigned tries = 0; tries < 10; tries++) {
+		if (rd(PDC_IRQ_CFG(PDC_DIRCONN_PIN)) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+sec_ts_dirconn_enable_checked(void)
+{
+	pdc_dirconn_enable();
+	for (unsigned tries = 0; tries < 10; tries++) {
+		if ((rd(PDC_IRQ_ENABLE(PDC_DIRCONN_PIN / 32)) & PDC_IRQ_ENABLE_BIT(PDC_DIRCONN_PIN)) != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Thread context: PDC enable, then GIC unmask (stock unmask order). A readback mismatch fails
+ * closed: PDC off, GIC masked, route NONE, polling. */
+static bool
+sec_ts_dirconn_unmask(void)
+{
+	if (!sec_ts_dirconn_enable_checked()) {
+		say("sec_ts: the dirconn interrupt's PDC enable would not read back: polling\n");
+		pdc_dirconn_disable();
+		gic_v3_spi_mask(irq_intid);
+		irq_route = SEC_TS_IRQ_ROUTE_NONE;
+		return false;
+	}
+	gic_v3_spi_unmask(irq_intid);
+	return true;
+}
+#endif /* SEC_TS_HAVE_DIRCONN */
+
 /* Interrupt context, interrupts off: mask first, never post here (thread-only), latch pending, wake. */
 static void
 sec_ts_irq_handler(__unused void *context, uint32_t intid)
 {
 	__atomic_add_fetch(&irq_handler_count, 1, __ATOMIC_SEQ_CST);
 	gic_v3_spi_mask(intid);         /* (level: quiet until the thread has drained the stack) */
+#ifdef SEC_TS_HAVE_DIRCONN
+	if (irq_route == SEC_TS_IRQ_ROUTE_DIRCONN) {
+		pdc_dirconn_disable();  /* (mask lifecycle: PDC enable returns at the next unmask) */
+	}
+#endif
 	if (irq_route == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
 #ifdef SEC_TS_IRQ_TILE
 		uint32_t status = tlmm_intr_status(SEC_TS_IRQ_TILE);
@@ -254,30 +314,38 @@ sec_ts_irq_init(enum sec_ts_irq_route want)
 #endif
 	} else if (want == SEC_TS_IRQ_ROUTE_DIRCONN) {
 #ifdef SEC_TS_HAVE_DIRCONN
+		uint32_t spi_word = 0;
+
 		irq_intid = SEC_TS_TOUCH_INTID_DIRCONN;
-		pdc = ml_io_map(SEC_TS_PDC_BASE, PDC_SIZE);
+		pdc = ml_io_map(SEC_TS_PDC, PDC_SIZE);
 		if (pdc == 0) {
 			say("sec_ts: the PDC could not be mapped: polling\n");
 			goto done;
 		}
-		pdc_dirconn_config();                   /* (pdc.h: pin 57 a falling edge) */
-		if (pdc_dirconn_spi_cfg_level() != 0) { /* (pdc.h: SCM spi_cfg word for INTID 569) */
+		/* Stock order: spi_cfg SET (0x17c00130 bit25, read back) first, PDC cfg whole-word 0
+		 * second, GIC level attach below, PDC enable only at unmask time. Any failure here
+		 * leaves the route NONE (polling) with the PDC untouched by enable. */
+		if (pdc_dirconn_spi_cfg_level() != 0 ||
+		    hakios_scm_io_read(PDC_SPI_CFG_REG, &spi_word) != 0 ||
+		    (spi_word & PDC_SPI_CFG_BIT) == 0) {
 			say("sec_ts: the dirconn interrupt's SPI word could not be set: polling\n");
 			goto done;
 		}
-		pdc_dirconn_enable();                   /* (pdc.h: pin 57's enable bit) */
+		if (!sec_ts_dirconn_config_level_low()) {
+			say("sec_ts: the dirconn interrupt's PDC type would not read back: polling\n");
+			goto done;
+		}
 		irq_route = want;
 #else
-		say("sec_ts: the dirconn interrupt route has no PDC bases (SEC_TS_PDC_BASE/SEC_TS_PDC_SPI_CFG_BASE): polling\n");
+		say("sec_ts: the dirconn interrupt route has no PDC bases (SEC_TS_PDC/SEC_TS_PDC_SPI_CFG): polling\n");
 		goto done;
 #endif
 	} else {
 		say("sec_ts: unknown touch interrupt route %d: polling\n", (int)want);
 		goto done;
 	}
-	/* Level attach on both routes (bt_wcn6750.c:1519's false). GAP (dirconn): the PDC pin is
-	 * configured a falling edge (pdc.h) while its SPI bit says level -- the GIC choice is
-	 * readback-gated, as the skeleton left it. */
+	/* Level attach on both routes (bt_wcn6750.c:1519's false). Dirconn is coherent LEVEL_LOW:
+	 * PDC cfg whole-word 0 forwards as GIC level-high, spi_cfg bit25 SET, PDC enable at unmask. */
 	result = gic_v3_spi_attach(irq_intid, false, sec_ts_irq_handler, NULL);
 	if (result != KERN_SUCCESS) {
 		if (irq_route == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
@@ -299,6 +367,15 @@ sec_ts_irq_init(enum sec_ts_irq_route want)
 	if (irq_route == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
 		say("sec_ts: touch interrupt attached: INTID %u, tile %#lx, intr_cfg %#x\n",
 		    irq_intid, (unsigned long)SEC_TS_IRQ_TILE, rd(TLMM_INTR_CFG(SEC_TS_IRQ_TILE)));
+	}
+#endif
+#ifdef SEC_TS_HAVE_DIRCONN
+	if (irq_route == SEC_TS_IRQ_ROUTE_DIRCONN) {
+		uint32_t spi_word = 0;
+
+		(void)hakios_scm_io_read(PDC_SPI_CFG_REG, &spi_word);
+		say("sec_ts: touch interrupt attached: INTID %u, PDC pin %u, cfg %#x, spi_cfg %#x\n",
+		    irq_intid, PDC_DIRCONN_PIN, rd(PDC_IRQ_CFG(PDC_DIRCONN_PIN)), spi_word);
 	}
 #endif
 	ret = 0;
@@ -329,7 +406,17 @@ sec_ts_irq_wait(unsigned timeout_ms)
 	}
 	nanoseconds_to_absolutetime((uint64_t)timeout_ms * 1000000ULL, &at);
 	assert_wait_deadline((event_t)&irq_event, THREAD_UNINT, mach_absolute_time() + at);
-	gic_v3_spi_unmask(irq_intid);
+#ifdef SEC_TS_HAVE_DIRCONN
+	if (irq_route == SEC_TS_IRQ_ROUTE_DIRCONN) {
+		if (!sec_ts_dirconn_unmask()) {       /* (PDC enable read back, or fail-closed) */
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			return false;         /* (route is NONE now: the caller polls the line) */
+		}
+	} else
+#endif
+	{
+		gic_v3_spi_unmask(irq_intid);
+	}
 	if (__atomic_load_n(&irq_pending, __ATOMIC_SEQ_CST) || __atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 		clear_wait(current_thread(), THREAD_AWAKENED);
 		return __atomic_load_n(&irq_pending, __ATOMIC_SEQ_CST) &&
@@ -350,7 +437,14 @@ sec_ts_irq_drained(void)
 	}
 	__atomic_store_n(&irq_pending, false, __ATOMIC_SEQ_CST);
 	if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
-		gic_v3_spi_unmask(irq_intid);
+#ifdef SEC_TS_HAVE_DIRCONN
+		if (irq_route == SEC_TS_IRQ_ROUTE_DIRCONN) {
+			(void)sec_ts_dirconn_unmask();  /* (enable read back, or fail-closed to NONE) */
+		} else
+#endif
+		{
+			gic_v3_spi_unmask(irq_intid);
+		}
 	}
 }
 
