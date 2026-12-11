@@ -248,6 +248,9 @@ hakios_scm_io_read(uint64_t address, uint32_t *value)
 	return 0;
 }
 
+static unsigned fake_seq, seq_scm569, seq_pdc_cfg57, seq_attach569, seq_pdc_enable57;
+static bool pdc_cfg_broken, pdc_enable_broken;    /* (readback fault injection for dirconn) */
+
 static inline int
 hakios_scm_io_write(uint64_t address, uint32_t value)
 {
@@ -257,6 +260,9 @@ hakios_scm_io_write(uint64_t address, uint32_t value)
 		return -1;
 	}
 	scm_words[at] = value;
+	if (address == 0x17c00130UL) {
+		seq_scm569 = ++fake_seq;        /* (INTID 569's spi_cfg word, bit 25) */
+	}
 	return 0;
 }
 
@@ -277,6 +283,9 @@ gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint
 	irq_attached = true;
 	irq_masked = false;
 	irq_attach_n++;
+	if (intid == 569) {
+		seq_attach569 = ++fake_seq;
+	}
 	return KERN_SUCCESS;
 }
 
@@ -344,9 +353,15 @@ irq_pdc_rd(vm_offset_t address)
 	uint32_t offset = (uint32_t)(address - IRQ_TEST_PDC_BASE);
 
 	if (offset % 4 == 0 && offset >= 0x110 && offset < 0x110 + 4 * IRQ_PDC_PINS) {
+		if (pdc_cfg_broken && (offset - 0x110) / 4 == 57) {
+			return 2u;        /* (pin 57's type never reads back LOW) */
+		}
 		return pdc_cfg[(offset - 0x110) / 4];
 	}
 	if (offset % 4 == 0 && offset >= 0x10 && offset < 0x10 + 4 * 4) {
+		if (pdc_enable_broken && (offset - 0x10) / 4 == 1) {
+			return pdc_enable[1] & ~(1u << 25);
+		}
 		return pdc_enable[(offset - 0x10) / 4];
 	}
 	pdc_elsewhere++;
@@ -361,11 +376,17 @@ irq_pdc_wr(vm_offset_t address, uint32_t value)
 	if (offset % 4 == 0 && offset >= 0x110 && offset < 0x110 + 4 * IRQ_PDC_PINS) {
 		pdc_cfg[(offset - 0x110) / 4] = value;
 		pdc_writes++;
+		if ((offset - 0x110) / 4 == 57) {
+			seq_pdc_cfg57 = ++fake_seq;
+		}
 		return;
 	}
 	if (offset % 4 == 0 && offset >= 0x10 && offset < 0x10 + 4 * 4) {
 		pdc_enable[(offset - 0x10) / 4] = value;
 		pdc_writes++;
+		if ((offset - 0x10) / 4 == 1 && (value & (1u << 25)) != 0) {
+			seq_pdc_enable57 = ++fake_seq;      /* (pin 57 enabled) */
+		}
 		return;
 	}
 	pdc_elsewhere++;
@@ -410,8 +431,8 @@ void hakios_sec_ts_quiesce(void) __attribute__((weak));
  * check of the default, polling-only build) leaves all three undefined. */
 #ifndef SEC_TS_TEST_NO_IRQ_SUPPLIES
 #define SEC_TS_IRQ_TILE         IRQ_TEST_TILE
-#define SEC_TS_PDC_BASE         IRQ_TEST_PDC_BASE
-#define SEC_TS_PDC_SPI_CFG_BASE 0x17c000f0UL
+#define SEC_TS_PDC         IRQ_TEST_PDC_BASE
+#define SEC_TS_PDC_SPI_CFG 0x17c000f0UL
 #endif
 #include "board/board.c"
 #include "board/sec_ts.c"
@@ -476,6 +497,8 @@ phone(const char *name)
 	memset(pdc_cfg, 0, sizeof(pdc_cfg));
 	memset(pdc_enable, 0, sizeof(pdc_enable));
 	pdc_writes = pdc_elsewhere = 0;
+	fake_seq = seq_scm569 = seq_pdc_cfg57 = seq_attach569 = seq_pdc_enable57 = 0;
+	pdc_cfg_broken = pdc_enable_broken = false;
 	irq_intid = 0;
 	irq_handler = NULL;
 	irq_edge = irq_masked = irq_attached = false;
@@ -873,20 +896,31 @@ an_irq_level_event_drains_and_unmasks(void)
 	return failures != 0;
 }
 
-/* dirconn, driven as the thread drives it: pin 57 configured/enabled, its SPI word set through SCM,
- * three edges raised while masked coalesce to one delivery and one wake, then drain and unmask */
+/* dirconn LEVEL_LOW coherent as the thread drives it: spi_cfg bit25 SET first, PDC pin 57 cfg
+ * whole-word 0 second, GIC level attach third, PDC enable only at unmask; three edges raised
+ * while masked coalesce to one delivery and one wake, then drain re-enables and unmasks */
 static int
 irq_edges_coalesce_to_one_wake(void)
 {
 	phone("phone-sec");
+	pdc_cfg[57] = 0xffffffffu;      /* (whole-word 0 must clear every bit, not an RMW) */
+	scm_words[16] = 1u;             /* (another SPI's bit: the SET must preserve it) */
+	pdc_enable[1] = 1u << 3;        /* (another pin's enable bit: likewise) */
 	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_DIRCONN) == 0, "the dirconn route inits");
 	CHECK(irq_attach_n == 1 && irq_intid == SEC_TS_TOUCH_INTID_DIRCONN && !irq_edge && irq_masked,
 	    "level attach of INTID %u, masked (%u attached, %u, edge %d, masked %d)", SEC_TS_TOUCH_INTID_DIRCONN,
 	    irq_attach_n, irq_intid, irq_edge, irq_masked);
-	CHECK((pdc_cfg[57] & 7u) == 2u, "pin 57 a falling edge: %#x",
-	    pdc_cfg[57]);
-	CHECK(pdc_enable[1] & (1u << 25), "pin 57 enabled: %#x", pdc_enable[1]);
-	CHECK(scm_words[16] & (1u << 25), "spi_cfg537 set through SCM: %#x", scm_words[16]); /* (INTID 569's word) */
+	CHECK(pdc_cfg[57] == 0, "pin 57 cfg whole-word LEVEL_LOW 0: %#x", pdc_cfg[57]);
+	CHECK(scm_words[16] == (1u | (1u << 25)), "spi_cfg569 bit25 set through SCM, others kept: %#x",
+	    scm_words[16]);             /* (INTID 569's word at 0x17c00130) */
+	CHECK(!(pdc_enable[1] & (1u << 25)) && (pdc_enable[1] & (1u << 3)),
+	    "pin 57 not enabled before unmask, other bit kept: %#x", pdc_enable[1]);
+	CHECK(seq_scm569 != 0 && seq_scm569 < seq_pdc_cfg57 && seq_pdc_cfg57 < seq_attach569 && seq_pdc_enable57 == 0,
+	    "order spi_cfg(%u) < PDC cfg(%u) < GIC attach(%u), enable at unmask only (%u)",
+	    seq_scm569, seq_pdc_cfg57, seq_attach569, seq_pdc_enable57);
+	CHECK(model.intr_cfg[IRQ_TEST_TILE] == 0, "no TLMM intr writes on the dirconn path: %#x",
+	    model.intr_cfg[IRQ_TEST_TILE]);
+	CHECK(logged("touch interrupt attached: INTID 569"), "dirconn success said: %s", log_text);
 	CHECK(pdc_elsewhere == 0, "%u PDC accesses outside the block", pdc_elsewhere);
 	irq_raise();
 	irq_raise();
@@ -894,11 +928,84 @@ irq_edges_coalesce_to_one_wake(void)
 	CHECK(irq_handler_n == 0 && irq_latched == 3, "three edges latched while masked (%u delivered, %u latched)",
 	    irq_handler_n, irq_latched);
 	CHECK(sec_ts_irq_wait(POLL_FALLBACK_MS) == true, "the waiter wakes");
-	CHECK(irq_handler_n == 1 && sec_ts_irq_pending(), "one delivery, pending latched (%u)", irq_handler_n);
-	CHECK(irq_masked, "masked by the handler until drained");
+	CHECK(irq_handler_n == 1 && irq_handler_count == 1 && sec_ts_irq_pending(),
+	    "one delivery, counter incremented, pending latched (%u, %u)", irq_handler_n, irq_handler_count);
+	CHECK(irq_masked && !(pdc_enable[1] & (1u << 25)), "masked by the handler: GIC and PDC enable both off");
+	CHECK(seq_pdc_enable57 > seq_attach569, "PDC enable (%u) only after GIC attach (%u)",
+	    seq_pdc_enable57, seq_attach569);
 	int_line(true);                 /* (the stack read: the line is quiet again) */
 	sec_ts_irq_drained();
 	CHECK(irq_handler_n == 1 && !sec_ts_irq_pending() && !irq_masked, "drained and unmasked, still one delivery");
+	CHECK((pdc_enable[1] & (1u << 25)) && (pdc_enable[1] & (1u << 3)),
+	    "drain re-enabled pin 57 at unmask, other bit kept: %#x", pdc_enable[1]);
+	return failures != 0;
+}
+
+/* dirconn enable lifecycle end to end: no enable at init, enable at the first unmask (drain or
+ * wait), cleared by the handler's mask and by quiesce, no TLMM intr writes anywhere on the path */
+static int
+irq_dirconn_coherent_sequence(void)
+{
+	phone("phone-sec");
+	pdc_cfg[57] = 0x77777777u;
+	pdc_enable[1] = 1u << 3;
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_DIRCONN) == 0, "the dirconn route inits");
+	CHECK(pdc_cfg[57] == 0 && (scm_words[16] & (1u << 25)), "cfg whole-word 0, spi_cfg bit25 set");
+	CHECK(!(pdc_enable[1] & (1u << 25)), "pin 57 disabled after init (enable belongs to unmask)");
+	CHECK(logged("touch interrupt attached: INTID 569, PDC pin 57, cfg 0"), "success said with INTID 569: %s",
+	    log_text);
+	sec_ts_irq_drained();           /* (the thread's first unmask after a read) */
+	CHECK((pdc_enable[1] & (1u << 25)) && (pdc_enable[1] & (1u << 3)) && !irq_masked,
+	    "unmask enabled pin 57 (GIC unmasked too, other bit kept): enable %#x, masked %d",
+	    pdc_enable[1], irq_masked);
+	CHECK(seq_pdc_enable57 > seq_attach569, "enable (%u) after attach (%u)", seq_pdc_enable57, seq_attach569);
+	irq_raise();                    /* (unmasked: delivered at once) */
+	CHECK(irq_handler_n == 1 && irq_handler_count == 1 && sec_ts_irq_pending() && irq_masked &&
+	    !(pdc_enable[1] & (1u << 25)), "handler masked GIC and cleared PDC enable, counter at 1");
+	sec_ts_irq_drained();
+	CHECK((pdc_enable[1] & (1u << 25)) && !sec_ts_irq_pending() && !irq_masked, "drain re-enabled and unmasked");
+	sec_ts_irq_quiesce();
+	CHECK(irq_masked && !(pdc_enable[1] & (1u << 25)) && !sec_ts_irq_pending(),
+	    "quiesce masked and disabled pin 57");
+	CHECK(model.intr_cfg[IRQ_TEST_TILE] == 0 && model.intr_status[IRQ_TEST_TILE] == 0,
+	    "no TLMM intr writes on the dirconn path (cfg %#x, status %#x)",
+	    model.intr_cfg[IRQ_TEST_TILE], model.intr_status[IRQ_TEST_TILE]);
+	CHECK(pdc_elsewhere == 0, "%u PDC accesses outside the block", pdc_elsewhere);
+	return failures != 0;
+}
+
+/* dirconn fail-closed on a cfg readback mismatch: spi_cfg already set (order), then no attach,
+ * route NONE, polling said -- and the PDC was never enabled */
+static int
+irq_dirconn_cfg_readback_mismatch(void)
+{
+	phone("phone-sec");
+	pdc_cfg_broken = true;
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_DIRCONN) != 0, "a cfg readback mismatch fails the init");
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_NONE && irq_attach_n == 0,
+	    "route NONE, nothing attached (route %d, %u)", (int)sec_ts_irq_route(), irq_attach_n);
+	CHECK(logged("the dirconn interrupt's PDC type would not read back: polling"),
+	    "mismatch said: %s", log_text);
+	CHECK((scm_words[16] & (1u << 25)) && seq_scm569 != 0 && seq_scm569 < seq_pdc_cfg57,
+	    "spi_cfg set before the failing cfg write: word %#x, seq %u < %u", scm_words[16], seq_scm569, seq_pdc_cfg57);
+	CHECK(!(pdc_enable[1] & (1u << 25)), "pin 57 never enabled: %#x", pdc_enable[1]);
+	return failures != 0;
+}
+
+/* dirconn fail-closed on an enable readback mismatch at unmask time: init was clean, the first
+ * wait's enable does not read back, so the route drops to NONE masked and polling */
+static int
+irq_dirconn_enable_readback_mismatch(void)
+{
+	phone("phone-sec");
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_DIRCONN) == 0, "the dirconn route inits");
+	pdc_enable_broken = true;       /* (the enable write will not read back) */
+	CHECK(sec_ts_irq_wait(POLL_MS) == false, "the waiter declines after the enable mismatch");
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_NONE && irq_masked,
+	    "route NONE, GIC masked (route %d, masked %d)", (int)sec_ts_irq_route(), irq_masked);
+	CHECK(logged("the dirconn interrupt's PDC enable would not read back: polling"),
+	    "mismatch said: %s", log_text);
+	CHECK(!(pdc_enable[1] & (1u << 25)), "PDC enable left cleared: %#x", pdc_enable[1]);
 	return failures != 0;
 }
 
@@ -1036,10 +1143,25 @@ irq_real_constants_arithmetic(void)
 	CHECK(SEC_TS_IRQ_TILE == IRQ_TEST_TILE, "the supplied tile still wins over the driver's default: %#lx",
 	    (unsigned long)SEC_TS_IRQ_TILE);
 #endif
-	CHECK(SEC_TS_SPI_CFG_BASE == 0x17c000f0UL &&
-	    SEC_TS_SPI_CFG_BASE + (((SEC_TS_TOUCH_INTID_AGGREGATOR - 32) / 32) * 4) == 0x17c00108UL,
+	CHECK(SEC_TS_SPI_CFG == 0x17c000f0UL &&
+	    SEC_TS_SPI_CFG + (((SEC_TS_TOUCH_INTID_AGGREGATOR - 32) / 32) * 4) == 0x17c00108UL,
 	    "INTID %u's spi_cfg word at the shared base: %#lx", SEC_TS_TOUCH_INTID_AGGREGATOR,
-	    (unsigned long)(SEC_TS_SPI_CFG_BASE + (((SEC_TS_TOUCH_INTID_AGGREGATOR - 32) / 32) * 4)));
+	    (unsigned long)(SEC_TS_SPI_CFG + (((SEC_TS_TOUCH_INTID_AGGREGATOR - 32) / 32) * 4)));
+#ifdef SEC_TS_TEST_NO_IRQ_SUPPLIES
+	CHECK(SEC_TS_PDC == 0xb220000UL && SEC_TS_PDC_SPI_CFG == SEC_TS_SPI_CFG,
+	    "the driver's default PDC and shared spi_cfg: %#lx, %#lx",
+	    (unsigned long)SEC_TS_PDC, (unsigned long)SEC_TS_PDC_SPI_CFG);
+	CHECK(SEC_TS_PDC + 0x110UL + 4UL * 57 == 0xb2201f4UL && SEC_TS_PDC + 0x10UL + 4UL == 0xb220014UL,
+	    "PDC pin 57 cfg/enable words: %#lx, %#lx",
+	    (unsigned long)(SEC_TS_PDC + 0x110UL + 4UL * 57), (unsigned long)(SEC_TS_PDC + 0x10UL + 4UL));
+#else
+	CHECK(SEC_TS_PDC == IRQ_TEST_PDC_BASE && SEC_TS_PDC_SPI_CFG == 0x17c000f0UL,
+	    "the supplied PDC/spi_cfg still win over the driver's defaults: %#lx, %#lx",
+	    (unsigned long)SEC_TS_PDC, (unsigned long)SEC_TS_PDC_SPI_CFG);
+#endif
+	CHECK(SEC_TS_PDC_SPI_CFG + (((SEC_TS_TOUCH_INTID_DIRCONN - 32) / 32) * 4) == 0x17c00130UL,
+	    "INTID %u's spi_cfg word (bit 25) at the shared base: %#lx", SEC_TS_TOUCH_INTID_DIRCONN,
+	    (unsigned long)(SEC_TS_PDC_SPI_CFG + (((SEC_TS_TOUCH_INTID_DIRCONN - 32) / 32) * 4)));
 	return failures != 0;
 }
 
@@ -1077,6 +1199,9 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "irq_none_is_pure_polling", irq_none_is_pure_polling },
 	{ "an_irq_level_event_drains_and_unmasks", an_irq_level_event_drains_and_unmasks },
 	{ "irq_edges_coalesce_to_one_wake", irq_edges_coalesce_to_one_wake },
+	{ "irq_dirconn_coherent_sequence", irq_dirconn_coherent_sequence },
+	{ "irq_dirconn_cfg_readback_mismatch", irq_dirconn_cfg_readback_mismatch },
+	{ "irq_dirconn_enable_readback_mismatch", irq_dirconn_enable_readback_mismatch },
 	{ "irq_quiesce_with_pending_posts_nothing", irq_quiesce_with_pending_posts_nothing },
 	{ "irq_double_init_rejected", irq_double_init_rejected },
 	{ "touch_irq_absent_defaults_to_none", touch_irq_absent_defaults_to_none },
