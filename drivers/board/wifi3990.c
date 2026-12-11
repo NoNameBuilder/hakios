@@ -1,0 +1,528 @@
+/*
+ * A WCN3990 on SNOC brought to "firmware ready" (board/wifi3990.h): the exchange of
+ * tmp/wifi3990/wifi3990_skeleton.c, in this tree's idiom -- error strings out (board/
+ * panel_s6e3fa9.c), the QMI helpers of sys/board/qmi.h driven as board/wlfw.c drives them
+ * (ask(), the handlers, the waits), the regulators of board/regulator.h voted by name.
+ *
+ * The order, as the skeleton proved it against recording fakes: rails in board order and the
+ * XO clock, then the modem's transport (board/mpss.c's hakios_mpss_qrtr(), NULL until the
+ * modem link is up) and the WLFW lookup (0x45, version 1, instance 0), indications registered
+ * (0x20), host capabilities (0x34), the MSA regions asked for (0x2D) and checked against the
+ * board's region before the hypervisor is handed it, MSA ready asked (0x2E), capabilities
+ * (0x24, whose board id -- or 0xff when it gives none, board/wlfw.c's fallback -- names the
+ * board data), the "MSA ready" indication waited for (0x2B), the board data down in pieces
+ * (0x25, board/wlfw.c's send_file chunking), and "firmware ready" (0x21). Rollback is the
+ * exact reverse: transport released, XO off, rails off in reverse, a rail whose vote failed
+ * with its address already set (*asked, board/regulator.h) withdrawn first, as it may be in
+ * force.
+ *
+ * Not wired here, honestly: the XO clock and the hypervisor assignment have no call in this
+ * tree to make, so they are the weak hooks of board/wifi3990.h, defaulting to "xo not wired"
+ * / "hyp assign not wired" -- until whoever has that mechanism overrides them, on() stops at
+ * the XO and rolls the rails back. No SMC and no clock register are written here to invent
+ * the difference.
+ *
+ * The rails are the board's three named supplies (board->wifi.supply[0..2]: vdd-cx-mx, the
+ * 1.8 V, the 1.3 V) at 752, 1800 and 1304 mV -- the a71 stock's numbers; ath10k asks 800 mV
+ * for cx-mx and the discrepancy is not resolved here. The fourth rail, the 3.3 V channel at
+ * 3312 mV, board.h does not name (only three rails are recorded): its name is the build-time
+ * WIFI3990_RAIL_33_NAME below, DOC-SILENT, and NULL -- the default -- refuses before any vote.
+ *
+ * The message descriptions are ath10k's (tools/mk-wlfw3990.sh, at build time); without them
+ * this compiles to the refusal below, board/wlfw.c's pattern.
+ */
+#include <kern/clock.h>
+#include <libkern/libkern.h>
+#include <sys/board/input.h>
+#include <sys/board/qmi.h>
+
+#include "board.h"
+#include "regulator.h"
+#include "wifi3990.h"
+
+#if !__has_include("wlfw_wcn3990.h")
+
+const char *
+hakios_wifi3990_on(void)
+{
+	return "the exchange is not built in: ath10k's message descriptions were not there when this kernel was built "
+	    "(tools/mk-wlfw3990.sh, then build again)";
+}
+
+const char *
+hakios_wifi3990_off(void)
+{
+	return NULL;
+}
+
+void
+hakios_wifi3990_quiesce(void)
+{
+}
+
+const char *
+hakios_wifi3990_xo_enable(void)
+{
+	return "xo not wired";
+}
+
+void
+hakios_wifi3990_xo_disable(void)
+{
+}
+
+const char *
+hakios_wifi3990_hyp_assign(__unused uint64_t address, __unused uint32_t size)
+{
+	return "hyp assign not wired";
+}
+
+const uint8_t *
+hakios_wifi3990_bdf(const char *name, uint64_t *size)
+{
+	return hakios_wifi_file(name, size);
+}
+
+#else
+
+#define HAKIOS_QMI_NO_KERNEL_CONNECT
+#include "wlfw_wcn3990.h"
+
+/*
+ * The 3.3 V rail's RPMh name, which board.h does not record (three rails only, DOC-SILENT
+ * above). A build that knows it passes -DWIFI3990_RAIL_33_NAME='"the name"'; NULL refuses
+ * before any vote, call-free.
+ */
+#ifndef WIFI3990_RAIL_33_NAME
+#define WIFI3990_RAIL_33_NAME	NULL
+#endif
+
+#define TIMEOUT_MS	10000	/* a request's answer, and each indication's wait (board/wlfw.c's 10 s) */
+#define BDF_TYPE_ELF	0	/* ATH11K_QMI_BDF_TYPE_ELF: ath10k itself leaves bdf_type unset, the same 0 */
+#define CLIENT_ID	0x4b4e454cu	/* ath10k qmi.c's ATH10K_QMI_CLIENT_ID */
+
+/* the modem's QRTR (board/mpss.c): NULL until the modem link is up */
+extern const struct hakios_qrtr_ops *hakios_mpss_qrtr(void);
+
+static const char *const rail33_name = WIFI3990_RAIL_33_NAME;	/* NULL until a build names it */
+
+/* cx-mx at the a71 stock's 752 mV, not ath10k's 800 (this file's head) */
+static const uint32_t rail_mv[4] = { 752, 1800, 1304, 3312 };
+static const char *const rail_problem[4] = {
+	"vdd-cx-mx could not be switched on", "the 1.8 V rail could not be switched on",
+	"the 1.3 V rail could not be switched on", "the 3.3 V rail could not be switched on",
+};
+
+/* ---- the hooks, defaulting to not wired (board/lx.c's weak pattern; this file's head) ---------- */
+
+__attribute__((weak)) const char *
+hakios_wifi3990_xo_enable(void)
+{
+	return "xo not wired";
+}
+
+__attribute__((weak)) void
+hakios_wifi3990_xo_disable(void)
+{
+}
+
+__attribute__((weak)) const char *
+hakios_wifi3990_hyp_assign(__unused uint64_t address, __unused uint32_t size)
+{
+	return "hyp assign not wired";
+}
+
+__attribute__((weak)) const uint8_t *
+hakios_wifi3990_bdf(const char *name, uint64_t *size)
+{
+	return hakios_wifi_file(name, size);	/* board/wifi.c: a file of fw/ in the small image, in place */
+}
+
+/* ---- state -------------------------------------------------------------------------------------- */
+
+static enum { RADIO_OFF, RADIO_ON } radio_state = RADIO_OFF;
+static bool leaving, xo_on, handle_open;
+static volatile bool server_seen, server_gone, msa_ready_seen, fw_ready_seen;
+static const struct hakios_board *radio_board;	/* the board last asked to be turned on */
+static uint32_t asked[4];				/* RPMh addresses, board/regulator.h */
+static struct qmi_handle handle;
+
+static bool
+is_leaving(void)
+{
+	return __atomic_load_n(&leaving, __ATOMIC_SEQ_CST);
+}
+
+/* the rails' names: the board's three, then the build's fourth (this file's head) */
+static const char *
+rail_name(const struct hakios_board *board, unsigned index)
+{
+	return index < 3 ? board->wifi.supply[index] : rail33_name;
+}
+
+/*
+ * What a board must say for this radio, checked before anything is touched: a rail that is
+ * not named (an empty supply name, board/board.h's "not said"; the 3.3 V name NULL) is
+ * refused as it stands, not guessed at.
+ */
+static const char *
+radio_validate(const struct hakios_board *board)
+{
+	if (board == NULL) {
+		return "no board is described";
+	}
+	if (board->wifi.radio_model != 2) {
+		return "this board has no WCN3990 on SNOC";
+	}
+	if (board->wifi.msa_memory == 0 || board->wifi.msa_memory_size == 0) {
+		return "no MSA region is described for the WCN3990";
+	}
+	for (unsigned i = 0; i < 3; i++) {
+		if (board->wifi.supply[i][0] == '\0') {
+			return "a named Wi-Fi rail is not said";
+		}
+	}
+	if (rail33_name == NULL || rail33_name[0] == '\0') {
+		return "the 3.3 V rail's name is not said";
+	}
+	if (board->wifi.board_data == NULL || board->wifi.board_data[0] == '\0') {
+		return "no board data file is named";
+	}
+	return NULL;
+}
+
+/*
+ * The firmware's MSA regions must lie inside the board's region (the skeleton's check, as
+ * icnss does it): counted, sized, and whole. Checked before the hypervisor is handed the
+ * region, so a region outside never reaches it.
+ */
+static bool
+regions_inside(uint64_t base, uint32_t size, const struct wlfw_memory_region_info_s_v01 *region, uint32_t count)
+{
+	uint64_t end = base + size;
+
+	if (region == NULL || size == 0 || end < base || count == 0 || count > QMI_WLFW_MAX_MEM_REG_V01) {
+		return false;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		if (region[i].size == 0 || region[i].region_addr < base || region[i].region_addr + region[i].size < region[i].region_addr ||
+		    region[i].region_addr + region[i].size > end) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* ---- the QMI exchange, board/wlfw.c's shape without its log -------------------------------------- */
+
+static int
+radio_new_server(struct qmi_handle *qmi, struct qmi_service *service)
+{
+	int error = hakios_qmi_connect(qmi->sock, service->node, service->port);
+
+	server_seen = error == 0;
+	return error;
+}
+
+static void
+radio_del_server(__unused struct qmi_handle *qmi, __unused struct qmi_service *service)
+{
+	server_gone = true;
+}
+
+static void
+radio_msa_ready(__unused struct qmi_handle *qmi, __unused struct sockaddr_qrtr *sq, __unused struct qmi_txn *txn,
+    __unused const void *decoded)
+{
+	msa_ready_seen = true;
+}
+
+static void
+radio_fw_ready(__unused struct qmi_handle *qmi, __unused struct sockaddr_qrtr *sq, __unused struct qmi_txn *txn,
+    __unused const void *decoded)
+{
+	fw_ready_seen = true;
+}
+
+static const struct qmi_ops radio_ops = { .new_server = radio_new_server, .del_server = radio_del_server };
+static const struct qmi_msg_handler radio_handlers[] = {
+	{ QMI_INDICATION, QMI_WLFW_MSA_READY_IND_V01, wlfw_msa_ready_ind_msg_v01_ei,
+	  sizeof(struct wlfw_msa_ready_ind_msg_v01), radio_msa_ready },
+	{ QMI_INDICATION, QMI_WLFW_FW_READY_IND_V01, wlfw_fw_ready_ind_msg_v01_ei,
+	  sizeof(struct wlfw_fw_ready_ind_msg_v01), radio_fw_ready },
+	{ 0 },
+};
+
+/*
+ * One request and its reply, board/wlfw.c's ask() reduced to its answer: the reply is preset
+ * to failure (a reply without its result is not success, its field zeroed by the caller), and
+ * true means the firmware said success. Whoever asks says what refusing it means.
+ */
+static bool
+ask(int message, size_t largest, const struct qmi_elem_info *request_ei, const void *request,
+    const struct qmi_elem_info *reply_ei, void *reply)
+{
+	struct qmi_response_type_v01 *result = reply;
+	struct qmi_txn txn;
+	int ret;
+
+	result->result = QMI_RESULT_FAILURE_V01;
+	result->error = QMI_ERR_MALFORMED_MSG_V01;
+	ret = qmi_txn_init(&handle, &txn, reply_ei, reply);
+	if (ret >= 0) {
+		ret = qmi_send_request(&handle, NULL, &txn, message, largest, request_ei, request);
+		if (ret < 0) {
+			qmi_txn_cancel(&txn);
+		} else {
+			ret = hakios_qmi_txn_wait_ms(&txn, TIMEOUT_MS);
+		}
+	}
+	return ret >= 0 && result->result == QMI_RESULT_SUCCESS_V01;
+}
+
+static bool
+wait_seen(volatile bool *seen, uint32_t unites)
+{
+	for (uint32_t i = 0; i < unites && !*seen && !server_gone; i++) {
+		delay_for_interval(1, NSEC_PER_MSEC);
+	}
+	return *seen;
+}
+
+/*
+ * The board data in pieces, board/wlfw.c's send_file chunking (down to "what is left" as the
+ * total, one structure reused): the bytes are the provider hook's (board/wifi3990.h), the
+ * file the board names. NULL: what went wrong.
+ */
+static const char *
+send_board_data(uint32_t board_id)
+{
+	static struct wlfw_bdf_download_req_msg_v01 request;
+	struct wlfw_bdf_download_resp_msg_v01 reply;
+	const uint8_t *data;
+	uint64_t size = 0;
+	uint32_t left;
+
+	data = hakios_wifi3990_bdf(radio_board->wifi.board_data, &size);
+	if (data == NULL || size < 4 || size > 256 * 1024) {
+		return "the board data is not in the small image";
+	}
+	bzero(&request, sizeof(request));
+	for (left = (uint32_t)size; left > 0; request.seg_id++) {
+		request.valid = 1;
+		request.file_id_valid = 1;
+		request.file_id = (enum wlfw_cal_temp_id_enum_v01)board_id;
+		request.total_size_valid = 1;
+		request.total_size = left;
+		request.seg_id_valid = 1;
+		request.data_valid = 1;
+		request.bdf_type = BDF_TYPE_ELF;
+		request.bdf_type_valid = 1;
+		request.end_valid = 1;
+		request.end = left <= QMI_WLFW_MAX_DATA_SIZE_V01;
+		request.data_len = request.end ? left : QMI_WLFW_MAX_DATA_SIZE_V01;
+		memcpy(request.data, data, request.data_len);
+		bzero(&reply, sizeof(reply));
+		if (!ask(QMI_WLFW_BDF_DOWNLOAD_REQ_V01, WLFW_BDF_DOWNLOAD_REQ_MSG_V01_MAX_MSG_LEN,
+		    wlfw_bdf_download_req_msg_v01_ei, &request, wlfw_bdf_download_resp_msg_v01_ei, &reply)) {
+			return "the board data was refused";
+		}
+		left -= request.data_len;
+		data += request.data_len;
+	}
+	return NULL;
+}
+
+/* the transport released, the XO off, the rails in reverse -- one way back, used by all */
+static void
+radio_rollback(void)
+{
+	if (handle_open) {
+		qmi_handle_release(&handle);
+		handle_open = false;
+	}
+	if (xo_on) {
+		hakios_wifi3990_xo_disable();
+		xo_on = false;
+	}
+	for (unsigned i = 4; i > 0; i--) {
+		hakios_regulator_off(rail_name(radio_board, i - 1), &asked[i - 1], is_leaving());
+	}
+	radio_state = RADIO_OFF;
+}
+
+const char *
+hakios_wifi3990_on(void)
+{
+	const struct hakios_board *board = hakios_board();
+	const struct hakios_qrtr_ops *transport;
+	struct wlfw_ind_register_req_msg_v01 indications;
+	struct wlfw_ind_register_resp_msg_v01 indications_reply;
+	struct wlfw_host_cap_req_msg_v01 host;
+	struct wlfw_host_cap_resp_msg_v01 host_reply;
+	struct wlfw_msa_info_req_msg_v01 msa_ask;
+	struct wlfw_msa_info_resp_msg_v01 msa;
+	struct wlfw_msa_ready_req_msg_v01 ready;
+	struct wlfw_msa_ready_resp_msg_v01 ready_reply;
+	struct wlfw_cap_req_msg_v01 what = { 0 };
+	struct wlfw_cap_resp_msg_v01 target;
+	const char *problem;
+	uint32_t board_id;
+	int ret;
+
+	if (radio_state != RADIO_OFF) {
+		return "the WCN3990 is already on";	/* (nothing touched) */
+	}
+	problem = radio_validate(board);
+	if (problem != NULL) {
+		return problem;				/* refuse before any vote */
+	}
+	radio_board = board;
+	bzero(asked, sizeof(asked));
+	server_seen = server_gone = msa_ready_seen = fw_ready_seen = false;
+	xo_on = handle_open = false;
+
+	for (unsigned i = 0; i < 4; i++) {
+		if (!hakios_regulator_on(rail_name(board, i), rail_mv[i], &asked[i], is_leaving())) {
+			if (asked[i] != 0) {	/* set before the send: may be in force */
+				hakios_regulator_off(rail_name(board, i), &asked[i], is_leaving());
+			}
+			radio_rollback();
+			return rail_problem[i];
+		}
+	}
+	problem = hakios_wifi3990_xo_enable();
+	if (problem != NULL) {
+		radio_rollback();
+		return problem;
+	}
+	xo_on = true;
+
+	transport = hakios_mpss_qrtr();
+	if (transport == NULL) {
+		radio_rollback();
+		return "the modem transport is not up";
+	}
+	ret = hakios_qmi_handle_init_transport(&handle, 8192, &radio_ops, radio_handlers, transport);
+	if (ret < 0) {
+		radio_rollback();
+		return "no handle on the modem transport";
+	}
+	handle_open = true;
+	ret = qmi_add_lookup(&handle, WLFW_SERVICE_ID_V01, WLFW_SERVICE_VERS_V01, 0);
+	if (ret < 0 || !wait_seen(&server_seen, 3000)) {
+		radio_rollback();
+		return "the WLFW service did not appear";
+	}
+
+	bzero(&indications, sizeof(indications));
+	bzero(&indications_reply, sizeof(indications_reply));
+	indications.client_id_valid = 1;
+	indications.client_id = CLIENT_ID;
+	indications.fw_ready_enable_valid = 1;
+	indications.fw_ready_enable = 1;
+	indications.msa_ready_enable_valid = 1;
+	indications.msa_ready_enable = 1;
+	indications.fw_init_done_enable_valid = 1;
+	indications.fw_init_done_enable = 1;
+	if (!ask(QMI_WLFW_IND_REGISTER_REQ_V01, WLFW_IND_REGISTER_REQ_MSG_V01_MAX_MSG_LEN, wlfw_ind_register_req_msg_v01_ei,
+	    &indications, wlfw_ind_register_resp_msg_v01_ei, &indications_reply)) {
+		radio_rollback();
+		return "the indications could not be registered";
+	}
+
+	bzero(&host, sizeof(host));
+	bzero(&host_reply, sizeof(host_reply));
+	host.bdf_support_valid = 1;
+	host.bdf_support = 1;
+	host.mem_cfg_mode_valid = 1;
+	host.mem_cfg_mode = 0;
+	if (!ask(QMI_WLFW_HOST_CAP_REQ_V01, WLFW_HOST_CAP_REQ_MSG_V01_MAX_MSG_LEN, wlfw_host_cap_req_msg_v01_ei, &host,
+	    wlfw_host_cap_resp_msg_v01_ei, &host_reply)) {
+		radio_rollback();
+		return "the host capabilities were refused";
+	}
+
+	bzero(&msa_ask, sizeof(msa_ask));
+	bzero(&msa, sizeof(msa));
+	msa_ask.msa_addr = board->wifi.msa_memory;
+	msa_ask.size = board->wifi.msa_memory_size;
+	if (!ask(QMI_WLFW_MSA_INFO_REQ_V01, WLFW_MSA_INFO_REQ_MSG_V01_MAX_MSG_LEN, wlfw_msa_info_req_msg_v01_ei, &msa_ask,
+	    wlfw_msa_info_resp_msg_v01_ei, &msa)) {
+		radio_rollback();
+		return "the MSA regions were refused";
+	}
+	if (!regions_inside(board->wifi.msa_memory, board->wifi.msa_memory_size, msa.mem_region_info, msa.mem_region_info_len)) {
+		radio_rollback();
+		return "the firmware's MSA regions are outside the board's region";
+	}
+
+	problem = hakios_wifi3990_hyp_assign(board->wifi.msa_memory, board->wifi.msa_memory_size);
+	if (problem != NULL) {
+		radio_rollback();
+		return problem;
+	}
+
+	bzero(&ready, sizeof(ready));
+	bzero(&ready_reply, sizeof(ready_reply));
+	if (!ask(QMI_WLFW_MSA_READY_REQ_V01, WLFW_MSA_READY_REQ_MSG_V01_MAX_MSG_LEN, wlfw_msa_ready_req_msg_v01_ei, &ready,
+	    wlfw_msa_ready_resp_msg_v01_ei, &ready_reply)) {
+		radio_rollback();
+		return "MSA ready was refused";
+	}
+
+	bzero(&target, sizeof(target));
+	if (!ask(QMI_WLFW_CAP_REQ_V01, WLFW_CAP_REQ_MSG_V01_MAX_MSG_LEN, wlfw_cap_req_msg_v01_ei, &what,
+	    wlfw_cap_resp_msg_v01_ei, &target)) {
+		radio_rollback();
+		return "the capabilities were refused";
+	}
+	board_id = target.board_info_valid ? target.board_info.board_id : 0xff;	/* board/wlfw.c's fallback */
+
+	if (!wait_seen(&msa_ready_seen, TIMEOUT_MS)) {
+		radio_rollback();
+		return "no MSA ready indication";
+	}
+	problem = send_board_data(board_id);
+	if (problem != NULL) {
+		radio_rollback();
+		return problem;
+	}
+	if (!wait_seen(&fw_ready_seen, TIMEOUT_MS)) {
+		radio_rollback();
+		return "no firmware ready indication";
+	}
+	radio_state = RADIO_ON;
+	return NULL;
+}
+
+const char *
+hakios_wifi3990_off(void)
+{
+	if (radio_state == RADIO_OFF) {
+		return NULL;	/* (idempotent: nothing touched) */
+	}
+	radio_rollback();
+	return NULL;
+}
+
+void
+hakios_wifi3990_quiesce(void)
+{
+	__atomic_store_n(&leaving, true, __ATOMIC_SEQ_CST);
+	if (radio_state == RADIO_OFF) {
+		return;
+	}
+	/* no send, no wait, no transport release here (board/wifi3990.h): the XO off and the
+	 * rails withdrawn without RPMh's lock */
+	if (xo_on) {
+		hakios_wifi3990_xo_disable();
+		xo_on = false;
+	}
+	for (unsigned i = 4; i > 0; i--) {
+		hakios_regulator_off(rail_name(radio_board, i - 1), &asked[i - 1], true);
+	}
+	radio_state = RADIO_OFF;
+}
+
+#endif
