@@ -81,7 +81,7 @@ class Sandbox(unittest.TestCase):
     def build(self, *more):
         code, said = self.tool('build', '--board', 'zeta', '--defconfig', str(self.dir / 'test_defconfig'), '--kernel',
                                str(self.dir / 'kernel'), '--loader', str(self.dir / 'loader.efi'), '--out', str(self.out),
-                               '--uefi', str(self.dir / 'uefi'), *more)
+                               '--allow-placeholder-loader', '--uefi', str(self.dir / 'uefi'), *more)
         self.assertEqual(code, 0, said)
         return said
 
@@ -159,7 +159,8 @@ class Build(Sandbox):
 
     def test_one_image_for_each_run_of_a_phone(self):
         code, said = self.tool('build', '--board', 'zeta', '--kernel', str(self.dir / 'kernel'), '--loader',
-                               str(self.dir / 'loader.efi'), '--out', str(self.out), '--uefi', str(self.dir / 'uefi'), '--every-run')
+                               str(self.dir / 'loader.efi'), '--out', str(self.out), '--uefi', str(self.dir / 'uefi'),
+                               '--allow-placeholder-loader', '--every-run')
         self.assertEqual(code, 0, said)
         runs = sorted(p.name.removesuffix('_defconfig') for p in image.defconfig.CONFIGS.glob('phone_*_defconfig'))
         self.assertGreater(len(runs), 3)
@@ -191,6 +192,15 @@ class Build(Sandbox):
         code, _ = self.tool('build', '--board', 'zeta', '--kernel', str(self.dir / 'kernel'), '--loader', str(self.dir / 'loader.efi'),
                             '--out', str(self.out))
         self.assertIn('does not know zeta', str(code), 'another board whose name begins with it is not it')
+
+    def test_a_placeholder_loader_is_not_packed_without_saying_so(self):
+        # LOADER carries hakios-placeholder: only --allow-placeholder-loader (a publishable image) packs it
+        code, _ = self.tool('build', '--board', 'zeta', '--kernel', str(self.dir / 'kernel'), '--loader',
+                            str(self.dir / 'loader.efi'), '--out', str(self.out))
+        self.assertIn('placeholder identity', str(code))
+        self.assertIn('--allow-placeholder-loader', str(code))
+        self.assertFalse(self.out.exists(), 'nothing made')
+        self.assertIn('identity placeholder', self.build())
 
     def test_a_kernel_that_does_not_know_the_phone_is_not_taken(self):
         (self.dir / 'kernel').write_bytes(KERNEL.replace(b'\0zeta\0', b'\0emulator\0'))
