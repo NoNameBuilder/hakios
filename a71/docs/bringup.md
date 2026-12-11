@@ -20,16 +20,23 @@ SupportedFrameInfo count1/{1,1} committed hakios `540a7061` /
 devices `47602022` (`tmp/framefix/`, `tmp/frameR1/`). MIG fix
 `ipc_kmsg` OOL expansion +38/-1 built scratch-only (`tmp/migfix2/` on
 `23bcd67`; combined `tmp/kall/` kernel `fabd510c...`, evidence PASS
-a-d, NOT committed to xnu main). Boot partition NOW: cand72
-`4c5000fa...` flashed exact-sha, not yet booted by user at last check
-(slack72 == slack71 `02254c07...`). Host-only candidates NOT flashed
-(each needs user exact-sha go): cand72cheap `cc16004e...`
-(`apfs_cheap=0` cmdline append only; token `tmp/cheaparg/`, audit
-`tmp/apfslock/`), cand73 `0f9f3876...` (MIG kernel), cand74
-`87763ddc...` (framefix kernel `e5a1ee51...`), cand75all packing at
-brief, image `d0b041ce...` appeared host-only during this edit with
-verify PASS (not flashed). Mu-Silicium/UEFI-PC: user-tested black
-screen, track dropped. Linux mainline prep cancelled (user own test
+a-d, NOT committed to xnu main). Boot partition NOW: cand76
+`d8566f0c...` flashed exact-sha and BOOTED (user manual 2+min test;
+boot proven by `tmp/cand76applog/`
+readback, slack76 `abe371ae...`). Fresh parse
+(`tmp/cand76applog/parse76.txt`): init PASSED stall window
+(`32 applications waiting` fresh), `hello from launchd.1` fresh, then
+namespace7 FRESH panic `could not set up inheritance port`;
+INHERITDIAG 0 raw despite guaranteed capture + MIG kall kernel;
+HUNG fresh = post-panic snapshot (heartbeat unproven); no
+`spawned`/`opened by` (launchd dies pre-spawn, applog tokens
+untested). Earlier host-only candidates unchanged: cand72cheap
+`cc16004e...` (`apfs_cheap=0` cmdline append only; token
+`tmp/cheaparg/`, audit `tmp/apfslock/`), cand73 `0f9f3876...` (MIG
+kernel), cand74 `87763ddc...` (framefix kernel `e5a1ee51...`),
+cand75all `d0b041ce...` (verify PASS, not flashed itself; cand76 =
+cand75all kernel/loader + applog cmdline append). Mu-Silicium/UEFI-PC:
+user-tested black screen, track dropped. Linux mainline prep cancelled (user own test
 failed; do not revive). History: Cand67 built host-only PASS
 (`tmp/cand67/boot-phoenix67.img`, sha `fc565f744ffe...`, 9052160 B; kernel
 `fb9dd825...` from hakios `aceada23` + xnu `ed4ee3b` + surface try-lock
@@ -63,8 +70,21 @@ header gen in `kernel/build.sh` from pinned 6.12.119 tarball (sha
 31443 B sha `3bb39db8...` not committed; `WIFI_WCN3990` default y but unset
 in bringup/qemu, no `drivers.c` call/bootarg; tests wifi3990 16/16,
 platform 7/7, kconfig OK; device call still blocked on readbacks/blobs.
+Bdapt committed: bdwlan variant-by-board_id (CAP resp
+`wifi3990.c:508`) + generic fallback + `build.sh` gate, hakios
+`63c9071b` / devices `5b2aa945`; wifi tests 17/17, NO kernel build
+yet (`tmp/bdadapt/`). Firmware host (`tmp/fwpull/`): `bdwlan.bin`,
+`wlanmdsp.mbn`, `a615_zap.*`; GMU/SQE ABSENT from `firmware_mnt`
+listing (gmuwhere running at brief time); zapadapt scratch patch
+`tmp/zapadapt/` NOT applied. Wifigaps (`tmp/wifigaps/`): ranked #1
+modem MSS transport absent (mssport design running), rail cmd-db
+addrs device-only (one dump closes all), rfclka/XO stock optional,
+MSA `secure_flag` gap. Panelplan (`tmp/panelplan/`): LCDB TWRP
+readback = true-hardware vs RPMh sysfs cached-request-only; fill
+matrix lab/ibb ec46+ec10+decoded+no-consumer, l13 never on TWRP
+evidence alone, l18 conditional; lcdbprobe design running.
 Git heads snapshot at writing (2026-12-11, verified before edit):
-hakios `540a7061`, devices `47602022` (plus this docs commit), xnu
+hakios `63c9071b`, devices `5b2aa945` (plus this docs commit), xnu
 `800c627d`; all clean before edit. `make test` exit 0, 207 sections
 (`tmp/maketest8/`). Mirror 1504 identical (`tmp/mirrorrecount/`).
 Hardware values come from `hardware-baseline.md`; **UNKNOWN** means the
@@ -149,13 +169,17 @@ audits found no reliable value. Test results cite host logs in
   ready if needed (runbook section 5(c)/6). Still not device-proven.
 
 ### Next host step
-Boot partition holds cand72 `4c5000fa...` (flashed exact-sha, not yet
-booted by user at last check: slack72 == slack71 `02254c07...`).
-Discriminators in order (parse53, fresh only): fresh slack writes,
-init past audio (`32 applications waiting`), launchd hello/exec,
-INHERITDIAG in ring if `mach_ports_register3` executes (guaranteed
-capture xnu `23bcd67` + heartbeat `800c627d`), no second screen,
-presenter `opened by:`. Cand72cheap/cand73/cand74/cand75all are
+Boot partition holds cand76 `d8566f0c...` (flashed exact-sha, BOOTED
+user manual 2+min; fresh slack76 `abe371ae...`,
+`tmp/cand76applog/parse76.txt`). Init PASSED stall window and
+launchd hello fresh; failure now namespace7 inheritance-port panic
+pre-spawn, INHERITDIAG 0 raw, HUNG fresh post-panic (heartbeat
+unproven), no `spawned`/`opened by`. Next: diag77 patch design ready
+in scratch `tmp/cand77diag/` (24 lines ENTERDIAG/MIGDIAG/REPLYDIAG/
+hung-note heartbeat, apply-check PASS, NOT applied to trees;
+tentative kernel build prep running `tmp/cand77build/` at write
+time, not done); diagzero audit `tmp/diagzero/` running at write
+time (no verdict yet). Cand72cheap/cand73/cand74/cand75all remain
 host-only, NOT flashed; each needs user exact-sha go. No device run
 by assistant.
 
@@ -442,8 +466,8 @@ readbacks pass, and SNOC schema keys land.
 ## Candidate lineage
 
 Images in `/home/signalss/a71/tmp/work/` (`boot-phoenixNN.img`) and
-per-candidate scratch dirs. Cand72 flashed exact-sha, now on boot
-partition (not yet booted at last check). Cand72cheap/cand73/cand74/
+per-candidate scratch dirs. Cand76 flashed exact-sha, now on boot
+partition and BOOTED (user manual 2+min). Cand72cheap/cand73/cand74/
 cand75all host-only, NOT flashed (each needs user exact-sha go).
 
 | Cand | sha256 (prefix) | Delta |
@@ -462,6 +486,7 @@ cand75all host-only, NOT flashed (each needs user exact-sha go).
 | cand73 | `0f9f3876` | MIG scratch kernel `ae381271...` only vs cand71 (xnu `23bcd67` diagmirror + `ipc_kmsg` OOL expansion +38/-1, `tmp/migfix2/`, NOT committed to xnu main); loader/cmdline cand71. Host-only, NOT flashed. |
 | cand74 | `87763ddc` | Framefix kernel only vs cand72: kernel `e5a1ee51...` (hakios `540a7061` selector74 count1/{1,1} + xnu `23bcd67`); loader/cmdline cand72. Host-only, NOT flashed. |
 | cand75all | `d0b041ce` | Packing at task brief; kall 4-fix kernel `fabd510c...` (xnu `800c627d` heartbeat + diagmirror + framefix + MIG scratch-only, evidence PASS a-d in `tmp/kall/`, MIG NOT committed to xnu main) vs cand72 kernel only; image appeared host-only during this edit, verify PASS. NOT flashed. |
+| cand76 | `d8566f0c` | Cand75all kernel/loader + applog cmdline append (`applog_name=backboardd exec_log=backboardd`, verify PASS `tmp/cand76applog/`); flashed exact-sha, BOOTED user manual 2+min. Fresh slack76 `abe371ae...`: init PASSED stall, hello from launchd.1 fresh, ns7 panic inheritance port, INHERITDIAG 0 raw, HUNG post-panic (heartbeat unproven), no spawned/opened-by. |
 
 ## Sources
 
@@ -491,4 +516,7 @@ superseded), `tmp/maketest2/docs-check.log`, `tmp/maketest3/make-test.log`
 `tmp/cand73/runbook-cand73.txt`, `tmp/cand74/runbook-cand74.txt`,
 `tmp/cand75all/runbook-cand75all.txt`, `tmp/watchdog/report.md`,
 `tmp/panelsupply2/report.md`, `tmp/rfclka/report.md`, `tmp/wifiblock/report.md`,
-`tmp/psciwarn/report.md`, `tmp/core0/report.md`, `tmp/touchready/`.
+`tmp/psciwarn/report.md`, `tmp/core0/report.md`, `tmp/touchready/`,
+`tmp/cand76applog/parse76.txt`, `tmp/cand77diag/report.md`,
+`tmp/bdadapt/report.md`, `tmp/fwpull/`, `tmp/zapadapt/report.md`,
+`tmp/wifigaps/report.md`, `tmp/panelplan/report.md`.
