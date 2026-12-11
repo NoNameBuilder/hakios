@@ -70,6 +70,9 @@ hakios_wifi3990_xo_enable(void)
 	if (xo_address == 0) {
 		return "the rfclka1 clock is not in the command database";
 	}
+	if ((xo_address >> 16 & 0xf) != 4) {	/* a VRM clock, as board/regulator.c checks */
+		return "rfclka1 is not a VRM clock";
+	}
 	xo_on = true;	/* before the send: a vote only not answered may be in force */
 	problem = xo_write(1);
 	return problem;

@@ -11,8 +11,8 @@
  * What is tested: the on order verbatim (rails at their millivolts, XO, lookup 0x45/1/0,
  * 0x20, 0x34, 0x2D, hyp, 0x2E, 0x24, 0x2B waited for, 0x25 in pieces, 0x21) and the off order
  * (the hyp release when assigned, transport, XO, rails reversed); a refusal before any vote (another radio_model, no MSA
- * region, an unnamed named rail, no board-data file -- and, in a build without
- * WIFI3990_RAIL_33_NAME, the fourth rail, scenario rail33) calls nothing; a failure at each
+ * region, an unnamed named rail -- the fourth among them, scenario rail33 -- no board-data
+ * file) calls nothing; a failure at each
  * step -- each rail, the XO, the transport down, the lookup, each request refused, the
  * hypervisor, each indication not coming -- rolls back in reverse (a failed rail's vote
  * withdrawn first, as board/regulator.h says it may be in force); MSA regions outside the
@@ -20,9 +20,9 @@
  * going down as 0xff; off idempotent, on-off-on identical; quiesce withdrawing the rails
  * leaving, no send, no wait.
  *
- * Built twice by whoever runs it: with -DWIFI3990_RAIL_33_NAME='"ch33"' (every scenario but
- * rail33) and without (rail33 alone). One scenario a process: the driver keeps its state in
- * statics.
+ * The fourth rail's name is the board's supply[3]: set (phone(), "ch33"), on() proceeds
+ * past rail validation; empty, rail33 refuses before any vote. One scenario a process: the
+ * driver keeps its state in statics.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -224,6 +224,7 @@ phone(void)
 	strcpy(test_board.wifi.supply[0], "cxmx");
 	strcpy(test_board.wifi.supply[1], "xo18");
 	strcpy(test_board.wifi.supply[2], "rfa13");
+	strcpy(test_board.wifi.supply[3], "ch33");
 	test_board.wifi.board_data = "bell.bin";
 	memset(bdf_bytes, 0xa5, sizeof(bdf_bytes));
 	bdf_size = 100;
@@ -423,7 +424,6 @@ phone_and_firmware(void)
 	chunk_count = 0;
 }
 
-#ifdef WIFI3990_RAIL_33_NAME
 static void
 check_off_idempotent(void)
 {
@@ -511,7 +511,7 @@ refusals(void)
 	CHECK(hakios_wifi3990_on() != NULL, "a sizeless MSA region refused");
 	check_seq("");
 
-	for (unsigned i = 0; i < 3; i++) {
+	for (unsigned i = 0; i < 4; i++) {
 		char buf[8] = "";
 
 		phone_and_firmware();
@@ -534,21 +534,18 @@ refusals(void)
 	check_seq("");
 }
 
-#endif /* WIFI3990_RAIL_33_NAME: happy above */
-
-#ifndef WIFI3990_RAIL_33_NAME
-/* the build that does not know the fourth rail's name: refused before any vote (this file's head) */
+/* the fourth rail unnamed on the board (supply[3] empty): refused before any vote;
+ * set (phone(), above), on() proceeds past rail validation, as happy shows */
 static void
 rail33(void)
 {
 	phone_and_firmware();
+	test_board.wifi.supply[3][0] = '\0';
 	log_reset();
 	CHECK(hakios_wifi3990_on() != NULL, "the unnamed 3.3 V rail refused");
 	check_seq("");			/* call-free, before any vote */
 }
-#endif
 
-#ifdef WIFI3990_RAIL_33_NAME
 /* a failed rail: its vote withdrawn first (it may be in force), then the rest in reverse */
 static void
 fail_each_rail(void)
@@ -786,21 +783,15 @@ quiesce(void)
 	CHECK(rel_count == 0, "off after quiesce releases nothing (%u)", rel_count);
 }
 
-#endif /* WIFI3990_RAIL_33_NAME: the failure scenarios above */
-
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-#ifdef WIFI3990_RAIL_33_NAME
-		{ "happy", happy }, { "bdf_chunks", bdf_chunks }, { "refusals", refusals },
+		{ "happy", happy }, { "bdf_chunks", bdf_chunks }, { "refusals", refusals }, { "rail33", rail33 },
 		{ "fail_each_rail", fail_each_rail }, { "fail_xo", xo_failure }, { "fail_transport", fail_transport },
 		{ "fail_each_ask", fail_each_ask }, { "fail_hyp", hyp_failure }, { "fail_msa_ind", no_msa_ind },
 		{ "fail_fw_ind", no_fw_ind }, { "msa_outside", msa_outside }, { "cap_fallback", cap_fallback },
 		{ "cycle", cycle }, { "hyp_release", hyp_release }, { "quiesce", quiesce },
-#else
-		{ "rail33", rail33 },
-#endif
 	};
 
 	if (argc < 2) {

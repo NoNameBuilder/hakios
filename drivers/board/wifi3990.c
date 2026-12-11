@@ -24,11 +24,10 @@
  * the XO and rolls the rails back. No SMC and no clock register are written here to invent
  * the difference.
  *
- * The rails are the board's three named supplies (board->wifi.supply[0..2]: vdd-cx-mx, the
- * 1.8 V, the 1.3 V) at 752, 1800 and 1304 mV -- the a71 stock's numbers; ath10k asks 800 mV
- * for cx-mx and the discrepancy is not resolved here. The fourth rail, the 3.3 V channel at
- * 3312 mV, board.h does not name (only three rails are recorded): its name is the build-time
- * WIFI3990_RAIL_33_NAME below, DOC-SILENT, and NULL -- the default -- refuses before any vote.
+ * The rails are the board's four named supplies (board->wifi.supply[0..3]: vdd-cx-mx, the
+ * 1.8 V, the 1.3 V, the 3.3 V channel) at 752, 1800, 1304 and 3312 mV -- the a71 stock's
+ * numbers; ath10k asks 800 mV for cx-mx and the discrepancy is not resolved here. An empty
+ * supply name (board.h's "not said") refuses before any vote.
  *
  * The message descriptions are ath10k's (tools/mk-wlfw3990.sh, at build time); without them
  * this compiles to the refusal below, board/wlfw.c's pattern.
@@ -96,23 +95,12 @@ hakios_wifi3990_bdf(const char *name, uint64_t *size)
 #define HAKIOS_QMI_NO_KERNEL_CONNECT
 #include "wlfw_wcn3990.h"
 
-/*
- * The 3.3 V rail's RPMh name, which board.h does not record (three rails only, DOC-SILENT
- * above). A build that knows it passes -DWIFI3990_RAIL_33_NAME='"the name"'; NULL refuses
- * before any vote, call-free.
- */
-#ifndef WIFI3990_RAIL_33_NAME
-#define WIFI3990_RAIL_33_NAME	NULL
-#endif
-
 #define TIMEOUT_MS	10000	/* a request's answer, and each indication's wait (board/wlfw.c's 10 s) */
 #define BDF_TYPE_ELF	0	/* ATH11K_QMI_BDF_TYPE_ELF: ath10k itself leaves bdf_type unset, the same 0 */
 #define CLIENT_ID	0x4b4e454cu	/* ath10k qmi.c's ATH10K_QMI_CLIENT_ID */
 
 /* the modem's QRTR (board/mpss.c): NULL until the modem link is up */
 extern const struct hakios_qrtr_ops *hakios_mpss_qrtr(void);
-
-static const char *const rail33_name = WIFI3990_RAIL_33_NAME;	/* NULL until a build names it */
 
 /* cx-mx at the a71 stock's 752 mV, not ath10k's 800 (this file's head) */
 static const uint32_t rail_mv[4] = { 752, 1800, 1304, 3312 };
@@ -170,17 +158,17 @@ is_leaving(void)
 	return __atomic_load_n(&leaving, __ATOMIC_SEQ_CST);
 }
 
-/* the rails' names: the board's three, then the build's fourth (this file's head) */
+/* the rails' names: the board's four supplies (this file's head) */
 static const char *
 rail_name(const struct hakios_board *board, unsigned index)
 {
-	return index < 3 ? board->wifi.supply[index] : rail33_name;
+	return board->wifi.supply[index];
 }
 
 /*
  * What a board must say for this radio, checked before anything is touched: a rail that is
- * not named (an empty supply name, board/board.h's "not said"; the 3.3 V name NULL) is
- * refused as it stands, not guessed at.
+ * not named (an empty supply name, board/board.h's "not said") is refused as it stands,
+ * not guessed at.
  */
 static const char *
 radio_validate(const struct hakios_board *board)
@@ -194,13 +182,10 @@ radio_validate(const struct hakios_board *board)
 	if (board->wifi.msa_memory == 0 || board->wifi.msa_memory_size == 0) {
 		return "no MSA region is described for the WCN3990";
 	}
-	for (unsigned i = 0; i < 3; i++) {
+	for (unsigned i = 0; i < 4; i++) {
 		if (board->wifi.supply[i][0] == '\0') {
 			return "a named Wi-Fi rail is not said";
 		}
-	}
-	if (rail33_name == NULL || rail33_name[0] == '\0') {
-		return "the 3.3 V rail's name is not said";
 	}
 	if (board->wifi.board_data == NULL || board->wifi.board_data[0] == '\0') {
 		return "no board data file is named";

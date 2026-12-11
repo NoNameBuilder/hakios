@@ -47,7 +47,7 @@ kvtophys(vm_offset_t va)	/* (the host's pointers are their own physical addresse
 	return (uint64_t)va;
 }
 
-static uint32_t fake_xo_address = 0x12340;	/* rfclka1's address when present; 0: absent */
+static uint32_t fake_xo_address = 0x42340;	/* rfclka1's address when present (type 4, a VRM); 0: absent */
 static char looked_up[16];
 
 uint32_t
@@ -213,7 +213,7 @@ reset(void)
 	alloc_fail = false;
 	scm_n = 0;
 	scm_fail_first = 0;
-	fake_xo_address = 0x12340;
+	fake_xo_address = 0x42340;
 	looked_up[0] = '\0';
 	memset(snaps, 0, sizeof(snaps));
 }
@@ -265,11 +265,11 @@ xo_present(void)
 	CHECK(hakios_wifi3990_xo_enable() == NULL, "on");
 	CHECK(SAME(looked_up, "rfclka1"), "looked up %s", looked_up);
 	CHECK(send_n == 1 && send_count == 1, "one write of one word (%u of %u)", send_n, send_count);
-	CHECK(send_addr[3] == 0x12344 && send_data[3] == 1, "rfclka1+4 <- 1 (%#x <- %u)", send_addr[3], send_data[3]);
+	CHECK(send_addr[3] == 0x42344 && send_data[3] == 1, "rfclka1+4 <- 1 (%#x <- %u)", send_addr[3], send_data[3]);
 	CHECK(send_under_lock && lock_n == 1 && unlock_n == 1, "under RPMh's lock (%u/%u)", lock_n, unlock_n);
 	CHECK(hakios_wifi3990_xo_enable() == NULL && send_n == 1, "on again says nothing and writes nothing");
 	hakios_wifi3990_xo_disable();
-	CHECK(send_n == 2 && send_addr[3] == 0x12344 && send_data[3] == 0, "off: rfclka1+4 <- 0");
+	CHECK(send_n == 2 && send_addr[3] == 0x42344 && send_data[3] == 0, "off: rfclka1+4 <- 0");
 	CHECK(send_under_lock && lock_n == 2 && unlock_n == 2, "off under the lock too");
 	hakios_wifi3990_xo_disable();
 	CHECK(send_n == 2, "off again writes nothing");
@@ -284,6 +284,20 @@ xo_absent(void)
 	fake_xo_address = 0;
 	problem = hakios_wifi3990_xo_enable();
 	CHECK(problem != NULL && strstr(problem, "rfclka1") != NULL, "said: %s", problem ? problem : "no problem");
+	CHECK(send_n == 0 && lock_n == 0, "nothing sent, no lock taken (%u, %u)", send_n, lock_n);
+	hakios_wifi3990_xo_disable();
+	CHECK(send_n == 0, "off after a refusal writes nothing");
+}
+
+static void
+xo_not_vrm(void)
+{
+	const char *problem;
+
+	reset();
+	fake_xo_address = 0x12340;	/* present, but type 1: not a VRM clock */
+	problem = hakios_wifi3990_xo_enable();
+	CHECK(problem != NULL && strstr(problem, "not a VRM") != NULL, "said: %s", problem ? problem : "no problem");
 	CHECK(send_n == 0 && lock_n == 0, "nothing sent, no lock taken (%u, %u)", send_n, lock_n);
 	hakios_wifi3990_xo_disable();
 	CHECK(send_n == 0, "off after a refusal writes nothing");
@@ -367,7 +381,8 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "xo_present", xo_present }, { "xo_absent", xo_absent }, { "xo_send_fails", xo_send_fails },
+		{ "xo_present", xo_present }, { "xo_absent", xo_absent }, { "xo_not_vrm", xo_not_vrm },
+		{ "xo_send_fails", xo_send_fails },
 		{ "hyp_assign_ok", hyp_assign_ok }, { "hyp_assign_rollback", hyp_assign_rollback },
 		{ "hyp_release", hyp_release },
 	};
