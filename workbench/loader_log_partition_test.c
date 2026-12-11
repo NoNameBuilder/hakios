@@ -314,6 +314,7 @@ larger_than_the_partition(void)
 	    (unsigned long long)parts[LOGDUMP].size);
 	CHECK(only_logdump_written(), "only logdump: %u %u", parts[0].writes, parts[2].writes);
 	CHECK(strstr(said, "NOT WRITTEN") != NULL, "and that is said: %s", said);
+	CHECK(strstr(said, "\nKERNEL LOG:\n") == NULL, "device failure: no echo (no second screen)");
 	/* a log that fits is written */
 	phone();
 	parts[LOGDUMP].media.last_block = 15;
@@ -353,6 +354,7 @@ blocks_bigger_than_the_buffer(void)
 	kernel_said();
 	write_logs(klog, 1000);
 	CHECK(parts[LOGDUMP].writes == 0 && strstr(said, "panic log is not written") != NULL, "3 MiB blocks: %s", said);
+	CHECK(strstr(said, "\nKERNEL LOG:\n") == NULL, "device failure: no echo (no second screen)");
 }
 
 /*
@@ -429,6 +431,21 @@ only_through_uefis_list(void)
 	write_logs(klog, 1000);
 	CHECK(parts[0].writes == 0 && parts[LOGDUMP].writes == 0 && parts[2].writes == 0, "nothing written");
 	CHECK(strstr(said, "NOT WRITTEN") != NULL, "and that is said: %s", said);
+	CHECK(strstr(said, "\nKERNEL LOG:\n") == NULL, "device failure: no echo (no second screen)");
+}
+
+/* a panic log whose write is not verified (the write itself fails): the failure is said, and the kernel log
+ * is not echoed onto a second screen -- the slack copy is the copy (user order) */
+static void
+unverified_panic_not_echoed(void)
+{
+	phone();
+	write_status = EFI_ERROR_BIT | 7;
+	kernel_said();
+	memcpy(klog, "PANIC: x\n", 9);
+	write_logs(klog, 1000);
+	CHECK(strstr(said, "read back not tried") != NULL, "said: %s", said);
+	CHECK(strstr(said, "\nKERNEL LOG:\n") == NULL, "device failure: no echo (no second screen)");
 }
 
 /* Samsung names it "logfs" on this board: never written by fallback name (logstore.c: only the build-time
@@ -458,7 +475,7 @@ main(int argc, char **argv)
 		{ "only_through_uefis_list", only_through_uefis_list }, { "the_end_is_written", the_end_is_written },
 		{ "only_gpt_partitions", only_gpt_partitions }, { "failures_are_not_the_same", failures_are_not_the_same },
 		{ "blocks_bigger_than_the_buffer", blocks_bigger_than_the_buffer },
-		{ "logfs_not_written", logfs_not_written },
+		{ "logfs_not_written", logfs_not_written }, { "unverified_panic_not_echoed", unverified_panic_not_echoed },
 	};
 
 	if (argc < 2) {
