@@ -349,8 +349,9 @@ readbacks pass, and SNOC schema keys land.
   (`tmp/maketest5/`, head `afb6d995`): 205 sections, exit 0, 0 FAIL (rerun3's
   single touch publish-race FAIL fixed `064e251`/`12557df`).
 - Mirrors CONVERGED: recount of tracked files (mode+sha via `ls-files
-  -s`) — 1494 common files identical, 0 differ / 0 only-one-side (devices
-  1664 tracked = 1494 common + 170 `a71/` excluded). Both clean at
+  -s`) — 1504 common files identical, 0 differ / 0 only-one-side (devices
+  1674 tracked = 1504 common + 170 `a71/` excluded; recount after WiFi/
+  surface/touch commits, `tmp/mirrorcheck/report.md`). Both clean at
   recount apart from this file in devices. History: libmini + `init.c` +
   `init_test.c` synced identical (devices `53dc5fa`, `5d006de`; `usleep`
   busy-wait deliberate); `boards.py`/`board.h` synced identical (devices
