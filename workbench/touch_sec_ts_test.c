@@ -11,7 +11,11 @@
  * event that is not one and an overflow, both cleared; the two bus pins the other way round; a chip
  * that stops answering; the run's end (hakios_sec_ts_quiesce()); and that the event stack is read
  * only when the interrupt line is low, with a late assertion delivered within a tick and a stuck-high
- * line still delivered by the 80 ms fallback.
+ * line still delivered by the 80 ms fallback. The optional interrupt routes (the aggregator behind a
+ * supplied SEC_TS_IRQ_TILE, the dirconn behind supplied SEC_TS_PDC_* bases, with the GIC, SCM and PDC
+ * faked below) add: NONE is pure polling; a level event wakes, drains, then unmasks; edges raised
+ * while masked coalesce to one delivery; quiesce with a latch pending posts nothing; double init is
+ * rejected. (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
  *   touch_sec_ts_test SCENARIO      one scenario a process: the driver keeps its state in statics
  */
@@ -214,11 +218,165 @@ scaled(unsigned raw, unsigned most)
 	return raw * 65535 / most;
 }
 
+/* ---- the touch interrupt route, as the driver asks for it (the GIC, SCM words, the PDC) ----------------
+ *
+ * The GIC fakes keep the attach/mask/unmask pattern of the skeleton's harness: a raise while masked
+ * latches (edges coalesce), and unmasking delivers one latched handler call. SCM is stubbed as
+ * board/spmi.h was above: its header guard is pre-defined, so board/scm.h (a real SMC) is skipped and
+ * the words are kept here. The PDC at IRQ_TEST_PDC_BASE keeps pin words and enable banks, reached from
+ * hakios_test_rd/wr below by address. assert_wait_deadline (which fakekernel.h lacks, and sec_ts.c
+ * declares for HAKIOS_MMIO_TEST) is assert_wait_timeout by the time left, divided among a driver's
+ * waits as fakekernel.c divides them.
+ */
+#define IRQ_TEST_PDC_BASE       0xb220000UL     /* sdmmagpie.dtsi's PDC, as in pdc_test.c */
+#define IRQ_TEST_TILE           42              /* the tile supplied to sec_ts.c below (never derived from the pin) */
+
+#define _HAKIOS_SCM_H
+static uint32_t scm_words[64];
+
+static inline int
+hakios_scm_io_read(uint64_t address, uint32_t *value)
+{
+	int at = (int)((address - 0x17c000f0UL) / 4);
+
+	if (at < 0 || at >= 64) {
+		return -1;
+	}
+	*value = scm_words[at];
+	return 0;
+}
+
+static inline int
+hakios_scm_io_write(uint64_t address, uint32_t value)
+{
+	int at = (int)((address - 0x17c000f0UL) / 4);
+
+	if (at < 0 || at >= 64) {
+		return -1;
+	}
+	scm_words[at] = value;
+	return 0;
+}
+
+static uint32_t irq_intid;
+static void (*irq_handler)(void *, uint32_t);
+static bool irq_edge, irq_masked, irq_attached;
+static unsigned irq_attach_n, irq_mask_n, irq_unmask_n, irq_handler_n, irq_latched, irq_assert_n;
+
+kern_return_t
+gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context __unused)
+{
+	if (irq_attached) {
+		return KERN_FAILURE;
+	}
+	irq_intid = intid;
+	irq_handler = handler;
+	irq_edge = edge;
+	irq_attached = true;
+	irq_masked = false;
+	irq_attach_n++;
+	return KERN_SUCCESS;
+}
+
+void
+gic_v3_spi_mask(uint32_t intid)
+{
+	if (intid == irq_intid) {
+		irq_masked = true;
+		irq_mask_n++;
+	}
+}
+
+void
+gic_v3_spi_unmask(uint32_t intid)
+{
+	if (intid != irq_intid) {
+		return;
+	}
+	irq_masked = false;
+	irq_unmask_n++;
+	if (irq_latched && irq_attached) {          /* (latched edges deliver once, as a level would) */
+		irq_latched = 0;
+		irq_handler_n++;
+		irq_handler(NULL, irq_intid);
+	}
+}
+
+/* the source says something, now */
+static void
+irq_raise(void)
+{
+	if (!irq_attached) {
+		return;
+	}
+	if (irq_masked) {
+		irq_latched++;
+		return;
+	}
+	irq_handler_n++;
+	irq_handler(NULL, irq_intid);
+}
+
+void
+assert_wait_deadline(void *event, int state, uint64_t deadline)
+{
+	uint64_t now = mach_absolute_time(), left = deadline > now ? deadline - now : 0;
+
+	irq_assert_n++;
+	assert_wait_timeout(event, state, (uint32_t)(left / (fake_delay_divisor ? fake_delay_divisor : 1)), 1);
+}
+
+#define IRQ_PDC_PINS            126
+static uint32_t pdc_cfg[IRQ_PDC_PINS], pdc_enable[4];
+static unsigned pdc_writes, pdc_elsewhere;
+
+static bool
+irq_in_pdc(vm_offset_t address)
+{
+	return address >= IRQ_TEST_PDC_BASE && address < IRQ_TEST_PDC_BASE + 0x400;
+}
+
+static uint32_t
+irq_pdc_rd(vm_offset_t address)
+{
+	uint32_t offset = (uint32_t)(address - IRQ_TEST_PDC_BASE);
+
+	if (offset % 4 == 0 && offset >= 0x110 && offset < 0x110 + 4 * IRQ_PDC_PINS) {
+		return pdc_cfg[(offset - 0x110) / 4];
+	}
+	if (offset % 4 == 0 && offset >= 0x10 && offset < 0x10 + 4 * 4) {
+		return pdc_enable[(offset - 0x10) / 4];
+	}
+	pdc_elsewhere++;
+	return 0;
+}
+
+static void
+irq_pdc_wr(vm_offset_t address, uint32_t value)
+{
+	uint32_t offset = (uint32_t)(address - IRQ_TEST_PDC_BASE);
+
+	if (offset % 4 == 0 && offset >= 0x110 && offset < 0x110 + 4 * IRQ_PDC_PINS) {
+		pdc_cfg[(offset - 0x110) / 4] = value;
+		pdc_writes++;
+		return;
+	}
+	if (offset % 4 == 0 && offset >= 0x10 && offset < 0x10 + 4 * 4) {
+		pdc_enable[(offset - 0x10) / 4] = value;
+		pdc_writes++;
+		return;
+	}
+	pdc_elsewhere++;
+}
+
 /* ---- the driver's own surfaces ----------------------------------------------------------------------- */
 
 uint32_t
 hakios_test_rd(vm_offset_t address)
 {
+	if (irq_in_pdc(address)) {
+		return irq_pdc_rd(address);
+	}
 	i2c_device_looked_at(address);
 	return tlmm_model_rd(address);
 }
@@ -226,6 +384,10 @@ hakios_test_rd(vm_offset_t address)
 void
 hakios_test_wr(vm_offset_t address, uint32_t value)
 {
+	if (irq_in_pdc(address)) {
+		irq_pdc_wr(address, value);
+		return;
+	}
 	tlmm_model_wr(address, value);
 }
 
@@ -239,6 +401,15 @@ void hakios_sec_ts_quiesce(void) __attribute__((weak));
 #pragma GCC diagnostic ignored "-Wformat"
 #define KERNEL 1
 #define HAKIOS_MMIO_TEST 1
+/* the supplies a route needs, as a device readback would give them (sec_ts.c derives neither): the test's
+ * tile is an arbitrary constant -- PIN_INT is 59 here and no pin->tile rule is claimed -- and the PDC
+ * bases are IRQ_TEST_PDC_BASE and its SPI word's base. SEC_TS_TEST_NO_IRQ_SUPPLIES (a scratch syntax
+ * check of the default, polling-only build) leaves all three undefined. */
+#ifndef SEC_TS_TEST_NO_IRQ_SUPPLIES
+#define SEC_TS_IRQ_TILE         IRQ_TEST_TILE
+#define SEC_TS_PDC_BASE         IRQ_TEST_PDC_BASE
+#define SEC_TS_PDC_SPI_CFG_BASE 0x17c000f0UL
+#endif
 #include "board/board.c"
 #include "board/sec_ts.c"
 
@@ -269,6 +440,7 @@ phone(const char *name)
 		return;
 	}
 	tlmm_model_at(b->pins.tlmm);
+	tlmm = b->pins.tlmm;             /* (sec_ts.c's mapping, so a test may init a route before its thread maps it) */
 	avdd_pin = (unsigned)b->touch_i2c.analog_enable;
 	int_pin = (unsigned)b->touch_i2c.interrupt;
 	model.cfg[I2C_DEVICE_SDA] = model.cfg[I2C_DEVICE_SCL] = BUS_AS_FOUND;
@@ -297,6 +469,14 @@ phone(const char *name)
 	memset(pmic, 0, sizeof(pmic));
 	pmic_present = true;
 	pmic_dropped = false;
+	memset(scm_words, 0, sizeof(scm_words));
+	memset(pdc_cfg, 0, sizeof(pdc_cfg));
+	memset(pdc_enable, 0, sizeof(pdc_enable));
+	pdc_writes = pdc_elsewhere = 0;
+	irq_intid = 0;
+	irq_handler = NULL;
+	irq_edge = irq_masked = irq_attached = false;
+	irq_attach_n = irq_mask_n = irq_unmask_n = irq_handler_n = irq_latched = irq_assert_n = 0;
 	lines();
 	empty();
 }
@@ -632,6 +812,130 @@ a_stuck_high_line_still_delivers_on_the_fallback(void)
 	return failures != 0;
 }
 
+/* ---- the interrupt routes ---------------------------------------------------------------------------- */
+
+/* NONE (the default, and what the fifteen scenarios above run on): no attach, no wait on an event,
+ * the drain/quiesce halves are no-ops -- the polling path is untouched */
+static int
+irq_none_is_pure_polling(void)
+{
+	phone("phone-sec");
+	CHECK(sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_NONE, "the default route is NONE");
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_NONE) == 0, "explicit NONE inits");
+	CHECK(irq_attach_n == 0 && irq_unmask_n == 0 && irq_assert_n == 0, "nothing attached or waited on (%u, %u, %u)",
+	    irq_attach_n, irq_unmask_n, irq_assert_n);
+	CHECK(sec_ts_irq_wait(POLL_MS) == false, "the waiter declines: the caller polls");
+	CHECK(sec_ts_irq_pending() == false, "nothing pending");
+	sec_ts_irq_drained();
+	sec_ts_irq_quiesce();
+	CHECK(irq_attach_n == 0 && irq_unmask_n == 0 && irq_mask_n == 0, "drain/quiesce touched nothing");
+	return failures != 0;
+}
+
+/* aggregator, through the driver's own thread: the tile routed to the KPSS and level-low, its SPI
+ * word set through SCM, a level event masking/waking/acking, the stack read, pending cleared and
+ * the INTID unmasked only after the drain */
+static int
+an_irq_level_event_drains_and_unmasks(void)
+{
+	phone("phone-sec");
+	fake_delay_divisor = 1;         /* (this scenario counts in the driver's own milliseconds) */
+	int_line(true);
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_AGGREGATOR) == 0, "the aggregator route inits");
+	CHECK(irq_attach_n == 1 && irq_intid == SEC_TS_TOUCH_INTID_AGGREGATOR && !irq_edge && irq_masked,
+	    "level attach of INTID %u, masked (%u attached, %u, edge %d, masked %d)", SEC_TS_TOUCH_INTID_AGGREGATOR,
+	    irq_attach_n, irq_intid, irq_edge, irq_masked);
+	CHECK((model.intr_cfg[IRQ_TEST_TILE] & TLMM_INTR_TARGET_MASK) == TLMM_INTR_TARGET_KPSS &&
+	    (model.intr_cfg[IRQ_TEST_TILE] & TLMM_INTR_RAW_STATUS_EN) &&
+	    (model.intr_cfg[IRQ_TEST_TILE] & TLMM_INTR_ENABLE) &&
+	    !(model.intr_cfg[IRQ_TEST_TILE] & (TLMM_INTR_POLARITY | TLMM_INTR_DETECTION_MASK)),
+	    "tile routed KPSS+raw, level-low, enabled: %#x", model.intr_cfg[IRQ_TEST_TILE]);
+	CHECK(scm_words[6] & (1u << 16), "spi_cfg208 set through SCM: %#x", scm_words[6]); /* (INTID 240's word) */
+	begin();
+	event(1, ACTION_PRESS, 540, 1170, 0);
+	model.intr_status[IRQ_TEST_TILE] = 1;
+	int_line(false);
+	irq_raise();
+	WAIT_FOR(posts >= 1, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+	CHECK(irq_handler_n == 1, "%u handler deliveries", irq_handler_n);
+	CHECK(model.intr_status[IRQ_TEST_TILE] == 0, "the latch was acked: %#x", model.intr_status[IRQ_TEST_TILE]);
+	WAIT_FOR(!sec_ts_irq_pending(), 500);
+	CHECK(!sec_ts_irq_pending(), "pending cleared by the drain");
+	CHECK(!irq_masked, "unmasked after the drain (and still only unmasked while waiting)");
+	quiesce();
+	CHECK(!(model.intr_cfg[IRQ_TEST_TILE] & TLMM_INTR_ENABLE), "quiesce disabled the tile: %#x",
+	    model.intr_cfg[IRQ_TEST_TILE]);
+	return failures != 0;
+}
+
+/* dirconn, driven as the thread drives it: pin 57 configured/enabled, its SPI word set through SCM,
+ * three edges raised while masked coalesce to one delivery and one wake, then drain and unmask */
+static int
+irq_edges_coalesce_to_one_wake(void)
+{
+	phone("phone-sec");
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_DIRCONN) == 0, "the dirconn route inits");
+	CHECK(irq_attach_n == 1 && irq_intid == SEC_TS_TOUCH_INTID_DIRCONN && !irq_edge && irq_masked,
+	    "level attach of INTID %u, masked (%u attached, %u, edge %d, masked %d)", SEC_TS_TOUCH_INTID_DIRCONN,
+	    irq_attach_n, irq_intid, irq_edge, irq_masked);
+	CHECK((pdc_cfg[57] & 7u) == 2u, "pin 57 a falling edge: %#x",
+	    pdc_cfg[57]);
+	CHECK(pdc_enable[1] & (1u << 25), "pin 57 enabled: %#x", pdc_enable[1]);
+	CHECK(scm_words[16] & (1u << 25), "spi_cfg537 set through SCM: %#x", scm_words[16]); /* (INTID 569's word) */
+	CHECK(pdc_elsewhere == 0, "%u PDC accesses outside the block", pdc_elsewhere);
+	irq_raise();
+	irq_raise();
+	irq_raise();
+	CHECK(irq_handler_n == 0 && irq_latched == 3, "three edges latched while masked (%u delivered, %u latched)",
+	    irq_handler_n, irq_latched);
+	CHECK(sec_ts_irq_wait(POLL_FALLBACK_MS) == true, "the waiter wakes");
+	CHECK(irq_handler_n == 1 && sec_ts_irq_pending(), "one delivery, pending latched (%u)", irq_handler_n);
+	CHECK(irq_masked, "masked by the handler until drained");
+	int_line(true);                 /* (the stack read: the line is quiet again) */
+	sec_ts_irq_drained();
+	CHECK(irq_handler_n == 1 && !sec_ts_irq_pending() && !irq_masked, "drained and unmasked, still one delivery");
+	return failures != 0;
+}
+
+/* quiesce with a latch pending: pending dropped, route masked and disabled, the waiter declines and
+ * nothing posts -- driver-level here, as hakios_sec_ts_quiesce() calls sec_ts_irq_quiesce() after
+ * setting leaving (a run's end with a route on is its spin's neighbor, not its replacement) */
+static int
+irq_quiesce_with_pending_posts_nothing(void)
+{
+	unsigned before;
+
+	phone("phone-sec");
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_AGGREGATOR) == 0, "the aggregator route inits");
+	model.intr_status[IRQ_TEST_TILE] = 1;
+	irq_raise();                    /* (latched: masked since init) */
+	CHECK(sec_ts_irq_wait(POLL_FALLBACK_MS) == true && sec_ts_irq_pending(), "a latch is pending");
+	before = posts;
+	sec_ts_irq_quiesce();
+	CHECK(irq_masked && !sec_ts_irq_pending() && !(model.intr_cfg[IRQ_TEST_TILE] & TLMM_INTR_ENABLE),
+	    "masked, pending dropped, tile disabled");
+	CHECK(sec_ts_irq_wait(POLL_MS) == false, "the waiter declines after quiesce");
+	CHECK(posts == before, "%u posts across quiesce", posts - before);
+	irq_raise();                    /* (a late delivery attempt: latched under the mask) */
+	CHECK(sec_ts_irq_wait(POLL_MS) == false && posts == before && irq_handler_n == 1,
+	    "nothing delivered or posted after quiesce (%u posts, %u deliveries)", posts, irq_handler_n);
+	return failures != 0;
+}
+
+static int
+irq_double_init_rejected(void)
+{
+	phone("phone-sec");
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_AGGREGATOR) == 0, "the first init takes");
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_AGGREGATOR) != 0, "the second aggregator init is rejected");
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_DIRCONN) != 0, "a dirconn init after it is rejected");
+	CHECK(sec_ts_irq_init(SEC_TS_IRQ_ROUTE_NONE) != 0, "a NONE init after it is rejected");
+	CHECK(irq_attach_n == 1 && sec_ts_irq_route() == SEC_TS_IRQ_ROUTE_AGGREGATOR,
+	    "still the one attach on the aggregator route (%u, route %d)", irq_attach_n, (int)sec_ts_irq_route());
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -648,6 +952,11 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "an_idle_high_line_reads_no_events", an_idle_high_line_reads_no_events },
 	{ "a_late_line_delivers_within_a_tick", a_late_line_delivers_within_a_tick },
 	{ "a_stuck_high_line_still_delivers_on_the_fallback", a_stuck_high_line_still_delivers_on_the_fallback },
+	{ "irq_none_is_pure_polling", irq_none_is_pure_polling },
+	{ "an_irq_level_event_drains_and_unmasks", an_irq_level_event_drains_and_unmasks },
+	{ "irq_edges_coalesce_to_one_wake", irq_edges_coalesce_to_one_wake },
+	{ "irq_quiesce_with_pending_posts_nothing", irq_quiesce_with_pending_posts_nothing },
+	{ "irq_double_init_rejected", irq_double_init_rejected },
 };
 
 int

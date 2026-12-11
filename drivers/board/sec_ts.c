@@ -87,6 +87,259 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define IDENTITY_GAP_MS         100
 #define TROUBLE_READS           375     /* three seconds without a readable event: the polling ends */
 
+/* ---- the touch interrupt, when a route is on (the default is none: the polling above) ------------------
+ *
+ * Follows board/bt_wcn6750.c: its handler masks then thread_wakeup()s (:772-775), its wait is
+ * assert_wait_deadline() + unmask + clear_wait()/thread_block() (:807-813), and its level attach is
+ * gic_v3_spi_attach(..., false, ...) then mask (:1519, :1523). A handler never posts a touch
+ * (sys/board/input.h: posting is thread-only): it masks, latches pending, and wakes the thread.
+ *
+ * A route is supplied, never derived, and only a device readback may supply one:
+ *   SEC_TS_IRQ_TILE <tile>   the aggregator route's tile, as a constant. DOC-SILENT: board/tlmm.h's
+ *                            helpers take a tile and no pin->tile rule is known beyond gpio9's tile
+ *                            (tlmm.h:62-65), so no math from PIN_INT is invented here (the touchirq
+ *                            skeleton's TOUCHIRQ_TILE precedent).
+ *   SEC_TS_PDC_BASE and SEC_TS_PDC_SPI_CFG_BASE   the dirconn route's bases, as board/pdc.h:33-38
+ *                            requires of its includer. No board field names the PDC block (board.h's
+ *                            pins { } is tlmm only), so there is no board value to take either from here.
+ * With neither (the default kernel build) sec_ts_irq_init() of a non-NONE route fails closed, says so,
+ * and the polling path above is the whole driver. SEC_TS_IRQ_DEFAULT_ROUTE is what sec_ts_thread() asks
+ * for at bring-up (default NONE); a caller that has already init()ed is left alone.
+ */
+enum sec_ts_irq_route {
+	SEC_TS_IRQ_ROUTE_NONE = 0,
+	SEC_TS_IRQ_ROUTE_AGGREGATOR,  /* TLMM aggregator INTID 240 */
+	SEC_TS_IRQ_ROUTE_DIRCONN,     /* PDC pin 57 -> INTID 569 (pdc.h:45) */
+};
+
+#define SEC_TS_TOUCH_INTID_AGGREGATOR   240
+#define SEC_TS_TOUCH_INTID_DIRCONN      569
+#ifndef SEC_TS_IRQ_DEFAULT_ROUTE
+#define SEC_TS_IRQ_DEFAULT_ROUTE        SEC_TS_IRQ_ROUTE_NONE
+#endif
+
+extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context); /* bt_wcn6750.c:56 */
+extern void gic_v3_spi_mask(uint32_t intid);        /* bt_wcn6750.c:58 */
+extern void gic_v3_spi_unmask(uint32_t intid);      /* bt_wcn6750.c:59 */
+#if defined(HAKIOS_MMIO_TEST)
+extern void assert_wait_deadline(void *event, int state, uint64_t deadline); /* fakekernel.h lacks it; the kernel's kern/thread.h has it (via kern/sched_prim.h) */
+#endif
+
+#ifdef SEC_TS_IRQ_TILE
+#include "scm.h"    /* hakios_scm_io_read/write for the aggregator's SPI word below (pdc.h includes it itself) */
+#endif
+#if defined(SEC_TS_PDC_BASE) && defined(SEC_TS_PDC_SPI_CFG_BASE)
+#define SEC_TS_HAVE_DIRCONN     1
+static vm_offset_t pdc;
+#define HAKIOS_PDC              pdc
+#define PDC_BASE                SEC_TS_PDC_BASE
+#define PDC_SPI_CFG_BASE        SEC_TS_PDC_SPI_CFG_BASE
+#include "pdc.h"
+#endif
+
+#ifdef SEC_TS_IRQ_TILE
+/* GAP (aggregator): no tlmm.h SCM helper for INTID 240 exists, unlike pdc_dirconn_spi_cfg_level
+ * (pdc.h:102). The generic word past 0x17c000f0, in pdc.h:95-110's form: word ((intid-32)/32),
+ * bit (intid-32)%32 -- INTID 240: the word at 0x17c00108, bit 16. A readback must settle the
+ * formula, as pdc.h:98-101 flags for the dirconn word. */
+static int
+sec_ts_spi_cfg_level(uint32_t intid)
+{
+	uint32_t val;
+	uint64_t reg = 0x17c000f0UL + (((intid - 32) / 32) * 4);
+	uint32_t bit = 1u << ((intid - 32) % 32);
+	int result = hakios_scm_io_read(reg, &val);
+
+	if (result != 0) {
+		return result;
+	}
+	return hakios_scm_io_write(reg, val | bit);
+}
+#endif
+
+static enum sec_ts_irq_route irq_route = SEC_TS_IRQ_ROUTE_NONE; /* default: polling */
+static uint32_t irq_intid;
+static bool irq_initialized;
+static volatile bool irq_pending;
+static int irq_event;               /* bt_wcn6750.c's rx_event analog */
+
+/* Interrupt context, interrupts off: mask first, never post here (thread-only), latch pending, wake. */
+static void
+sec_ts_irq_handler(__unused void *context, uint32_t intid)
+{
+	gic_v3_spi_mask(intid);         /* (level: quiet until the thread has drained the stack) */
+	if (irq_route == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
+#ifdef SEC_TS_IRQ_TILE
+		uint32_t status = tlmm_intr_status(SEC_TS_IRQ_TILE);
+
+		tlmm_intr_ack(SEC_TS_IRQ_TILE);
+		if ((status & 1u) == 0) {
+			thread_wakeup((event_t)&irq_event);
+			return;         /* (not this tile's latch: wake so the waiter rechecks) */
+		}
+#endif
+	}
+	/* Dirconn: board/pdc.h has no pending/status/ack read, so the flag below is all there is. */
+	if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+		__atomic_store_n(&irq_pending, true, __ATOMIC_SEQ_CST);
+	}
+	thread_wakeup((event_t)&irq_event);
+}
+
+int
+sec_ts_irq_init(enum sec_ts_irq_route want)
+{
+	kern_return_t result;
+
+	if (irq_initialized) {
+		return -1;          /* (double-init rejected, incl. after NONE) */
+	}
+	irq_initialized = true;
+	if (want == SEC_TS_IRQ_ROUTE_NONE) {
+		irq_route = SEC_TS_IRQ_ROUTE_NONE;
+		return 0;           /* (explicit polling: no attach, no route touched) */
+	}
+	if (want == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
+#ifdef SEC_TS_IRQ_TILE
+		irq_intid = SEC_TS_TOUCH_INTID_AGGREGATOR;
+		tlmm_intr_route(SEC_TS_IRQ_TILE);       /* (tlmm.h: route to the KPSS, raw latched) */
+		tlmm_intr_level_low(SEC_TS_IRQ_TILE);   /* (tlmm.h: a low level is the event) */
+		if (sec_ts_spi_cfg_level(irq_intid) != 0) {
+			say("sec_ts: the aggregator interrupt's SPI word could not be set: polling\n");
+			return -1;
+		}
+		tlmm_intr_enable(SEC_TS_IRQ_TILE, true); /* (tlmm.h: acks stale status first) */
+		irq_route = want;
+#else
+		say("sec_ts: the aggregator interrupt route has no tile (SEC_TS_IRQ_TILE): polling\n");
+		return -1;
+#endif
+	} else if (want == SEC_TS_IRQ_ROUTE_DIRCONN) {
+#ifdef SEC_TS_HAVE_DIRCONN
+		irq_intid = SEC_TS_TOUCH_INTID_DIRCONN;
+		pdc = ml_io_map(SEC_TS_PDC_BASE, PDC_SIZE);
+		if (pdc == 0) {
+			say("sec_ts: the PDC could not be mapped: polling\n");
+			return -1;
+		}
+		pdc_dirconn_config();                   /* (pdc.h: pin 57 a falling edge) */
+		if (pdc_dirconn_spi_cfg_level() != 0) { /* (pdc.h: SCM spi_cfg word for INTID 569) */
+			say("sec_ts: the dirconn interrupt's SPI word could not be set: polling\n");
+			return -1;
+		}
+		pdc_dirconn_enable();                   /* (pdc.h: pin 57's enable bit) */
+		irq_route = want;
+#else
+		say("sec_ts: the dirconn interrupt route has no PDC bases (SEC_TS_PDC_BASE/SEC_TS_PDC_SPI_CFG_BASE): polling\n");
+		return -1;
+#endif
+	} else {
+		say("sec_ts: unknown touch interrupt route %d: polling\n", (int)want);
+		return -1;
+	}
+	/* Level attach on both routes (bt_wcn6750.c:1519's false). GAP (dirconn): the PDC pin is
+	 * configured a falling edge (pdc.h) while its SPI bit says level -- the GIC choice is
+	 * readback-gated, as the skeleton left it. */
+	result = gic_v3_spi_attach(irq_intid, false, sec_ts_irq_handler, NULL);
+	if (result != KERN_SUCCESS) {
+		if (irq_route == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
+#ifdef SEC_TS_IRQ_TILE
+			tlmm_intr_enable(SEC_TS_IRQ_TILE, false);
+#endif
+		} else {
+#ifdef SEC_TS_HAVE_DIRCONN
+			pdc_dirconn_disable();
+#endif
+		}
+		irq_route = SEC_TS_IRQ_ROUTE_NONE;
+		say("sec_ts: the touch interrupt (%u) could not be had: polling\n", irq_intid);
+		return -1;
+	}
+	gic_v3_spi_mask(irq_intid);             /* (bt_wcn6750.c:1523: unmasked only while waiting) */
+	__atomic_store_n(&irq_pending, false, __ATOMIC_SEQ_CST);
+	return 0;
+}
+
+/*
+ * Thread side, in place of wait_ms(POLL_MS) when a route is on: assert the wait, unmask only while
+ * waiting, recheck the latch (pending/leaving), and take the wait back if it is already decided --
+ * bt_wcn6750.c's rx_wait (:807-813). True when pending: the caller reads the event stack now, then
+ * sec_ts_irq_drained(). NONE/leaving: false at once (the caller polls as before).
+ */
+bool
+sec_ts_irq_wait(unsigned timeout_ms)
+{
+	uint64_t at;
+
+	if (irq_route == SEC_TS_IRQ_ROUTE_NONE || __atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+		return false;
+	}
+	if (__atomic_load_n(&irq_pending, __ATOMIC_SEQ_CST)) {
+		return true;        /* (the handler already masked: drain before any unmask) */
+	}
+	nanoseconds_to_absolutetime((uint64_t)timeout_ms * 1000000ULL, &at);
+	assert_wait_deadline((event_t)&irq_event, THREAD_UNINT, mach_absolute_time() + at);
+	gic_v3_spi_unmask(irq_intid);
+	if (__atomic_load_n(&irq_pending, __ATOMIC_SEQ_CST) || __atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+		clear_wait(current_thread(), THREAD_AWAKENED);
+		return __atomic_load_n(&irq_pending, __ATOMIC_SEQ_CST) &&
+		    !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST);
+	}
+	(void)thread_block(THREAD_CONTINUE_NULL); /* (deadline expiry lands here too) */
+	return __atomic_load_n(&irq_pending, __ATOMIC_SEQ_CST) &&
+	    !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST);
+}
+
+/* After the caller emptied the event stack: only now clear pending and unmask, so a still-low line
+ * is quiet until drained (bt_wcn6750.c:774). NONE: nothing. */
+void
+sec_ts_irq_drained(void)
+{
+	if (irq_route == SEC_TS_IRQ_ROUTE_NONE) {
+		return;
+	}
+	__atomic_store_n(&irq_pending, false, __ATOMIC_SEQ_CST);
+	if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+		gic_v3_spi_unmask(irq_intid);
+	}
+}
+
+/* The interrupt half of a run's end: leave, drop any pending latch, mask, disable the route, and
+ * wake the waiter so it sees leaving at once (hakios_sec_ts_quiesce() below sets leaving and calls
+ * this; the spin on busy there is unchanged). NONE: nothing -- no timing change on the polling path. */
+void
+sec_ts_irq_quiesce(void)
+{
+	if (irq_route == SEC_TS_IRQ_ROUTE_NONE) {
+		return;
+	}
+	__atomic_store_n(&leaving, true, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&irq_pending, false, __ATOMIC_SEQ_CST);
+	gic_v3_spi_mask(irq_intid);
+	if (irq_route == SEC_TS_IRQ_ROUTE_AGGREGATOR) {
+#ifdef SEC_TS_IRQ_TILE
+		tlmm_intr_enable(SEC_TS_IRQ_TILE, false);
+#endif
+	} else {
+#ifdef SEC_TS_HAVE_DIRCONN
+		pdc_dirconn_disable();
+#endif
+	}
+	thread_wakeup((event_t)&irq_event);
+}
+
+enum sec_ts_irq_route
+sec_ts_irq_route(void)
+{
+	return irq_route;
+}
+
+bool
+sec_ts_irq_pending(void)
+{
+	return __atomic_load_n(&irq_pending, __ATOMIC_SEQ_CST);
+}
+
 /* ---- pins (TLMM) ------------------------------------------------------------------------------------- */
 
 static uint32_t avdd_found_cfg, avdd_found_io;
@@ -619,6 +872,9 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 	__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 	say("sec_ts: touch screen ready, %u x %u, %u fingers; the event stack is read when its line is low, and every %u ms anyway\n",
 	    panel_x, panel_y, contacts, POLL_FALLBACK_MS);
+	if (!irq_initialized && sec_ts_irq_init(SEC_TS_IRQ_DEFAULT_ROUTE) != 0) {
+		say("sec_ts: no touch interrupt route: polling\n");
+	}
 	for (unsigned tick = 1;; tick++) {
 		__atomic_store_n(&busy, true, __ATOMIC_SEQ_CST);
 		if (__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
@@ -636,6 +892,7 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 				}
 			} else {
 				seen.failures = 0;
+				sec_ts_irq_drained();   /* (a route on: pending cleared, INTID unmasked only now) */
 			}
 		}
 		__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
@@ -643,7 +900,11 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 			say("sec_ts: so far %u reports, %u events, %u positions, %u reads failed; the interrupt line reads %s\n",
 			    seen.reports, seen.events, seen.positions, seen.reads_failed, gpio_get(PIN_INT) ? "high" : "low");
 		}
-		wait_ms(POLL_MS);
+		if (irq_route != SEC_TS_IRQ_ROUTE_NONE) {
+			(void)sec_ts_irq_wait(POLL_MS); /* (an interrupt wakes it inside the tick; the tick and its fallback count as before) */
+		} else {
+			wait_ms(POLL_MS);
+		}
 	}
 	if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 		release_all();          /* (after the run's end no one is listening to the posts) */
@@ -702,6 +963,7 @@ hakios_sec_ts_quiesce(void)
 		return;
 	}
 	__atomic_store_n(&leaving, true, __ATOMIC_SEQ_CST);
+	sec_ts_irq_quiesce();   /* (a route on: mask + disable + wake the waiter; NONE: nothing, the spin below is as it was) */
 	for (unsigned i = 0; i < 100 && __atomic_load_n(&busy, __ATOMIC_SEQ_CST); i++) {
 		spin_us(1000);
 	}
