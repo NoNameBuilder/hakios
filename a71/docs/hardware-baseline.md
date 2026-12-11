@@ -189,7 +189,7 @@ The board now uses the phone's own driver,
 volume inside the stock `xbl.img`. Its FFS file GUID is the same
 `0D35CD8E-97EA-4F9A-96AF-0F0D89F76567`; its DEPEX is
 `gEfiSMEMProtocolGuid`, which `SmemDxe` installs at APRIORI entry 10.
-`docs/verification.md` has the hash and `scripts/extract-stock-ufsdxe.py`
+The hash is recorded on the host and `scripts/extract-stock-ufsdxe.py`
 rebuilds it from the stock image.
 
 Both UFSDxe builds are SM6150: their embedded build paths are
@@ -310,7 +310,7 @@ the loader takes the framebuffer the bootloader set up and draws the text
 console on it, and on 2026-12-02 the console filled the 1080x2400 panel. What
 follows describes the stock `DisplayDxe` path, now selected by
 `USE_CUSTOM_DISPLAY_DRIVER = 1` (candidate built 2026-12-09, not flashed; see
-`docs/verification.md`).
+bringup status doc).
 
 Panel `S6E3FA9_AMB667UM06_FHD`, 1080x2400, from
 `msm_drm.dsi_display0=ss_dsi_panel_S6E3FA9_AMB667UM06_FHD:` and
@@ -391,8 +391,8 @@ The embedded AMB667UM06 XML (1080x2400, H 120/122/121, V 248/16/2, IF9/PF3,
 bitclock 1176500000, lanes 4, refresh 60, TE 2400, DSITrafficMode 2,
 AutoRefreshFrameNumDiv 2, DSILP11AtInit True) is authoritative. The hand-made
 `uefi/Platforms/Samsung/a71Pkg/RawFiles/Panel_ss_a71_S6E3FA9_fhd_cmd.xml`
-(from the live DT node; `verify.py panel` passed against the lost live tree,
-see verification.md) is not wired in and differs in init-sequence encoding
+(from the live DT node; `verify.py panel` passed against the lost live tree
+on the host) is not wired in and differs in init-sequence encoding
 and BacklightType. The boe FREEFORM (`Panel_boe_amoled_fhd_plus_dsc_cmd.xml`,
 1080x2160) was removed from `RAW.inc`: no loader path consumes it.
 

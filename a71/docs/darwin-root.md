@@ -44,7 +44,7 @@ use for the flash.
 Extracted 2026-12-08 from `/home/signalss/oneios-delivery/OneiOS_iOS16.5_20F66_iPhone10-3.tar.zst`
 (its `manifest.json` names each file's IPSW component) into
 `/home/signalss/a71/tmp/ios-check/`, and hashed: all three sha256 values below
-reproduced exactly on the host (`sha256sum` output recorded in `docs/verification.md`).
+reproduced exactly on the host (`sha256sum` output recorded on the host).
 
 | File here | IPSW member | Bytes | Blocks of 4096 |
 | --- | --- | --- | --- |
@@ -56,7 +56,7 @@ reproduced exactly on the host (`sha256sum` output recorded in `docs/verificatio
 - Laid out back to back in `darwin` as containers 0, 1 and 2: the Darwin (system)
   volume at block 0, the OS cryptex behind it at block 1,374,208, the App cryptex
   at block 2,039,808. They end at block 2,042,368, which is also
-  `tools/darwin-write.py`'s `SYSTEM_END` and the board file's `write-first`:
+  `darwin/tools/darwin-write.py`'s `SYSTEM_END` and the board file's `write-first`:
   the first block a kernel write may reach. (An earlier draft of this page said
   1,375,000, past the system volume only; that lies inside the OS cryptex and
   would have let a kernel write corrupt it.)

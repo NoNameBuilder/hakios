@@ -2,10 +2,21 @@
 
 Date: 2026-12-11.
 
-Scope: host-only status. Device revocation ACTIVE (user chose keep, adb
-empty); nothing device-proven beyond the cand60 boot residue class.
-Cand64-cand69 below are host-only, unflashed; boot partition still cand60;
-pushes blocked on credentials. Cand67 built host-only PASS
+Scope: host-only docs status. Post-cand69: slack audit
+(`tmp/slackwhy/report.md`) proved zero cand69 slack writes: cand69 loader
+built without `-DLOG_PARTITION=u"boot"` / offset `0x3000000` (defaults
+`u"logdump"`/0; A71 GPT has no `logdump`). Fix committed hakios `fa4afb1f` /
+devices `789276b1`: device `echo_kernel_log` calls removed (QEMU kept),
+`build.sh` defaults boot defines for `platform_a71`. Cand70 (sha
+`1c223e8a...`) flashed exact-sha; user boot: NO second screen
+(user-confirmed), slack fresh sha `cbf8463d...` = 3x4096 B verified writes,
+old namespace 23 `EXC_GUARD` 0 fresh; new failure: launchd abort ns7
+`could not set up inheritance port` at `mach_ports_register` after hello.
+INHERITDIAG diagnostic committed xnu `5328f65` (log-only `ipc_tt.c` sites
+A/B/C); cand71 pack in progress separately (not claimed packed/flashed).
+Mu-Silicium UEFI image: user-tested black screen, track dropped. Linux
+mainline prep cancelled (user already tested own Linux image, failed; do
+not revive). History: Cand67 built host-only PASS
 (`tmp/cand67/boot-phoenix67.img`, sha `fc565f744ffe...`, 9052160 B; kernel
 `fb9dd825...` from hakios `aceada23` + xnu `ed4ee3b` + surface try-lock
 `36096ab` + touch aggregator `aceada23` + scratch `sched_prim` include;
@@ -39,10 +50,10 @@ header gen in `kernel/build.sh` from pinned 6.12.119 tarball (sha
 in bringup/qemu, no `drivers.c` call/bootarg; tests wifi3990 16/16,
 platform 7/7, kconfig OK; device call still blocked on readbacks/blobs.
 Git heads snapshot at writing (2026-12-11, verified at end): hakios
-`common` ahead 44 (`bb3c466f`, clean), devices `devices` ahead 72
-(`b3956297`, dirty only by this file), xnu `hakios` branch `ed4ee3b`
+`common` ahead 47 (`fa4afb1f`, clean), devices `devices` ahead 77
+(`789276b1`, plus this docs commit), xnu `hakios` branch `5328f65`
 (clean, no upstream).
-Hardware values come from `docs/hardware-baseline.md`; **UNKNOWN** means the
+Hardware values come from `hardware-baseline.md`; **UNKNOWN** means the
 audits found no reliable value. Test results cite host logs in
 `/home/signalss/a71/tmp/` only where they exist.
 
@@ -400,7 +411,8 @@ readbacks pass, and SNOC schema keys land.
 ## Candidate lineage
 
 Images in `/home/signalss/a71/tmp/work/` (`boot-phoenixNN.img`).
-No claim any image past cand60 was flashed.
+Cand64-cand69 host-only; cand70 flashed exact-sha (above). No claim
+cand71 packed/flashed.
 
 | Cand | sha256 (prefix) | Delta |
 | --- | --- | --- |
@@ -411,11 +423,12 @@ No claim any image past cand60 was flashed.
 | cand67 | `fc565f744ffe` | Kernel `fb9dd825...` (hakios `aceada23` + xnu `ed4ee3b` + surface try-lock `36096ab` + touch aggregator `aceada23` + scratch `sched_prim` include), from cand66; loader `b65b12a1...` unchanged, cmdline = cand66 (no `ipc_legacy`); PASS (host-only, not flashed; 9052160 B). Runbook `tmp/cand67/runbook-cand67.txt`. |
 | cand68 | `9840736c67cc` | Cmdline-only vs cand67: appends `fb_flip=0 fb_scanout=0` (framepath top hypothesis); kernel `fb9dd825...` + loader `b65b12a1...` identical to cand67; PASS (host-only, not flashed; 9052160 B). Runbook `tmp/cand68/runbook-cand68.txt`. |
 | cand69 | `bd727499ba9a` | Reproducibility vs cand68: kernel only replaced; kernel `e3e875e1...` 18460112 B from committed hakios `bb3c466f` + xnu `ed4ee3b` (guard `ipc_policy.c` `398fa57..ed4ee3b` only, zero scratch tweaks; wifi3990 8 symbols uncalled, sec_ts aggregator, `_IOLockTryLock`, AppleM2CLCD 23); loader `b65b12a1...` + cmdline cand68 exact (no `ipc_legacy`) identical; PASS (host-only, not flashed; 9054208 B, verify incl. 9MiB readback); supersedes cand68 as preferred. Runbook `tmp/cand69/runbook-cand69.txt`. |
+| cand70 | `1c223e8a` | Loader rebuilt with boot slack defines (hakios `fa4afb1f` / devices `789276b1`; no device `echo_kernel_log`); flashed exact-sha. User boot: NO second screen, slack fresh `cbf8463d...` = 3x4096 B verified writes, namespace 23 `EXC_GUARD` 0 fresh; launchd abort ns7 `could not set up inheritance port` at `mach_ports_register` after hello. |
 
 ## Sources
 
-`docs/hardware-baseline.md` (all hardware values above),
-`docs/darwin-root.md` (neighbour style), HakiOS
+`hardware-baseline.md` (all hardware values above),
+`darwin-root.md` (neighbour style), HakiOS
 `Documentation/architecture.md` / `boot-args.md` (framing only),
 `proprietary-files.txt`, `tmp/harness-hc/harness.py`,
 `tmp/touchtest/build.log`, `tmp/adrenotest/build.log`,

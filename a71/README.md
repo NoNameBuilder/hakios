@@ -23,7 +23,7 @@ retired `NoNameBuilder/UniXNU-a71` repository.
   past all three images, and a Boot+small RAM disk for the flash path is built
   and verified on the host. **Nothing has been written to the phone's flash yet.**
 - Not done yet: screen refresh inside Darwin, touch, Wi-Fi, sound and charging
-  in the new system. Each needs hardware runs; see `docs/verification.md` for
+  in the new system. Each needs hardware runs; see `docs/bringup.md` for
   what is proven, by host checks or on the phone, and what is not.
 
 Why iPadOS: the phone's chip has no pointer authentication, so it can only run the plain arm64 kernels. iPadOS 17 is the newest one that fits.
@@ -71,7 +71,7 @@ python3 scripts/verify.py payload
 | `dts/`, `socs/sm7150/` | Describes the phone's hardware |
 | `docs/hardware-baseline.md` | Where every address and value came from |
 | `docs/darwin-root.md` | The iOS 16.5 images, partition layout and write procedure |
-| `docs/verification.md` | Test results, honestly marked |
+| `docs/bringup.md` | Bring-up status and test results, honestly marked |
 
 The loader and kernel sources live in the main HakiOS checkout (`../hakios`);
 this repository carries only the A71 device package.
