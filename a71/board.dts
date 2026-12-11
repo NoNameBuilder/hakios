@@ -107,11 +107,15 @@
 	// dsp-memory, which is the WPSS DSP's memory for a WCN6750, and not the 0x100000 placeholder,
 	// which is a size the probe is handed, not a region. No driver reads this yet (board/wifi.c
 	// is a WCN6750's, gated on its feature). Omitted, no schema key: the SNOC reg, the SID and
-	// the regulator names/voltages (supplies there are three RPMh names, none measured here).
+	// the regulator voltages. Its supplies are the four RPMh resource names above named, in order
+	// (sdmmagpie-regulator.dtsi: ldoa9/pm6150_l9 = vdd-0.8-cx-mx, ldoc1/pm6150l_l1 = vdd-1.8-xo,
+	// ldoc2/pm6150l_l2 = vdd-1.3-rfa, ldoc10/pm6150l_l10 = vdd-3.3-ch0); the cmd-db addresses
+	// themselves are looked up at runtime, not recorded here.
 	wifi {
 		radio-model = <2>;                // a WCN3990 on SNOC (feature "wifi-wcn3990")
 		msa-memory = <0x97500000>;        // wlan_msa_region@97500000 (live.dts:17807)
 		msa-memory-size = <0x180000>;     // that region's size (live.dts:17807)
+		supplies = "ldoa9", "ldoc1", "ldoc2", "ldoc10";
 		board-data = "bdwlan.bin";        // its board data (proprietary-files.txt:18)
 	};
 

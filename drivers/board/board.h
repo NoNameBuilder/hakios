@@ -368,7 +368,7 @@ struct hakios_board {
 		uint32_t msa_memory, msa_memory_size;   /* a WCN3990 on SNOC (radio_model 2): the fixed MSA region its firmware
 		                                 * is staged into, not a DSP's memory */
 		int16_t pin[3];                 /* the radio's enable, Bluetooth's reset and its sw-ctrl; -1: not said */
-		char supply[3][8];              /* RPMh's names of the radio's vdd-cx-mx, 1.8 V and 1.3 V; "": not said */
+		char supply[4][8];              /* RPMh's names of the radio's vdd-cx-mx, 1.8 V, 1.3 V and 3.3ch0 (model 2 only); "": not said */
 		const char *board_data, *regdb; /* the radio's board data and regulatory database, in fw-wifi/ */
 	} wifi;
 

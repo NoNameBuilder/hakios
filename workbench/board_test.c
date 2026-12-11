@@ -222,6 +222,9 @@ a71_wifi_profile(void)
 	    b->wifi.msa_memory_size == 0x180000 && b->wifi.dsp_memory == 0 && b->wifi.dsp_memory_size == 0 &&
 	    b->wifi.board_data != NULL && strcmp(b->wifi.board_data, "bdwlan.bin") == 0,
 	    "its wifi { }: a WCN3990 on SNOC, the MSA fixed region, its board data");
+	CHECK(b != NULL && strcmp(b->wifi.supply[0], "ldoa9") == 0 && strcmp(b->wifi.supply[1], "ldoc1") == 0 &&
+	    strcmp(b->wifi.supply[2], "ldoc2") == 0 && strcmp(b->wifi.supply[3], "ldoc10") == 0,
+	    "its wifi supplies: vdd-cx-mx, 1.8 V, 1.3 V, 3.3ch0 by their RPMh resource names");
 	/* its panel (panel { }): recorded, round-tripped from the board file, no driver claimed for it yet */
 	CHECK(hakios_board_has(HAKIOS_HAS_PANEL_S6E3FA9), "its listed panel feature");
 	CHECK(b != NULL && b->panel.model != NULL && strcmp(b->panel.model, "S6E3FA9_AMB667UM06") == 0 &&

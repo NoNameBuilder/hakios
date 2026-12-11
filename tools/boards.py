@@ -880,9 +880,11 @@ def load(problems=None):
                 problems.add(f'{rel} [wifi]', 'pins are three different pins of the SoC, 0 to 255: the radio\'s enable, Bluetooth\'s reset, '
                              'Bluetooth\'s sw-ctrl')
             supplies = radio.get('supplies', ['a', 'b', 'c'])
-            if len(supplies) != 3 or len(set(supplies)) != 3 or any(not re.fullmatch(r'[a-z0-9.]{1,7}', name) for name in supplies):
-                problems.add(f'{rel} [wifi]', 'supplies are three different names of RPMh resources, as the command database has them '
-                             '("smpb7": up to 7 lower-case letters, digits and dots): the radio\'s vdd-cx-mx, 1.8 V and 1.3 V')
+            want = 4 if radio['radio_model'] == 2 else 3
+            if len(supplies) != want or len(set(supplies)) != len(supplies) or any(not re.fullmatch(r'[a-z0-9.]{1,7}', name) for name in supplies):
+                problems.add(f'{rel} [wifi]', f'supplies are {"four" if want == 4 else "three"} different names of RPMh resources, as the command database has them '
+                             '("smpb7": up to 7 lower-case letters, digits and dots): the radio\'s vdd-cx-mx, 1.8 V and 1.3 V'
+                             + (', and its 3.3 V ch0 (a WCN3990, radio_model 2)' if want == 4 else ''))
         panel = data.get('panel')
         if panel is not None:
             supplies, millivolts = panel['supplies'], panel['supply_mv']
