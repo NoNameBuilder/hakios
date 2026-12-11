@@ -104,7 +104,9 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
  *                            pins { } is tlmm only), so there is no board value to take either from here.
  * With neither (the default kernel build) sec_ts_irq_init() of a non-NONE route fails closed, says so,
  * and the polling path above is the whole driver. SEC_TS_IRQ_DEFAULT_ROUTE is what sec_ts_thread() asks
- * for at bring-up (default NONE); a caller that has already init()ed is left alone.
+ * for at bring-up when no touch_irq= boot argument is given (default NONE); a caller that has already
+ * init()ed is left alone. The boot argument picks a route at runtime but supplies none: without its
+ * tile/bases a picked route takes the same fail-closed path above and polling continues.
  */
 enum sec_ts_irq_route {
 	SEC_TS_IRQ_ROUTE_NONE = 0,
@@ -184,6 +186,31 @@ sec_ts_irq_handler(__unused void *context, uint32_t intid)
 		__atomic_store_n(&irq_pending, true, __ATOMIC_SEQ_CST);
 	}
 	thread_wakeup((event_t)&irq_event);
+}
+
+/* boot-arg touch_irq=N: 0 none (polling, the default when it is not given, as SEC_TS_IRQ_DEFAULT_ROUTE
+ * says), 1 the aggregator route, 2 the dirconn route; any other value is said and is none. Numeric, as
+ * this driver's and the other touch drivers' arguments are. Selecting a route supplies nothing: sec_ts_irq_init() still fails
+ * closed to polling when its tile/PDC bases were not compiled in. */
+static enum sec_ts_irq_route
+sec_ts_irq_route_wanted(void)
+{
+	int32_t asked;
+
+	if (!PE_parse_boot_argn("touch_irq", &asked, sizeof(asked))) {
+		return SEC_TS_IRQ_DEFAULT_ROUTE;
+	}
+	switch (asked) {
+	case SEC_TS_IRQ_ROUTE_NONE:
+		return SEC_TS_IRQ_ROUTE_NONE;
+	case SEC_TS_IRQ_ROUTE_AGGREGATOR:
+		return SEC_TS_IRQ_ROUTE_AGGREGATOR;
+	case SEC_TS_IRQ_ROUTE_DIRCONN:
+		return SEC_TS_IRQ_ROUTE_DIRCONN;
+	default:
+		say("sec_ts: touch_irq=%d is not 0, 1 or 2: polling\n", asked);
+		return SEC_TS_IRQ_ROUTE_NONE;
+	}
 }
 
 int
@@ -872,7 +899,7 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 	__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 	say("sec_ts: touch screen ready, %u x %u, %u fingers; the event stack is read when its line is low, and every %u ms anyway\n",
 	    panel_x, panel_y, contacts, POLL_FALLBACK_MS);
-	if (!irq_initialized && sec_ts_irq_init(SEC_TS_IRQ_DEFAULT_ROUTE) != 0) {
+	if (!irq_initialized && sec_ts_irq_init(sec_ts_irq_route_wanted()) != 0) {
 		say("sec_ts: no touch interrupt route: polling\n");
 	}
 	for (unsigned tick = 1;; tick++) {
