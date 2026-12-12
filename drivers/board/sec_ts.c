@@ -13,6 +13,10 @@
  *   reports    the chip's event stack, read one event at a time (register 0x60, 16 bytes): a
  *              coordinate event carries a finger number, the action (press, move, release) and 12-bit
  *              x and y; the last byte's low five bits say how many more events are waiting
+ *   panel info at identify (register 0x23, 13 bytes) read between the identity and the
+ *              boot status, as the vendor driver's chip-info read does: per axis a nonzero
+ *              register value replaces the board's largest coordinate with value - 1
+ *              (sec,max_coords is likewise minus 1 there); a failed read keeps the board's
  *   power      DVDD switched by a PMIC GPIO through the SPMI arbiter (the board's touch-i2c { } dvdd:
  *              SPMI slave << 8 | the GPIO's peripheral) and, where the board names one, AVDD's switch
  *              on a pin of the SoC. There is no reset pin on this board: the chip's own power-on reset
@@ -69,6 +73,7 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 /* the chip's registers and what its events say (sec_ts.h in the vendor kernel) */
 #define SEC_TS_CMD_SENSE_ON             0x10
 #define SEC_TS_READ_ID                  0x52
+#define SEC_TS_READ_PANEL_INFO          0x23
 #define SEC_TS_READ_BOOT_STATUS         0x55
 #define SEC_TS_READ_ONE_EVENT           0x60
 #define SEC_TS_CMD_CLEAR_EVENT_STACK    0x62
@@ -798,9 +803,9 @@ command(uint8_t reg)
 /* ---- touches ------------------------------------------------------------------------------------------- */
 
 static struct { bool down; uint32_t x, y; } contact[10];
-static uint32_t panel_x, panel_y;       /* the largest coordinates: the board's */
+static uint32_t panel_x, panel_y;       /* the largest coordinates: the board's, until panel info replaces them */
 static uint32_t contacts;               /* how many fingers the chip reports */
-static struct { uint32_t looks, reports, events, positions, failures, reads_failed; } seen;
+static struct { uint32_t looks, reports, events, positions, failures, reads_failed, firsts; } seen;
 
 static void
 release_all(void)
@@ -821,11 +826,20 @@ coordinate(const uint8_t *event)
 	uint32_t type = ((event[6] >> 6) & 3) << 2 | ((event[7] >> 6) & 3);
 	uint32_t x = ((uint32_t)event[1] << 4) | (event[3] >> 4);
 	uint32_t y = ((uint32_t)event[2] << 4) | (event[3] & 0xf);
+	uint32_t raw_x, raw_y;
 
 	if (id == 0 || id > contacts) {
 		return;                 /* (the chip numbers fingers from 1) */
 	}
 	id--;
+	raw_x = x;
+	raw_y = y;
+	if (x > panel_x) {
+		x = panel_x;   /* (past the edge: saturate -- 65535 ends the posted range) */
+	}
+	if (y > panel_y) {
+		y = panel_y;
+	}
 	x = x * 65535 / panel_x;
 	y = y * 65535 / panel_y;
 	if (action == SEC_TS_ACTION_RELEASE) {
@@ -844,6 +858,11 @@ coordinate(const uint8_t *event)
 	seen.positions++;
 	if (action != SEC_TS_ACTION_PRESS && action != SEC_TS_ACTION_MOVE) {
 		return;
+	}
+	if (!contact[id].down && seen.firsts < 8) {
+		seen.firsts++;
+		say("sec_ts: first contact: finger %u raw bytes %02x %02x %02x %02x, raw %u,%u, scaled %u,%u, type %u\n",
+			id, event[0], event[1], event[2], event[3], raw_x, raw_y, x, y, type);
 	}
 	hakios_touch_post(contact[id].down ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, id, x, y);
 	contact[id].down = true;
@@ -929,6 +948,32 @@ identify(unsigned tries)
 		return false;
 	}
 	say("sec_ts: the chip at 0x%02x answers %02x %02x %02x\n", ADDRESS, id[0], id[1], id[2]);
+	/* Panel info (register 0x23, 13 bytes), between the identity and the boot status
+	 * as the vendor driver's chip-info read has it (sec_ts.c there): per axis a nonzero
+	 * register value overrides the board's largest coordinate with value - 1, the same
+	 * minus 1 as sec,max_coords gets there. A failed read keeps the board's, said. */
+	{
+		uint8_t info[13] = { 0 };
+
+		if (regs_read(SEC_TS_READ_PANEL_INFO, info, sizeof(info))) {
+			uint32_t chip_x = ((uint32_t)info[0] << 8) | info[1];
+			uint32_t chip_y = ((uint32_t)info[2] << 8) | info[3];
+			uint32_t disp_x = ((uint32_t)info[4] << 8) | info[5];
+			uint32_t disp_y = ((uint32_t)info[6] << 8) | info[7];
+
+			if (chip_x > 1 && chip_x - 1 <= 0x1000) {
+				panel_x = chip_x - 1;
+			}
+			if (chip_y > 1 && chip_y - 1 <= 0x1000) {
+				panel_y = chip_y - 1;
+			}
+			say("sec_ts: panel info: chip maxima %u x %u, display %u x %u, tx/rx %u/%u: coordinates %u x %u (the board said %u x %u)\n",
+				chip_x, chip_y, disp_x > 0 ? disp_x - 1 : 0, disp_y > 0 ? disp_y - 1 : 0,
+				info[8], info[9], panel_x, panel_y, WIRED->max_x, WIRED->max_y);
+		} else {
+			say("sec_ts: panel info could not be read: keeping the board's coordinates %u x %u\n", panel_x, panel_y);
+		}
+	}
 	if (!regs_read(SEC_TS_READ_BOOT_STATUS, &boot, 1)) {
 		say("sec_ts: its boot status could not be read\n");
 		return false;
