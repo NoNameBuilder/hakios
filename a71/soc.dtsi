@@ -59,7 +59,7 @@
 	// harvested read-only (stock reg <0xc3f000c 0x8>, live.dts:3053-3057, is an 8-byte locator, NOT
 	// the blob -- le32 base @+0, le32 size @+4 there; accept only if bytes db 30 03 0c verify at
 	// base+4; never put <0xc3f000c>/<0x8> here). While cmd-db == 0, boards/regulator.c answers the
-	// names below from fallback-names/fallback-addrs instead (paired, in order); a harvested blob
+		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00 0x50000 0x5003c 0x5000c>;   // paired, in order
 	// base wins over them. The addresses are this board's, from its TWRP cmd-db debugfs dump
 	// (tmp/cmddb_dump_twrp.txt, sha256 a41b1b5a...; all five slave bits [19:16] == 4): a wrong one
 	// votes the wrong RPMh slot with no magic check to catch it, so re-harvest after any firmware
@@ -69,7 +69,7 @@
 		cmd-db-size = <0>;          // TODO harvest: locator le32 @0x0c3f000c+4, before nonzero
 		rsc = <0x18220000>;         // apps_rsc drv-id 2, reg[0]
 		tcs-offset = <0xd00>;       // reg[1] 0x18220d00 - rsc
-		fallback-names = "rfclka1", "ldoa9", "ldoc1", "ldoc2", "ldoc10";
+		fallback-names = "rfclka1", "ldoa9", "ldoc1", "ldoc2", "ldoc10", "MC0", "SH0", "ACV";
 		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00>;   // paired with fallback-names, in order
 	};
 
