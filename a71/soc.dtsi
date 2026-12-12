@@ -81,22 +81,30 @@
 		channels = <0x0c600000>;        // "chnls": writes; optional, needed only by the drivers that write to a PMIC
 	};
 
+	// The SMMU between the SoC's devices and memory (apps_smmu@0x15000000, live.dts
+	// :10106). No camera-stream yet: msm_cam_smmu_ife's iommus list (live.dts IFE CB)
+	// carries 14 (SID, mask) pairs at port 0x30 and which pair ife-lite0 emits is not
+	// yet sourced uniquely -- do not guess it into camera-stream.
+	smmu {
+		apps = <0x15000000>;
+	};
+
 	// The camera subsystem's blocks (sdmmagpie camera; feature "camera-sm7325" NOT
 	// listed in board.dts -- substrate only, the camera gate stays closed). Bases from
 	// live.dts (camcc reg <0xad00000 0x10000> :625, csiphy0 0xace0000 :9101, ife-lite
 	// 0xacc4000 :9686, csid-lite 0xacc8000 :9666); offsets from mainline camcc-sm7150.c /
 	// gcc-sm7150.c, spot-identical in stock 4.14 camcc-sdmmagpie.c / gcc-sdmmagpie.c
 	// (top-gdsc and gcc-ahb/gcc-xo are mainline/stock respectively; the stock camcc
-	// file carries no GDSC structs). WARNING pll0-config/pll2-config: SM7150's PLLs
-	// are Fabia (pll0) and Agera (pll2); drivers/board/camera.c programs Lucid/Zonda
-	// register layouts. The words below are the sourced SM7150 numbers in the
-	// driver's slot order (pll0: L, CAL_L (Fabia's fixed 0x3f at 0x08), frac,
-	// config_ctl_hi=0, test_ctl, test_ctl_hi=0, post_div, user_ctl_hi=0,
-	// config_ctl_lo=0; pll2: L, config_ctl, config_ctl_hi, 0, user_ctl) and do NOT
-	// land on the right registers under the current driver (its OPMODE/ALPHA/CONFIG
-	// offsets are Lucid/Zonda's). Do not enable "camera-sm7325" until camera.c grows
-	// Fabia/Agera PLL support. slow-ahb likewise: SM7150's parent is PLL0 odd only
-	// (camcc-sm7150.c parent_map_8, 80 MHz = odd/5); the driver plans even.
+	// file carries no GDSC structs). pll0-config/pll2-config are the sourced SM7150
+	// numbers in the driver's slot order (pll0: L, CAL_L (Fabia's fixed 0x3f at 0x08),
+	// frac, config_ctl_hi=0, test_ctl, test_ctl_hi=0, post_div, user_ctl_hi=0,
+	// config_ctl_lo=0; pll2: L, config_ctl, config_ctl_hi, 0, user_ctl). SM7150's PLLs
+	// are Fabia (pll0) and Agera (pll2); camera.c programs those layouts since
+	// 00ea7f78, selected by the config words' shape (Lucid/Zonda profiles unchanged).
+	// Still open before enabling "camera-sm7325": slow-ahb (SM7150's parent is PLL0
+	// odd only, camcc-sm7150.c parent_map_8, 80 MHz = odd/5; the driver plans even),
+	// the sensors' chips and supplies (S2MPB03 + PM6150 rails, not a PM8008), the
+	// IFE SMMU stream pair above, and RPMh cx/mx levels (no cmd_db blob here).
 	camera {
 		camcc = <0x0ad00000>;
 		ife = <0x0acc4000>;
