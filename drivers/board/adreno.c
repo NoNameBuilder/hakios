@@ -1869,6 +1869,11 @@ step_gmu_firmware(void)
 #define GMU_DCACHE_CONFIG       GMU_WORD(0x4c01)
 #define GMU_SYS_BUS_CONFIG      GMU_WORD(0x4c0f)
 #define GMU_PWR_COL_INTER_FRAME_CTRL GMU_WORD(0x50c0)
+#define GMU_PWR_COL_INTER_FRAME_HYST GMU_WORD(0x50c1)        /* stock a6xx_reg.h:998 (0x1f8c1 less 0x1a800) */
+#define GMU_PWR_COL_SPTPRAC_HYST    GMU_WORD(0x50c2)        /* stock a6xx_reg.h:999 */
+#define GMU_PWR_COL_HYST_VALUE      0x000A1680     /* stock adreno_a6xx_gmu.c:287 GMU_PWR_COL_HYST */
+#define GMU_IFPC_ENABLE_MASK        0x3            /* BIT(1)|BIT(0), stock kgsl_gmu.h:37 */
+#define GMU_SPTP_ENABLE_MASK        0x5            /* BIT(2)|BIT(0), stock kgsl_gmu.h:36 */
 #define GMU_CX_GMU_WFI_CONFIG    GMU_WORD(0x5002)        /* stock 0x1f802 less GMU window 0x1a800; stock a6xx_gmu_start writes 0 (adreno_a6xx_gmu.c:350) */
 #define GMU_RPMH_CTRL           GMU_WORD(0x50e8)
 #define GMU_RPMH_CTRL_ALL       0xf11           /* the RPMh interface, and every vote the firmware may cast */
@@ -1977,6 +1982,15 @@ step_gmu_start(void)
 	put(&gmu, "icache_config", GMU_ICACHE_CONFIG, 1);
 	put(&gmu, "dcache_config", GMU_DCACHE_CONFIG, 1);
 	put(&gmu, "pwr_col_inter_frame_ctrl", GMU_PWR_COL_INTER_FRAME_CTRL, 0x9c40400);
+	if (gmu_legacy()) {
+		/* GEN1 idle is IFPC (stock kgsl_gmu.c:1448-1449, adreno-gpulist.h:405); power_config
+		 * (adreno_a6xx_gmu.c:320-330) writes both hysteresis words and RMWs both masks
+		 * (IFPC case falls through to SPTP_PC). Step 17 SPTP gating is unchanged. */
+		put(&gmu, "pwr_col_inter_frame_hyst", GMU_PWR_COL_INTER_FRAME_HYST, GMU_PWR_COL_HYST_VALUE);
+		set(&gmu, "pwr_col_inter_frame_ctrl", GMU_PWR_COL_INTER_FRAME_CTRL, GMU_IFPC_ENABLE_MASK);
+		put(&gmu, "pwr_col_sptprac_hyst", GMU_PWR_COL_SPTPRAC_HYST, GMU_PWR_COL_HYST_VALUE);
+		set(&gmu, "pwr_col_inter_frame_ctrl", GMU_PWR_COL_INTER_FRAME_CTRL, GMU_SPTP_ENABLE_MASK);
+	}
 	set(&gmu, "rpmh_ctrl", GMU_RPMH_CTRL, GMU_RPMH_CTRL_ALL);
 	put(&gmu, "gmu2host_intr_clr", GMU_GMU2HOST_INTR_CLR, 0xffffffff);
 
