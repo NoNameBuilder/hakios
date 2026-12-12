@@ -950,6 +950,16 @@ struct htc_ctx {
 	uint8_t eapol_buf[512], own_rsn[22];
 	unsigned eapol_len;
 	struct lx_wpa wpa;
+	/* DHCPv4 lease: bound state named for the future /dev/hakios-wifi
+	 * read (next scope copies these; no node this round) */
+	uint8_t dhcp_xid[4];
+	uint8_t dhcp_ip[4], dhcp_mask[4], dhcp_gw[4], dhcp_dns[4], dhcp_srv[4];
+	unsigned dhcp_lease_s, dhcp_rx;
+	bool dhcp_bound;		/* an ACK bound ip/mask/gw/dns/lease_s above */
+	bool dhcp_offer_seen, dhcp_ack_seen, dhcp_nak_seen;
+	uint8_t dhcp_offer_ip[4], dhcp_offer_srv[4];
+	unsigned dhcp_offer_lease;
+	uint8_t dhcp_pkt[14 + 20 + 8 + 300];	/* discover/request frame, built in place */
 };
 static struct htc_ctx htc_ctx;
 static uint8_t htc_seq[9];	/* per-endpoint HTC seq_no (ath10k_htc_prepare_tx_skb) */
@@ -1441,7 +1451,7 @@ ce1_drain(void)
 
 enum htc_wait { WAIT_HTCREADY, WAIT_CONNRESP, WAIT_SVCRDY, WAIT_WMIREADY,
     WAIT_HTTRESP, WAIT_HTTPVER, WAIT_SCANDONE, WAIT_VDEVSTART, WAIT_PEERMAP,
-    WAIT_ASSOCPOLL, WAIT_AUTH, WAIT_EAPOL, WAIT_SECIND };
+    WAIT_ASSOCPOLL, WAIT_AUTH, WAIT_EAPOL, WAIT_SECIND, WAIT_DHCP };
 
 static bool
 htc_wait(enum htc_wait what, unsigned ms)
@@ -1494,6 +1504,10 @@ htc_wait(enum htc_wait what, unsigned ms)
 			break;
 		case WAIT_SECIND:
 			if (htc_ctx.sec_ind_seen) return true;
+			break;
+		case WAIT_DHCP:
+			if (htc_ctx.dhcp_offer_seen || htc_ctx.dhcp_ack_seen ||
+			    htc_ctx.dhcp_nak_seen) return true;
 			break;
 		}
 		if (i >= ms) {
@@ -1669,6 +1683,9 @@ static uint64_t htt_frag_phys;
 static uint8_t *htt_frag_va;
 static uint64_t htt_rxring_phys, htt_rxbufs_phys, htt_rxidx_phys;
 static uint8_t *htt_rxbufs_va;
+static uint64_t htt_txframe_phys;	/* one contig page the tx frag desc points at */
+static uint8_t *htt_txframe_va;
+#define HTT_TXFRAME_MAX	2048
 static bool htt_setup_done;
 
 static const char *
@@ -1701,6 +1718,17 @@ htt_setup(void)
 	}
 	htt_frag_phys = kvtophys(page);
 	htt_frag_va = (uint8_t *)page;
+	/* the frame the frag desc[0] points at (mainline: the skb's own data,
+	 * not bytes after the HTT desc in the CE4 copy): one contig page,
+	 * sized for whole ethernet frames the CE4 256 maxlen never carries. */
+	page = 0;
+	if (kmem_alloc_contig(kernel_map, &page, 4096, 0, 0, 0,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
+	    page == 0 || kvtophys(page) == 0) {
+		return "the HTT tx frame buffer could not be allocated";
+	}
+	htt_txframe_phys = kvtophys(page);
+	htt_txframe_va = (uint8_t *)page;
 	/* ath10k_htt_send_frag_desc_bank_cfg_64: type 6, 1 bank, desc 72 B,
 	 * ids 0..1055 (max_num_pending_tx-1), q_state zero (no peer-flow-control
 	 * alloc, htt_tx.c) except record_size 1. */
@@ -1787,6 +1815,158 @@ htt_setup(void)
 	return NULL;
 }
 
+/* DHCPv4 wire helpers (big-endian; this file's get16/put16 are LE) and the
+ * 16-bit one's-complement checksum (cell.c's shape, renamed). */
+static unsigned
+dhcp_be16(const uint8_t *p)
+{
+	return (p[0] << 8) | p[1];
+}
+
+static uint32_t
+dhcp_be32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	    ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void
+dhcp_putbe16(uint8_t *p, unsigned v)
+{
+	p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v;
+}
+
+static uint16_t
+dhcp_cksum(const uint8_t *data, unsigned length)
+{
+	uint32_t sum = 0;
+
+	for (unsigned i = 0; i + 1 < length; i += 2) {
+		sum += (uint32_t)data[i] << 8 | data[i + 1];
+	}
+	if (length & 1) {
+		sum += (uint32_t)data[length - 1] << 8;
+	}
+	while (sum >> 16) {
+		sum = (sum & 0xffff) + (sum >> 16);
+	}
+	return (uint16_t)~sum;
+}
+
+/* DHCP reply parse (RFC 2131): ip points at an IPv4 packet, len its bytes
+ * on the wire. Only UDP dst 68, BOOTREPLY, our xid and our chaddr pass;
+ * options 53/54/51/1/3/6 are read. OFFER latches the offered yiaddr/server/
+ * lease, ACK binds ip/mask/gateway/DNS/lease into the ctx globals (named
+ * for the future /dev/hakios-wifi read), NAK latches for the restart. */
+static void
+dhcp_parse(const uint8_t *ip, unsigned len)
+{
+	static const uint8_t zeroxid[4] = { 0 };
+	unsigned ihl, iplen, avail, mtype = 0, lease = 0;
+	const uint8_t *udp, *bp, *opt, *end;
+	const uint8_t *srv = NULL, *mask = NULL, *gw = NULL, *dns = NULL, *leasep = NULL;
+	unsigned udplen;
+
+	if (len < 20 + 8 + 240 || (ip[0] >> 4) != 4 || ip[9] != 17 ||
+	    memcmp(htc_ctx.dhcp_xid, zeroxid, 4) == 0) {
+		return;
+	}
+	ihl = 4 * (ip[0] & 0xf);
+	iplen = dhcp_be16(ip + 2);
+	if (ihl < 20 || iplen < ihl + 8 || iplen > len) {
+		iplen = len;
+	}
+	udp = ip + ihl;
+	if (dhcp_be16(udp + 2) != 68) {
+		return;
+	}
+	udplen = dhcp_be16(udp + 4);
+	avail = iplen - ihl - 8;
+	if (udplen >= 8 && udplen - 8 < avail) {
+		avail = udplen - 8;
+	}
+	bp = udp + 8;
+	if (avail < 240 || bp[0] != 2 || memcmp(bp + 4, htc_ctx.dhcp_xid, 4) != 0 ||
+	    memcmp(bp + 28, htc_ctx.mac, 6) != 0 ||
+	    bp[236] != 0x63 || bp[237] != 0x82 || bp[238] != 0x53 || bp[239] != 0x63) {
+		return;
+	}
+	opt = bp + 240;
+	end = bp + avail;
+	while (opt + 2 <= end && *opt != 255) {
+		unsigned olen;
+
+		if (*opt == 0) {
+			opt++;
+			continue;
+		}
+		olen = opt[1];
+		if (opt + 2 + olen > end) {
+			break;
+		}
+		switch (opt[0]) {
+		case 53: if (olen >= 1) mtype = opt[2]; break;
+		case 54: if (olen >= 4) srv = opt + 2; break;
+		case 51: if (olen >= 4) leasep = opt + 2; break;
+		case 1:  if (olen >= 4) mask = opt + 2; break;
+		case 3:  if (olen >= 4) gw = opt + 2; break;
+		case 6:  if (olen >= 4) dns = opt + 2; break;
+		}
+		opt += 2 + olen;
+	}
+	htc_ctx.dhcp_rx++;
+	if (leasep != NULL) {
+		lease = dhcp_be32(leasep);
+	}
+	if (mtype == 2) {		/* OFFER */
+		if (get32(bp + 16) == 0 && srv == NULL) {
+			return;
+		}
+		memcpy(htc_ctx.dhcp_offer_ip, bp + 16, 4);
+		if (srv != NULL) {
+			memcpy(htc_ctx.dhcp_offer_srv, srv, 4);
+		} else {
+			memcpy(htc_ctx.dhcp_offer_srv, bp + 20, 4);
+		}
+		htc_ctx.dhcp_offer_lease = lease;
+		htc_ctx.dhcp_offer_seen = true;
+		say("wifi: dhcp offer %u.%u.%u.%u srv %u.%u.%u.%u lease %u\n",
+		    bp[16], bp[17], bp[18], bp[19],
+		    htc_ctx.dhcp_offer_srv[0], htc_ctx.dhcp_offer_srv[1],
+		    htc_ctx.dhcp_offer_srv[2], htc_ctx.dhcp_offer_srv[3], lease);
+	} else if (mtype == 5) {	/* ACK: bind */
+		memcpy(htc_ctx.dhcp_ip, bp + 16, 4);
+		if (mask != NULL) {
+			memcpy(htc_ctx.dhcp_mask, mask, 4);
+		}
+		if (gw != NULL) {
+			memcpy(htc_ctx.dhcp_gw, gw, 4);
+		} else {
+			memcpy(htc_ctx.dhcp_gw, bp + 20, 4);
+		}
+		if (dns != NULL) {
+			memcpy(htc_ctx.dhcp_dns, dns, 4);
+		}
+		if (srv != NULL) {
+			memcpy(htc_ctx.dhcp_srv, srv, 4);
+		} else {
+			memcpy(htc_ctx.dhcp_srv, bp + 20, 4);
+		}
+		htc_ctx.dhcp_lease_s = lease;
+		htc_ctx.dhcp_bound = true;
+		htc_ctx.dhcp_ack_seen = true;
+		say("wifi: dhcp bound %u.%u.%u.%u/%u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u lease %u\n",
+		    htc_ctx.dhcp_ip[0], htc_ctx.dhcp_ip[1], htc_ctx.dhcp_ip[2], htc_ctx.dhcp_ip[3],
+		    htc_ctx.dhcp_mask[0], htc_ctx.dhcp_mask[1], htc_ctx.dhcp_mask[2], htc_ctx.dhcp_mask[3],
+		    htc_ctx.dhcp_gw[0], htc_ctx.dhcp_gw[1], htc_ctx.dhcp_gw[2], htc_ctx.dhcp_gw[3],
+		    htc_ctx.dhcp_dns[0], htc_ctx.dhcp_dns[1], htc_ctx.dhcp_dns[2], htc_ctx.dhcp_dns[3],
+		    lease);
+	} else if (mtype == 6) {	/* NAK */
+		htc_ctx.dhcp_nak_seen = true;
+		say("wifi: dhcp nak\n");
+	}
+}
+
 /* In-order RX (ath10k_htt_rx_in_ord_ind, LL): hdr {info, peer le16, vdev,
  * pad, count le16} then count descs64 {paddr64, len le16, fw_desc, pad}.
  * MSDU sits at rx_desc msdu_payload (offset word 90 = byte 360, htt_setup);
@@ -1806,10 +1986,10 @@ rx_in_ord_parse(const uint8_t *p, unsigned plen)
 	count = get16(p + 6);
 	peer = get16(p + 2);
 	for (i = 0; i < count; i++) {
-		unsigned off = 8 + i * 12, mlen, avail, eoff = 0;
+		unsigned off = 8 + i * 12, mlen, avail, eoff = 0, ioff = 0;
 		uint64_t paddr;
 		const uint8_t *buf;
-		bool is_eapol = false;
+		bool is_eapol = false, is_ip = false;
 
 		if (off + 12 > plen) {
 			break;
@@ -1838,10 +2018,17 @@ rx_in_ord_parse(const uint8_t *p, unsigned plen)
 			    buf[hlen + 2] == 3 && buf[hlen + 6] == 0x88 && buf[hlen + 7] == 0x8e) {
 				eoff = hlen + 8;
 				is_eapol = true;
+			} else if (avail >= hlen + 8 && buf[hlen] == 0xaa && buf[hlen + 1] == 0xaa &&
+			    buf[hlen + 2] == 3 && buf[hlen + 6] == 0x08 && buf[hlen + 7] == 0x00) {
+				ioff = hlen + 8;	/* LLC/SNAP IPv4 (DHCP replies) */
+				is_ip = true;
 			}
 		} else if (avail >= 14 && buf[12] == 0x88 && buf[13] == 0x8e) {
 			eoff = 14;
 			is_eapol = true;
+		} else if (avail >= 14 && buf[12] == 0x08 && buf[13] == 0x00) {
+			ioff = 14;		/* ethernet-shaped IPv4 */
+			is_ip = true;
 		}
 		if (is_eapol && !htc_ctx.eapol_have && avail > eoff) {
 			htc_ctx.eapol_len = avail - eoff > 512 ? 512 : avail - eoff;
@@ -1850,40 +2037,49 @@ rx_in_ord_parse(const uint8_t *p, unsigned plen)
 			htc_ctx.eapol_rx++;
 			say("wifi3990: eapol rx len %u\n", htc_ctx.eapol_len);
 		}
+		if (is_ip) {
+			dhcp_parse(buf + ioff, avail - ioff);
+		}
 	}
 }
 
-/* Data frame (ath10k_htt_tx_64): one contiguous buffer HTC hdr + HTT
- * TX_FRM + tx_desc_64 + frame on CE4 (src_sz_max 256), the frag-desc[0] in
- * the bank pointing at the frame inside the tx slot the doorbell copy lands
- * in. flags0/pkt_type and peerid are the caller's (ethernet 0x40 for EAPOL,
- * RAW+MAC_HDR 0x01 for the nullfunc). ponytail: msdu id always 0. */
+/* Data frame (ath10k_htt_tx_64): the CE4 copy is only HTC hdr + HTT
+ * TX_FRM + tx_desc_64 (28 B, inside CE4's 256 src_sz_max); the frame itself
+ * sits in the contig tx-frame page and frag-desc[0] of ext_desc_64[0] in
+ * the bank points at it (mainline: the frag points at the skb data, the CE
+ * copy never carried it). This lifts the frame cap to HTT_TXFRAME_MAX --
+ * a DHCP discover at ~300 B never fit the old contiguous 228 B. flags0/
+ * pkt_type and peerid are the caller's (ethernet 0x40 for EAPOL/IP, RAW+
+ * MAC_HDR 0x01 for the nullfunc). ponytail: msdu id always 0, one frame
+ * in flight at a time (poll sends are serial here). */
 static const char *
 htt_tx_frame(const uint8_t *frame, unsigned flen, unsigned flags0, unsigned peerid,
     unsigned *idx_out)
 {
-	static uint8_t buf[256];
+	static uint8_t buf[28];
 	uint8_t *p = buf;
 	uint8_t *frag;
 
-	if (!htt_setup_done) {
+	if (!htt_setup_done || htt_txframe_va == NULL) {
 		return "HTT is not set up";
 	}
-	if (flen == 0 || 28 + flen > 256) {
+	if (flen == 0 || flen > HTT_TXFRAME_MAX) {
 		return "the data frame is too large";
 	}
 	*idx_out = ce_wr_index[4];
-	/* frags[0] of ext_desc_64[0] at bank+24: tword paddr_lo/hi, len_16 */
+	/* frame page + frags[0] of ext_desc_64[0] at bank+24: paddr_lo/hi, len_16 */
+	memcpy(htt_txframe_va, frame, flen);
+	FlushPoC_DcacheRegion((vm_offset_t)htt_txframe_va, flen);
 	frag = htt_frag_va + 24;
-	put32(frag, (uint32_t)(ce_tx_phys + 28));
-	put16(frag + 4, (unsigned)(ce_tx_phys >> 32));
+	put32(frag, (uint32_t)htt_txframe_phys);
+	put16(frag + 4, (unsigned)(htt_txframe_phys >> 32));
 	put16(frag + 6, flen);
 	FlushPoC_DcacheRegion((vm_offset_t)htt_frag_va, 72);
 
 	memset(buf, 0, sizeof(buf));
 	p[0] = (uint8_t)htc_ctx.htt_eid;
 	p[1] = 0;		/* HTT ep is creditless: flags 0 (tx_64) */
-	put16(p + 2, 1 + 19 + flen);
+	put16(p + 2, 1 + 19);	/* HTC length: HTT payload, frame rides the frag */
 	p[4] = 0;
 	p[5] = htc_seq[htc_ctx.htt_eid]++;
 	p[6] = p[7] = 0;
@@ -1896,8 +2092,6 @@ htt_tx_frame(const uint8_t *frame, unsigned flen, unsigned flags0, unsigned peer
 	put64(p + 6, htt_frag_phys);	/* frags_paddr: ext_desc[0] */
 	put16(p + 14, peerid);		/* peerid, freq pad zero */
 	p += 19;
-	memcpy(p, frame, flen);
-	p += flen;
 	return htif_send(4, buf, (unsigned)(p - buf)) == NULL ? NULL :
 	    "the data frame could not be sent";
 }
@@ -1943,6 +2137,114 @@ htt_eapol_tx(const uint8_t *eapol, unsigned len, unsigned *idx_out)
 	frame[13] = 0x8e;
 	memcpy(frame + 14, eapol, len);
 	return htt_tx_frame(frame, 14 + len, 0x40, htc_ctx.peer_id_map, idx_out);
+}
+
+/* DHCPv4 client, driver-local (no client exists in-tree to call: cell.c is a
+ * DHCP *server* for the tethered host; no dhclient/dhcpcd/udhcpc anywhere).
+ * DISCOVER broadcast (RFC 2131 BOOTP fixed fields: op/htype/hlen, xid,
+ * broadcast flag, chaddr=our MAC, cookie; options 53 msgtype, 55 PRL
+ * 1/3/6 = mask/router/DNS), OFFER parsed in dhcp_parse, REQUEST with
+ * options 50/54, ACK binds the lease. xid from read_random (the lx_wpa
+ * own_nonce idiom). Bounded like the auth retries: 3 sends x 1000 ms poll
+ * per phase, 3 NAK restarts -- then soft fail: the association and keys
+ * stay up, only the lease is missing. STOP at bound: no userland
+ * interface/route (next scope reads the dhcp_* globals). ponytail: no
+ * renew/rebind timers, no decline/release, one lease per on(). */
+static const char *
+dhcp_send(unsigned mtype)
+{
+	uint8_t *f = htc_ctx.dhcp_pkt;
+	uint8_t *ip = f + 14, *udp = ip + 20, *bp = udp + 8, *opt;
+	unsigned idx, paylen;
+
+	memset(f, 0, sizeof(htc_ctx.dhcp_pkt));
+	memset(f, 0xff, 6);			/* dst broadcast */
+	memcpy(f + 6, htc_ctx.mac, 6);		/* src */
+	f[12] = 0x08; f[13] = 0x00;		/* ethertype IPv4 */
+	ip[0] = 0x45;				/* v4, ihl 20 */
+	dhcp_putbe16(ip + 4, dhcp_be16(htc_ctx.dhcp_xid + 2));
+	ip[8] = 64;				/* ttl */
+	ip[9] = 17;				/* UDP */
+	memset(ip + 12, 0, 4);			/* src 0.0.0.0 */
+	memset(ip + 16, 0xff, 4);		/* dst 255.255.255.255 */
+	dhcp_putbe16(udp, 68);			/* sport */
+	dhcp_putbe16(udp + 2, 67);		/* dport */
+	/* UDP checksum zero: legal for IPv4 */
+	bp[0] = 1;				/* BOOTREQUEST */
+	bp[1] = 1;				/* htype ethernet */
+	bp[2] = 6;				/* hlen */
+	memcpy(bp + 4, htc_ctx.dhcp_xid, 4);
+	dhcp_putbe16(bp + 10, 0x8000);		/* flags: broadcast reply */
+	memcpy(bp + 28, htc_ctx.mac, 6);	/* chaddr */
+	bp[236] = 0x63; bp[237] = 0x82; bp[238] = 0x53; bp[239] = 0x63;
+	opt = bp + 240;
+	*opt++ = 53; *opt++ = 1; *opt++ = (uint8_t)mtype;
+	if (mtype == 3) {			/* REQUEST: the offered address + server */
+		*opt++ = 50; *opt++ = 4;
+		memcpy(opt, htc_ctx.dhcp_offer_ip, 4); opt += 4;
+		*opt++ = 54; *opt++ = 4;
+		memcpy(opt, htc_ctx.dhcp_offer_srv, 4); opt += 4;
+	}
+	*opt++ = 55; *opt++ = 3; *opt++ = 1; *opt++ = 3; *opt++ = 6;
+	*opt++ = 255;
+	paylen = (unsigned)(opt - bp);
+	dhcp_putbe16(udp + 4, 8 + paylen);
+	dhcp_putbe16(ip + 2, 20 + 8 + paylen);
+	dhcp_putbe16(ip + 10, dhcp_cksum(ip, 20));
+	return htt_tx_frame(f, 42 + paylen, 0x40, htc_ctx.peer_id_map, &idx);
+}
+
+static void
+dhcp_client(void)
+{
+	unsigned round, tries;
+
+	for (round = 0; round < 3 && !htc_ctx.dhcp_bound; round++) {
+		do {
+			read_random(htc_ctx.dhcp_xid, 4);
+		} while (htc_ctx.dhcp_xid[0] == 0 && htc_ctx.dhcp_xid[1] == 0 &&
+		    htc_ctx.dhcp_xid[2] == 0 && htc_ctx.dhcp_xid[3] == 0);
+		htc_ctx.dhcp_offer_seen = htc_ctx.dhcp_ack_seen = htc_ctx.dhcp_nak_seen = false;
+		for (tries = 0; tries < 3 && !htc_ctx.dhcp_offer_seen && !htc_ctx.dhcp_nak_seen; tries++) {
+			if (dhcp_send(1) != NULL) {
+				say("wifi: dhcp fail\n");
+				return;
+			}
+			say("wifi: dhcp discover xid %02x%02x%02x%02x\n",
+			    htc_ctx.dhcp_xid[0], htc_ctx.dhcp_xid[1],
+			    htc_ctx.dhcp_xid[2], htc_ctx.dhcp_xid[3]);
+			htc_wait(WAIT_DHCP, 1000);
+		}
+		if (htc_ctx.dhcp_nak_seen) {
+			say("wifi: dhcp restart %u\n", round + 1);
+			continue;
+		}
+		if (!htc_ctx.dhcp_offer_seen) {
+			break;
+		}
+		htc_ctx.dhcp_offer_seen = htc_ctx.dhcp_ack_seen = htc_ctx.dhcp_nak_seen = false;
+		for (tries = 0; tries < 3 && !htc_ctx.dhcp_ack_seen && !htc_ctx.dhcp_nak_seen; tries++) {
+			if (dhcp_send(3) != NULL) {
+				say("wifi: dhcp fail\n");
+				return;
+			}
+			say("wifi: dhcp request %u.%u.%u.%u srv %u.%u.%u.%u\n",
+			    htc_ctx.dhcp_offer_ip[0], htc_ctx.dhcp_offer_ip[1],
+			    htc_ctx.dhcp_offer_ip[2], htc_ctx.dhcp_offer_ip[3],
+			    htc_ctx.dhcp_offer_srv[0], htc_ctx.dhcp_offer_srv[1],
+			    htc_ctx.dhcp_offer_srv[2], htc_ctx.dhcp_offer_srv[3]);
+			htc_wait(WAIT_DHCP, 1000);
+		}
+		if (htc_ctx.dhcp_ack_seen) {
+			return;		/* bound token printed by dhcp_parse */
+		}
+		if (htc_ctx.dhcp_nak_seen) {
+			say("wifi: dhcp restart %u\n", round + 1);
+			continue;
+		}
+		break;
+	}
+	say("wifi: dhcp fail\n");
 }
 
 /* WMI start scan (ath10k_wmi_tlv_op_gen_start_scan behind cmd 0x3001 =
@@ -2259,8 +2561,8 @@ wmi_install_key(unsigned idx, unsigned flags, const uint8_t *key, unsigned klen)
  * passphrase + SSID (never printed), own_nonce fresh from read_random,
  * own RSN as sent in assoc, target RSN = the AP's beacon IE. Message 1 is
  * ANSWERED (msg2), message 3 KEYS (msg4 sent, then PTK pairwise idx 0 and
- * GTK group idx to the AP). STOP there: no group rekey beyond it, no
- * DHCP/IP. A refused/bad signed message leaves the network (lx_wpa). */
+ * GTK group idx to the AP). STOP there: no group rekey beyond it (DHCP
+ * is the caller's next step). A refused/bad signed message leaves. */
 static const char *
 wpa_handshake(void)
 {
@@ -2658,17 +2960,18 @@ htc_wmi_exchange(void)
 		goto out;
 	}
 	if (htc_ctx.wpa_mode) {
-		problem = wpa_handshake();	/* stop: keys in, no DHCP/IP here */
+		problem = wpa_handshake();	/* keys in; DHCP follows */
 		if (problem != NULL) {
 			goto out;
 		}
 	}
+	dhcp_client();	/* bound lease or soft fail; stop before userland */
 out:
 	htif_cause_token();
-	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u mgmt-done %u other %u rx-data %u eapol %u sec %u), ce2 dropped %u assoc-resp %u\n",
+	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u mgmt-done %u other %u rx-data %u eapol %u sec %u dhcp %u), ce2 dropped %u assoc-resp %u\n",
 	    htc_ctx.ce1_seen, htc_ctx.htt_rx_ind, htc_ctx.htt_tx_compl, htc_ctx.htt_mgmt_done,
 	    htc_ctx.htt_other, htc_ctx.rx_data, htc_ctx.eapol_rx, htc_ctx.htt_sec_ind,
-	    htc_ctx.dropped, htc_ctx.assoc_resp);
+	    htc_ctx.dhcp_rx, htc_ctx.dropped, htc_ctx.assoc_resp);
 	return problem;
 }
 
