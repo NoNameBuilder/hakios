@@ -22,6 +22,7 @@
  * a type the vendor does not name clamps to normal on the way up, and hover,
  * five fingers down/move/up, per-contact kind, and the queue-full and
  * boot-complete status events lifting every finger (the vendor's precedent).
+ * The rest of a report tokened raw, and a stack that ends early.
  * flipcover, stylus, proximity and jig still post nothing.
  * (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
@@ -238,6 +239,20 @@ event_status(unsigned stype, unsigned status_id, unsigned data1, unsigned left)
 	e[1] = (uint8_t)status_id;
 	e[2] = (uint8_t)data1;
 	e[7] = (uint8_t)(left & 0x1f);
+}
+
+/* the rest of the last staged report (sec_ts_event_coordinate bytes 4, 5, 6 low, 8, 9) */
+static void
+event_fields(unsigned z, unsigned major, unsigned minor, unsigned noise, unsigned max_strength)
+{
+	if (staged_events == 0) {
+		return;
+	}
+	staged[staged_events - 1][4] = (uint8_t)major;
+	staged[staged_events - 1][5] = (uint8_t)minor;
+	staged[staged_events - 1][6] = (uint8_t)((staged[staged_events - 1][6] & 0xc0) | (z & 0x3f));
+	staged[staged_events - 1][8] = (uint8_t)noise;
+	staged[staged_events - 1][9] = (uint8_t)max_strength;
 }
 
 static void
@@ -1456,6 +1471,41 @@ boot_complete_status_releases_and_other_status_is_inert(void)
 	return failures != 0;
 }
 
+static int
+report_fields_tokened_raw(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 100, 200, 1);
+	event_fields(42, 7, 3, 9, 200);
+	event(1, ACTION_MOVE, 110, 210, 0);
+	event_fields(43, 8, 4, 10, 201);
+	begin();
+	WAIT_FOR(posts >= 2, 3000);
+	CHECK(logged("touch: report fields finger 0 pressure 42 major 7 minor 3 noise 9 max-strength 200"),
+		"the raw report fields tokened: %s", log_text);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_MOVE, 0, scaled(110, 4096), scaled(210, 4096));
+	CHECK(posts == 2, "%u posts: the fields rode along, nothing extra", posts);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+a_short_stack_posts_only_what_arrived(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 100, 200, 2);
+	event(1, ACTION_RELEASE, 110, 210, 0);
+	begin();
+	WAIT_FOR(posts >= 2, 3000);
+	usleep(50000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_UP, 0, scaled(110, 4096), scaled(210, 4096));
+	CHECK(posts == 2, "%u posts: the missing tail posted nothing", posts);
+	quiesce();
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -1497,6 +1547,8 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "palm_on_second_contact_keeps_first_kind", palm_on_second_contact_keeps_first_kind },
 	{ "queue_full_status_releases_every_finger", queue_full_status_releases_every_finger },
 	{ "boot_complete_status_releases_and_other_status_is_inert", boot_complete_status_releases_and_other_status_is_inert },
+	{ "report_fields_tokened_raw", report_fields_tokened_raw },
+	{ "a_short_stack_posts_only_what_arrived", a_short_stack_posts_only_what_arrived },
 };
 
 int
