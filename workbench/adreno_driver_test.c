@@ -129,6 +129,12 @@ void HakiosGPUStop(void) {}
 /* what the GPU's user clients hold, from BoardGPU.cpp (for the log at a fault): none here */
 int hakios_gpu_memory_report(char *out, size_t room) { if (room > 0) { out[0] = 0; } return 0; }
 void hakios_tl(const char *format __unused, ...) {}
+/* the fallback levels lookup (board/regulator.h): no board-data fallback in these scenarios */
+uint32_t hakios_regulator_cmd_db_levels(const char *name __unused, uint16_t *levels __unused, unsigned max __unused, unsigned *count)
+{
+	if (count != NULL) { *count = 0; }
+	return 0;
+}
 
 /* the small image's files: none, unless a scenario puts one there */
 static const uint8_t *image_data;

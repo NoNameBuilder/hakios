@@ -118,7 +118,8 @@ SOC_SCHEMA = {
     'ipc': {'aoss': (int, True), 'ipcc': (int, True), 'smem': (int, True), 'smem_size': (int, True),
             'smem_lock': (int, True)},
     'rpmh': {'cmd_db': (int, True), 'cmd_db_size': (int, True), 'rsc': (int, True), 'tcs_offset': (int, True),
-             'fallback_names': ([str], False), 'fallback_addrs': ([int], False)},
+             'fallback_names': ([str], False), 'fallback_addrs': ([int], False),
+             'fallback_levels': ([[int]], False)},
     'scmi_perf': {'shmem': (int, True), 'mailbox': (int, True), 'doorbell': (int, True)},
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
@@ -632,11 +633,15 @@ def load_soc(path, problems):
     if isinstance(rpmh, dict) and ('fallback_names' in rpmh or 'fallback_addrs' in rpmh):
         names = rpmh.get('fallback_names') if isinstance(rpmh.get('fallback_names'), list) else []
         addrs = rpmh.get('fallback_addrs') if isinstance(rpmh.get('fallback_addrs'), list) else []
-        if len(names) != len(addrs) or not names or len(names) > 8 or len(set(names)) != len(names) or \
-                any(not re.fullmatch(r'[A-Za-z0-9.]{1,7}', name) for name in names) or any(not addr for addr in addrs):
-            problems.add(f'{shown(path)} [rpmh]', 'fallback-names and fallback-addrs go together, paired, one to eight: '
+        levels = rpmh.get('fallback_levels') if isinstance(rpmh.get('fallback_levels'), list) else None
+        if len(names) != len(addrs) or not names or len(names) > 12 or len(set(names)) != len(names) or \
+                any(not re.fullmatch(r'[A-Za-z0-9.]{1,7}', name) for name in names) or any(not addr for addr in addrs) or \
+                (levels is not None and (len(levels) != len(names) or
+                 any(not isinstance(row, list) or len(row) > 16 or any(not 0 <= lv <= 0xffff for lv in row) for row in levels))):
+            problems.add(f'{shown(path)} [rpmh]', 'fallback-names and fallback-addrs go together, paired, one to twelve: '
                          'different command-database resource names ("ldoa9") and the RPMh address each is asked at, '
-                         'for while cmd-db itself is 0')
+                         'for while cmd-db itself is 0; fallback-levels, if given, is one list of at most sixteen '
+                         'levels per name, in the same order (a rail\'s levels, "gfx.lvl"; an empty list: address only)')
     camera = data.get('camera')
     if isinstance(camera, dict) and all(isinstance(camera.get(key), list) for key in CAMCC_LISTS):
         mclks, phys = [len(camera[key]) for key in CAMCC_LISTS[:2]], [len(camera[key]) for key in CAMCC_LISTS[2:]]
@@ -883,8 +888,9 @@ def load(problems=None):
                 problems.add(f'{rel} [gpu]', 'firmware: the name of a directory of the small image, without slashes')
             if gpu['chip_id'] == 0:
                 problems.add(f'{rel} [gpu]', 'chip_id must not be 0')
-            if gpu['chip_id'] == 0x06010800:
-                problems.add(f'{rel} [gpu]', 'chip_id 0x06010800 (Adreno 618) is not supported: this driver knows only the Adreno 642 family')
+            if gpu['chip_id'] == 0x06010800 and not gpu.get('gmu_legacy'):
+                problems.add(f'{rel} [gpu]', 'chip_id 0x06010800 (Adreno 618) needs gmu-legacy: a GEN1 GMU (flat firmware, '
+                             'legacy power/HFI values); without it this driver knows only the Adreno 642 family')
             if ('alt_model' in gpu) != ('alt_bins' in gpu) or not 1 <= len(gpu.get('alt_bins', [0])) <= 2:
                 problems.add(f'{rel} [gpu]', 'alt_model goes with alt_bins, one or two speed bins')
         if 'mic' in data and not 0 <= data['mic']['codec_reset'] <= 255:
@@ -1184,6 +1190,11 @@ def table_text(socs, boards):
             if 'fallback_names' in rpmh and 'fallback_addrs' in rpmh:
                 fallback = (f', .fallback_name = {{ {", ".join(c_string(name) for name in rpmh["fallback_names"])} }}, '
                             f'.fallback_addr = {{ {", ".join(f"{addr:#x}" for addr in rpmh["fallback_addrs"])} }}')
+                if 'fallback_levels' in rpmh:
+                    rows = ', '.join('{ ' + ', '.join(f'{lv:#x}' for lv in row) + ' }' if row else '{ 0 }'
+                                     for row in rpmh['fallback_levels'])
+                    counts = ', '.join(str(len(row)) for row in rpmh['fallback_levels'])
+                    fallback += f', .fallback_levels = {{ {rows} }}, .fallback_level_count = {{ {counts} }}'
             out.append(f'\t\t.rpmh = {{ .cmd_db = {rpmh["cmd_db"]:#010x}, .cmd_db_size = {rpmh["cmd_db_size"]:#x}, '
                        f'.rsc = {rpmh["rsc"]:#010x}, .tcs_offset = {rpmh["tcs_offset"]:#x}{fallback} }},')
         keys = board.get('buttons')

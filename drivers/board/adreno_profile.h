@@ -26,8 +26,10 @@ struct adreno_board_profile {
 	struct adreno_speed speeds[6];
 };
 
-/* Adreno 618 (measured chip 0x06010800: stock-dtb:17081, a71/docs/hardware-baseline.md): this driver
- * knows only the 642 family's GMU transform and a660 firmware, so a profile for a 618 is refused. */
+/* Adreno 618 (measured chip 0x06010800: stock-dtb:17081, a71/docs/hardware-baseline.md): a GEN1 chip
+ * whose GMU firmware is the legacy flat image (adreno.c step 14) and whose power/HFI register
+ * values differ from the 642 family's (steps 16/17/20, keyed on gmu_legacy). A 618 profile is
+ * therefore taken only with gmu-legacy set; without it the profile is refused, as before. */
 #define ADRENO_618_CHIP_ID	0x06010800u
 
 /* A642's patch high nibble encodes target, not patch: GMU expects it in [31:28]. */
@@ -48,7 +50,7 @@ adreno_profile_for_board(void)
 	struct adreno_board_profile *p = &adreno_of_board;
 
 	if (!hakios_board_has(HAKIOS_HAS_GPU_A660) || board->gpu.chip_id == 0 ||
-	    board->gpu.chip_id == ADRENO_618_CHIP_ID ||
+	    (board->gpu.chip_id == ADRENO_618_CHIP_ID && board->gpu.gmu_legacy == 0) ||
 	    board->gpu.speed_count == 0 || board->gpu.speed_count > 5) {
 		return NULL;
 	}

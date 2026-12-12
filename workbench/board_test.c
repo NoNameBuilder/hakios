@@ -189,7 +189,8 @@ gpu_a642l(void)
 	    p->speeds[3].khz == 550000 && p->speeds[3].level == 192, "the speeds and their supply levels");
 }
 
-/* an Adreno 618 (chip 0x06010800) gets no profile: the 642 family's GMU transform and a660 firmware are not its */
+/* an Adreno 618 (chip 0x06010800) gets no profile without gmu-legacy: the 642 family's GMU
+ * transform and a660 firmware are not its; with the GEN1 legacy form set, it is taken */
 static void
 gpu_a618_rejected(void)
 {
@@ -201,7 +202,10 @@ gpu_a618_rejected(void)
 	fake = *hakios_board();
 	fake.gpu.chip_id = ADRENO_618_CHIP_ID;
 	found = &fake;		/* the lookup is done: the profile is read from this row */
-	CHECK(adreno_profile_for_board() == NULL, "chip %#x gets no profile", fake.gpu.chip_id);
+	CHECK(adreno_profile_for_board() == NULL, "chip %#x without gmu-legacy gets no profile", fake.gpu.chip_id);
+	fake.gpu.gmu_legacy = 1;
+	CHECK(adreno_profile_for_board() != NULL && adreno_profile_for_board()->gmu_legacy,
+	    "chip %#x with gmu-legacy gets the GEN1 profile", fake.gpu.chip_id);
 }
 
 /* the A71's Wi-Fi (WCN3990 SNOC, hardware-baseline.md WLAN): its board file's wifi { } says the radio

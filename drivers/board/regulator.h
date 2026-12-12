@@ -59,4 +59,12 @@ const char *hakios_regulator_withdraw(const char *name, uint32_t *asked, bool le
 uint32_t hakios_regulator_cmd_db_address(const char *name);
 const char *hakios_regulator_rpmh_send(const uint32_t *address, const uint32_t *data, unsigned count);
 
+/*
+ * A rail resource asked for by level (gfx.lvl & friends): its RPMh address and the levels RPMh
+ * numbers it by, from the command database this file maps -- or, while the SoC file names no
+ * blob (cmd_db == 0), from the board data's fallback table (address and levels, soc: rpmh { }).
+ * Either of levels/count may be NULL for the address alone. 0: no such resource.
+ */
+uint32_t hakios_regulator_cmd_db_levels(const char *name, uint16_t *levels, unsigned max, unsigned *count);
+
 #endif /* HAKIOS_REGULATOR_H */

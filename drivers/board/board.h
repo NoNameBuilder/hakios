@@ -239,8 +239,12 @@ struct hakios_board {
 		uint32_t rsc, tcs_offset;       /* the application processor's "drv-2"; where its slot sets begin */
 		/* ponytail: board-data addresses for named resources, asked only while cmd_db == 0 (no blob
 		 * base harvested); a NULL name is an empty slot. Blob first when its base is known. */
-		const char *fallback_name[8];
-		uint32_t fallback_addr[8];
+		const char *fallback_name[12];
+		uint32_t fallback_addr[12];
+		/* per-slot level lists for rail resources (gfx.lvl/cx.lvl/mx.lvl), from the same
+		 * command-database data; 0 count: address only (the regulator fallback above) */
+		uint16_t fallback_levels[12][16];
+		uint8_t fallback_level_count[12];
 	} rpmh;
 
 	/* the keys on the PMICs (board: buttons { }); a peripheral is slave << 8 | the high byte of its registers */

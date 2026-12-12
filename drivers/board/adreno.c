@@ -113,6 +113,7 @@
 
 #include "board.h"
 #include "log.h"
+#include "regulator.h"          /* the level-aware fallback lookup, while cmd_db == 0 */
 #include "time.h"
 
 static const struct adreno_board_profile *gpu_profile;
@@ -358,6 +359,9 @@ static const struct cmd_db_header *cmd_db;
 static uint32_t
 rpmh_resource(const char *name, uint16_t *levels, unsigned *level_count)
 {
+	if (CMD_DB_PHYS == 0) {     /* no blob harvested: the board data's fallback levels (regulator.c) */
+		return hakios_regulator_cmd_db_levels(name, levels, 16, level_count);
+	}
 	if (cmd_db == NULL) {
 		cmd_db = (const struct cmd_db_header *)ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);       /* memory, not registers */
 	}
@@ -2010,7 +2014,11 @@ static struct block pdc = { "pdc", 0, 0x10000 };        /* soc: adreno { } pdc (
 static bool
 step_gmu_queues(void)
 {
+	/* a650-and-later above; the GEN1 (a618/a630) set is Linux a6xx_gmu.c:600-604's else branch */
 	static const uint32_t program[5] = { 0xeaaae5a0, 0xe1a1ebab, 0xa2e0a581, 0xecac82e2, 0x0020edad };
+	static const uint32_t program_legacy[5] = { 0xa7a506a0, 0xa1e6a6e7, 0xa2e081e1, 0xe9a982e2, 0x0020e8a8 };
+	const uint32_t *rsc_program = gmu_legacy() ? program_legacy : program;
+	const uint32_t tcs2_data = gmu_legacy() ? 0x80000000u : 0x80000021u;        /* Linux a6xx_gmu.c:579-580 (a740 gets ...21) */
 
 	if (!cx_ready() || !gmu_runs) {
 		return false;
@@ -2024,8 +2032,8 @@ step_gmu_queues(void)
 	get(&pdc, "gpu_enable", PDC_GPU_ENABLE);
 
 	announce("give the GMU's RPMh channel its sleep and wake program (rscc), unless it has it");
-	if (get(&rscc, "seq_mem_0_drv0", RSCC_SEQ_MEM_0_DRV0) == program[0] &&
-	    get(&rscc, "hidden_tcs_cmd2_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 4) == 0x80000021) {
+	if (get(&rscc, "seq_mem_0_drv0", RSCC_SEQ_MEM_0_DRV0) == rsc_program[0] &&
+	    get(&rscc, "hidden_tcs_cmd2_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 4) == tcs2_data) {
 		goto programmed;
 	}
 	put(&rscc, "rsc_status0_drv0", RSCC_RSC_STATUS0_DRV0, 1u << 24);
@@ -2034,14 +2042,14 @@ step_gmu_queues(void)
 	put(&rscc, "hidden_tcs_cmd0_addr", RSCC_HIDDEN_TCS_CMD0_ADDR, 0);
 	put(&rscc, "hidden_tcs_cmd1_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 2, 0);
 	put(&rscc, "hidden_tcs_cmd1_addr", RSCC_HIDDEN_TCS_CMD0_ADDR + 4 * 2, 0);
-	put(&rscc, "hidden_tcs_cmd2_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 4, 0x80000021);    /* a650 and later */
+	put(&rscc, "hidden_tcs_cmd2_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 4, tcs2_data);    /* a650 and later: 0x80000021; GEN1: 0x80000000 */
 	put(&rscc, "hidden_tcs_cmd2_addr", RSCC_HIDDEN_TCS_CMD0_ADDR + 4 * 4, 0);
 	put(&rscc, "override_start_addr", RSCC_OVERRIDE_START_ADDR, 0);
 	put(&rscc, "pdc_seq_start_addr", RSCC_PDC_SEQ_START_ADDR, 0x4520);
 	put(&rscc, "pdc_match_value_lo", RSCC_PDC_MATCH_VALUE_LO, 0x4510);
 	put(&rscc, "pdc_match_value_hi", RSCC_PDC_MATCH_VALUE_HI, 0x4514);
 	for (unsigned i = 0; i < 5; i++) {
-		put(&rscc, "seq_mem_drv0", RSCC_SEQ_MEM_0_DRV0 + 4 * i, program[i]);
+		put(&rscc, "seq_mem_drv0", RSCC_SEQ_MEM_0_DRV0 + 4 * i, rsc_program[i]);
 	}
 	get(&rscc, "seq_mem_0_drv0", RSCC_SEQ_MEM_0_DRV0);
 
@@ -2291,6 +2299,15 @@ static struct block gpu = { "gpu", 0, 0x40000 };                        /* soc: 
 #define CP_RB_BASE              GPU_WORD(0x0800)
 #define GMU_CORE_REQUEST        (1u << 30)      /* of host2gmu_intr_set: keep the 3D core up for us; bit 31: no more */
 #define GMU_CORE_GRANTED        (1u << 31)      /* of gmu2host_intr_info */
+/* GEN1 (legacy) power control, Linux a6xx_gmu.c:375,411-425; word offsets from gen8_regs.h
+ * (G8_GMU_GX_SPTPRAC_POWER_CONTROL 0x1a881, G8_GMU_BOOT_SLUMBER_OPTION 0x1cbf8, GX/MX_VOTE_IDX
+ * 0x1cbf9/0x1cbfa) less the GMU window's word base 0x1a800 -- the same subtraction that maps
+ * G8_GMU_CM3_ITCM_START 0x1b400 to this file's GMU_WORD(0x0c00) and G8_GMU_HOST2GMU_INTR_SET
+ * 0x1f994 to GMU_WORD(0x5194). [H] until step 17's readbacks on a GEN1 chip confirm the window. */
+#define GMU_GX_SPTPRAC_POWER_CONTROL GMU_WORD(0x0081)
+#define GMU_BOOT_SLUMBER_OPTION GMU_WORD(0x2458)
+#define GMU_GX_VOTE_IDX         GMU_WORD(0x2459)
+#define GMU_MX_VOTE_IDX         GMU_WORD(0x245a)
 
 static uint32_t core_khz;               /* the 3D core's speed, as asked of the GMU */
 
@@ -2346,7 +2363,7 @@ step_core_power(void)
 
 	bw.levels = 1;
 	bw.ddr_commands = 3;
-	bw.ddr_wait = 7;
+	bw.ddr_wait = gmu_legacy() ? 0x01 : 7;      /* GEN1: a618_build_bw_table (Linux a6xx_hfi.c:274); the 618 GMU does no bus scaling */
 	bw.ddr_address[0] = rpmh_resource("SH0", NULL, NULL);
 	bw.ddr_address[1] = rpmh_resource("MC0", NULL, NULL);
 	bw.ddr_address[2] = rpmh_resource("ACV", NULL, NULL);
@@ -2379,21 +2396,57 @@ step_core_power(void)
 	announce("ask the GMU to power the 3D core and keep it powered");
 	get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS);
 	get(&gpucc, "gx_gdscr", GPUCC_GX_GDSCR);
-	put(&gmu, "host2gmu_intr_set", GMU_HOST2GMU_INTR_SET, GMU_CORE_REQUEST);
-	for (int i = 0; i < 5000 && !(granted & GMU_CORE_GRANTED); i++) {
-		sleep_us(100);
-		granted = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+	if (gmu_legacy()) {
+		/* GEN1 power-up, Linux a6xx_gmu.c:888-899,411-425,367-386: give the GMU the boot
+		 * slumber vote, enable manual SPTP power-collapse control, then the OOB below at
+		 * the legacy bit positions (set 16 / ack 24, a6xx_gmu.c:268-276; new: 30 / 31). */
+		uint32_t top_vote = perf.gpu[perf.gpu_levels - 1].vote;
+
+		put(&gmu, "gx_sptprac_power_control", GMU_GX_SPTPRAC_POWER_CONTROL, 0x778000);
+		for (int i = 0; i < 1000 && (rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0x38) != 0x28; i++) {
+			sleep_us(10);
+		}
+		get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS);
+		if ((rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0x38) != 0x28) {
+			printf("adreno: %u: manual SPTP power control does not engage (sptprac_pwr_clk_status %#x)\n", step,
+			    rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS));
+			return false;
+		}
+		put(&gmu, "boot_slumber_option", GMU_BOOT_SLUMBER_OPTION, 0);
+		put(&gmu, "gx_vote_idx", GMU_GX_VOTE_IDX, top_vote & 0xff);
+		put(&gmu, "mx_vote_idx", GMU_MX_VOTE_IDX, (top_vote >> 8) & 0xff);
+		put(&gmu, "host2gmu_intr_set", GMU_HOST2GMU_INTR_SET, 1u << 22);        /* BOOT_SLUMBER set */
+		for (int i = 0; i < 5000 && !(granted & (1u << 30)); i++) {
+			sleep_us(100);
+			granted = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+		}
+		put(&gmu, "gmu2host_intr_clr", GMU_GMU2HOST_INTR_CLR, 1u << 30);        /* BOOT_SLUMBER ack */
+		if (!(granted & (1u << 30))) {
+			printf("adreno: %u: the GMU does not take the boot-slumber vote (gmu2host_intr_info %#x)\n", step, granted);
+			return false;
+		}
+		granted = 0;
 	}
-	core_is_on = true;                      /* asked for, at least: to be given back */
-	put(&gmu, "gmu2host_intr_clr", GMU_GMU2HOST_INTR_CLR, GMU_CORE_GRANTED);
-	get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS);
-	get(&gpucc, "gx_gdscr", GPUCC_GX_GDSCR);
-	get(&gmu, "rpmh_power_state", GMU_RPMH_POWER_STATE);
-	if (!(granted & GMU_CORE_GRANTED) || (rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0xc0) != 0) {
-		printf("adreno: %u: the GMU does not power the 3D core (gmu2host_intr_info %#x, fw_init_result %#x)\n", step,
-		    granted, rd(gmu.base + GMU_CM3_FW_INIT_RESULT));
-		space_faulted(&gmu_space);
-		return false;
+	{
+		const uint32_t core_request = gmu_legacy() ? (1u << 16) : GMU_CORE_REQUEST;
+		const uint32_t core_granted = gmu_legacy() ? (1u << 24) : GMU_CORE_GRANTED;
+
+		put(&gmu, "host2gmu_intr_set", GMU_HOST2GMU_INTR_SET, core_request);
+		for (int i = 0; i < 5000 && !(granted & core_granted); i++) {
+			sleep_us(100);
+			granted = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+		}
+		core_is_on = true;                      /* asked for, at least: to be given back */
+		put(&gmu, "gmu2host_intr_clr", GMU_GMU2HOST_INTR_CLR, core_granted);
+		get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS);
+		get(&gpucc, "gx_gdscr", GPUCC_GX_GDSCR);
+		get(&gmu, "rpmh_power_state", GMU_RPMH_POWER_STATE);
+		if (!(granted & core_granted) || (rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0xc0) != 0) {
+			printf("adreno: %u: the GMU does not power the 3D core (gmu2host_intr_info %#x, fw_init_result %#x)\n", step,
+			    granted, rd(gmu.base + GMU_CM3_FW_INIT_RESULT));
+			space_faulted(&gmu_space);
+			return false;
+		}
 	}
 	if (!hfi_send("\"start\"", HFI_START, start, 1)) {
 		return false;
@@ -2770,9 +2823,13 @@ step_core_start(void)
 	put64(&gpu, "uche_write_thru_base", UCHE_WRITE_THRU_BASE, 0x0001fffffffff000ull);
 	put(&gpu, "uche_filter_cntl", UCHE_FILTER_CNTL, 0x804);
 	put(&gpu, "uche_cache_ways", UCHE_CACHE_WAYS, 0x4);
-	put(&gpu, "cp_roq_thresholds_2", CP_ROQ_THRESHOLDS_2, 0x02000140);
+	/* GEN1: the a640/a650 ROQ pair is for those families; a618 takes the else pair and no LPAC
+	 * (Linux a6xx_gpu.c:995-1007). Legacy here is exactly the GEN1 GMU form. */
+	put(&gpu, "cp_roq_thresholds_2", CP_ROQ_THRESHOLDS_2, gmu_legacy() ? 0x010000c0 : 0x02000140);
 	put(&gpu, "cp_roq_thresholds_1", CP_ROQ_THRESHOLDS_1, 0x8040362c);
-	put(&gpu, "cp_lpac_prog_fifo_size", CP_LPAC_PROG_FIFO_SIZE, 0x20);
+	if (!gmu_legacy()) {
+		put(&gpu, "cp_lpac_prog_fifo_size", CP_LPAC_PROG_FIFO_SIZE, 0x20);
+	}
 	put(&gpu, "cp_mem_pool_size", CP_MEM_POOL_SIZE, 128);
 	put(&gpu, "pc_dbg_eco_cntl", PC_DBG_ECO_CNTL, (gpu_profile ? gpu_profile->primitive_fifo : 0x00200000) | 0x200);
 	put(&gpu, "cp_ahb_cntl", CP_AHB_CNTL, 1);
@@ -4460,8 +4517,10 @@ blocks_of_board(void)
 
 	if (board == NULL || board->adreno.gpu == 0 || board->adreno.gmu == 0 || board->adreno.gpucc == 0 ||
 	    board->adreno.cx_misc == 0 || board->adreno.rscc == 0 || board->adreno.smmu == 0 || board->adreno.pdc == 0 ||
-	    board->adreno.qfprom == 0 || board->clocks.gcc == 0 || board->rpmh.cmd_db == 0 || board->rpmh.cmd_db_size == 0) {
-		return false;
+	    board->adreno.qfprom == 0 || board->clocks.gcc == 0 ||
+	    ((board->rpmh.cmd_db == 0 || board->rpmh.cmd_db_size == 0) &&
+	     hakios_regulator_cmd_db_levels("gfx.lvl", NULL, 0, NULL) == 0)) {
+		return false;           /* no command database, and no fallback levels for the rails either */
 	}
 	gcc.phys = board->clocks.gcc;
 	dispcc.phys = board->clocks.dispcc;     /* (0 without a display block described: display_layout_known() says) */

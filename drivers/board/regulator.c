@@ -84,7 +84,7 @@ regulator_fallback_address(const char *name)
 	if (b == NULL) {
 		return 0;
 	}
-	for (unsigned i = 0; i < 8; i++) {
+	for (unsigned i = 0; i < sizeof(b->rpmh.fallback_name) / sizeof(b->rpmh.fallback_name[0]); i++) {
 		if (b->rpmh.fallback_name[i] != NULL && strcmp(b->rpmh.fallback_name[i], name) == 0) {
 			return b->rpmh.fallback_addr[i];
 		}
@@ -142,6 +142,52 @@ uint32_t
 hakios_regulator_cmd_db_address(const char *name)
 {
 	return regulator_address(name);
+}
+
+/* A rail by level: the command database's entry and its level list, or -- while no blob base is
+ * known -- the board data's fallback slot for that name (address and levels alike). */
+uint32_t
+hakios_regulator_cmd_db_levels(const char *name, uint16_t *levels, unsigned max, unsigned *count)
+{
+	const struct hakios_board *b = hakios_board();
+
+	if (count != NULL) {
+		*count = 0;
+	}
+	if (!regulator_ensure_mapped()) {
+		return 0;
+	}
+	if (cmd_db != 0) {
+		const struct cmd_db_header *db = (const struct cmd_db_header *)cmd_db;
+
+		if (!hakios_cmd_db_valid(db)) {
+			return 0;
+		}
+		return hakios_cmd_db_levels(db, CMD_DB_SIZE, name, levels, max, count);
+	}
+	if (b == NULL) {
+		return 0;
+	}
+	for (unsigned i = 0; i < sizeof(b->rpmh.fallback_name) / sizeof(b->rpmh.fallback_name[0]); i++) {
+		if (b->rpmh.fallback_name[i] != NULL && strcmp(b->rpmh.fallback_name[i], name) == 0) {
+			if (levels != NULL && count != NULL) {
+				unsigned n = b->rpmh.fallback_level_count[i];
+
+				if (n > max) {
+					n = max;
+				}
+				if (n > sizeof(b->rpmh.fallback_levels[i]) / sizeof(b->rpmh.fallback_levels[i][0])) {
+					n = sizeof(b->rpmh.fallback_levels[i]) / sizeof(b->rpmh.fallback_levels[i][0]);
+				}
+				for (unsigned l = 0; l < n; l++) {
+					levels[l] = b->rpmh.fallback_levels[i][l];
+				}
+				*count = n;
+			}
+			return b->rpmh.fallback_addr[i];
+		}
+	}
+	return 0;
 }
 
 /* One write through RPMh where regulator_write() sends it, without the lock (the caller's). */
