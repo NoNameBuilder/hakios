@@ -54,7 +54,11 @@
  *           state is kept, said for the first 8, and the frame still queued whole.
  *           The spec frame carries no technology byte (status octet only), so the
  *           token's tech is the activated connection's tech/mode byte saved at
- *           activation (255 = none activated yet).
+ *           activation (255 = none activated yet). Activation-complete also sends
+ *           CORE_SET_POWER_SUB_STATE switched-on (full power, 20 09 01 00) once,
+ *           fail-soft: a refused or unanswered command is a token, the activation
+ *           stands (no rollback of discovery/activation, as nfc_deactivate's
+ *           ending is a token, never a failure of the round).
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -538,6 +542,39 @@ nfc_deactivate(unsigned slave, uint8_t type)
 	}
 }
 
+/* CORE_SET_POWER_SUB_STATE (20 09: CORE group OID 9): one octet, the power state --
+ * 0x00 SWITCHED_ON_STATE is full power; 0x01..0x03 are the switched-on substates (the
+ * screen-off states: Android's power-state words name substate 1 "screen off, unlocked").
+ * Sent once on the activation-complete path in nfc_discover below, with 0x00 (this driver
+ * runs screen-on, so full power is the sourced value). Fail-soft exactly as nfc_deactivate
+ * is: a token, the understood response queued, and never a rollback -- discovery and
+ * activation already landed before this is sent. The 90 ms bound is nfc_deactivate's
+ * ponytail (mainline's NCI_CMD_TIMEOUT is 5000, nci_core.h:54), token either way. */
+static void
+nfc_set_power(unsigned slave)
+{
+	static uint8_t frame[NFC_FRAME_MAX];
+	static const uint8_t power_cmd[] = { 0x20, 0x09, 0x01, 0x00 };   /* SWITCHED_ON_STATE: full power */
+	int length;
+
+	say("nfc: CORE_SET_POWER_SUB_STATE: switched-on (full power)\n");
+	if (!write_frame(slave, power_cmd, sizeof(power_cmd)) || !irq_ready()) {
+		say("nfc: CORE_SET_POWER_SUB_STATE not answered (90 ms bound): activation stands\n");
+		return;
+	}
+	length = read_frame(slave, frame, sizeof(frame));
+	if (length >= 4 && (frame[0] & 0xe0) == 0x40 && frame[1] == 0x09) {
+		cnt_status = frame[3];
+		say("nfc: CORE_SET_POWER_SUB_STATE rsp status %02x\n", frame[3]);
+		ring_put(frame, (unsigned)length);
+	} else {
+		say("nfc: CORE_SET_POWER_SUB_STATE response not understood (len %d): activation stands\n", length);
+		if (length > 0) {
+			say_hex(frame, length);
+		}
+	}
+}
+
 /* =4: the ACTIVATED notification's per-tech parameters, read at mainline's offsets
  * (net/nfc/nci/ntf.c's extractors, called by its activation handler for exactly these techs:
  * passive poll A/B/F/V and listen; active-poll modes fall to raw hex here -- mainline errors
@@ -902,6 +939,7 @@ nfc_discover(unsigned slave, bool activate)
 		 * the NFCC refuses (rsp status, or no activation notification) ends the round the
 		 * discovery way -- deactivate discovery, chip off -- as =2 always did. */
 		if (nfc_activate(slave, first_id, first_proto)) {
+			nfc_set_power(slave);   /* activation-complete: full power, fail-soft (token, no rollback) */
 			return true;
 		}
 		nfc_deactivate(slave, 3);
