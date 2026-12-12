@@ -714,13 +714,22 @@ if [ -n "$ADSP" ] && [ -f ../fw-audio/adsp.mdt ]; then
 	mkdir -p root/fw
 	install -m 0644 ../fw-audio/adsp.mdt ../fw-audio/adsp.b0[2-9] ../fw-audio/adsp.b[1-9][0-9] root/fw/
 fi
+# ... and with ADSP=1 the sensors domain's files (bsd/dev/board/fastrpc.c, sensors=1), at the Android paths
+# below fw/sensors/, from ../fw-sensors (the phone's persist registry and vendor config, not in the repository;
+# no sensorspd is pulled: it is static in the DSP's image above). A manifest is made if the harvest has none:
+# fastrpc.c's directory reads walk it sorted, its file reads do not need it.
+if [ -n "$ADSP" ] && [ -d ../fw-sensors ]; then
+	mkdir -p root/fw/sensors
+	cp -a ../fw-sensors/. root/fw/sensors/
+	[ -f root/fw/sensors/manifest ] || find ../fw-sensors -type f ! -name manifest | sed 's|^\.\./fw-sensors/||' | sort > root/fw/sensors/manifest
+fi
 # Firmware that is not there is otherwise silent at build time and speaks only much later, deep in a
 # device log -- "adreno: THE GPU IS NOT STARTED: the small image has no fw/a660_gmu.bin" cost a phone
 # slot on 19 October 2026. It is the vendor's and never in the repository, so a copy made with bare
 # git worktree add has none of it, and neither has one whose tools/new-workspace.sh predates the fw-*
 # loop there. Say what went in and what was not there to go in; what each one is for is above.
 fwhave='' fwnone=''
-for d in gpu wifi haptic camera audio bt; do
+for d in gpu wifi haptic camera audio bt sensors; do
 	if [ -d ../fw-$d ]; then fwhave="$fwhave $d"; else fwnone="$fwnone $d"; fi
 done
 echo "build.sh: fw/: $(ls -1 root/fw 2>/dev/null | wc -l) files from ../fw-*:${fwhave:- none present}${fwnone:+, absent:$fwnone}"
@@ -820,6 +829,12 @@ if [ -n "$FLASHBOOT" ] && [ -f $CACHE/dyld_shared_cache_$ARCH ]; then
 		mkdir -p flashboot/fw
 		cp ../fw-audio/aw882xx_acf.bin flashboot/fw/
 	fi
+	# the sensors domain's files, as in the system image's /fw/sensors (fastrpc.c, sensors=1): from ../fw-sensors
+	if [ -d ../fw-sensors ]; then
+		mkdir -p flashboot/fw/sensors
+		cp -a ../fw-sensors/. flashboot/fw/sensors/
+		[ -f flashboot/fw/sensors/manifest ] || find ../fw-sensors -type f ! -name manifest | sed 's|^\.\./fw-sensors/||' | sort > flashboot/fw/sensors/manifest
+	fi
 	# the package manager's prefix, when ../components/tweaks/tools/mk-jb.sh has fetched one: /jb of the boot volume, which is
 	# /private/preboot/jb once the Darwin volume is the root -- the volume where a rootless jailbreak keeps its
 	# Procursus on an iPhone as well; init grafts it onto /var/jb (init/init.c, mount_writable)
@@ -909,6 +924,15 @@ if [ -f $DARWIN_FW/system.manifest ] && [ -f $CACHE/dyld_shared_cache_$ARCH ] &&
 	if [ -f ../fw-audio/aw882xx_acf.bin ]; then
 		mkdir -p sysroot/fw
 		cp ../fw-audio/aw882xx_acf.bin sysroot/fw/
+	fi
+	# ... and the sensors domain's files (fastrpc.c, sensors=1), at the Android paths below /fw/sensors/:
+	# the phone's registry (/mnt/vendor/persist/sensors/registry/) and chips' configuration
+	# (/vendor/etc/sensors/config/, /sys/devices/soc0/), from ../fw-sensors (never in the repository);
+	# a manifest is made if the harvest has none
+	if [ -d ../fw-sensors ]; then
+		mkdir -p sysroot/fw/sensors
+		cp -a ../fw-sensors/. sysroot/fw/sensors/
+		[ -f sysroot/fw/sensors/manifest ] || find ../fw-sensors -type f ! -name manifest | sed 's|^\.\./fw-sensors/||' | sort > sysroot/fw/sensors/manifest
 	fi
 	# the package manager's prefix, when ../components/tweaks/tools/mk-jb.sh has fetched one: the Procursus bootstrap with
 	# Sileo in it, as /jb. It cannot live at /var/jb in the image -- /private/var is a memory
