@@ -1886,6 +1886,7 @@ step_gmu_firmware(void)
 #define GMU_STARTED_MASK        0x1ff           /* of fw_init_result, for firmware newer than core 0x20010004 */
 #define GMU_STARTED             0x100
 #define GMU_FAILED              0xe00
+#define GMU_STARTED_GEN1        0xbabeface      /* GEN1 (legacy) fw success value: stock a6xx_gmu_start polls it full-word */
 
 /* The table at the head of the HFI page and the three queues after it, as the vendor's driver lays them out. */
 struct hfi_queue {
@@ -1953,8 +1954,10 @@ step_gmu_start(void)
 		get(&rscc, "seq_busy_drv0", RSCC_SEQ_BUSY_DRV0);
 	}
 	rsc_awake = true;
-	put(&gmu, "cx_falnext_intf", GMU_CX_FALNEXT_INTF, 1);
-	put(&gmu, "cx_fal_intf", GMU_CX_FAL_INTF, 1);
+	if (!gmu_legacy()) {	/* a650-and-later only: Linux a6xx_gmu.c:802; stock GEN1 never writes these */
+		put(&gmu, "cx_falnext_intf", GMU_CX_FALNEXT_INTF, 1);
+		put(&gmu, "cx_fal_intf", GMU_CX_FAL_INTF, 1);
+	}
 	put(&gmu, "general_7", GMU_GENERAL_7, 1);
 	put(&gmu, "cm3_fw_init_result", GMU_CM3_FW_INIT_RESULT, 0);
 	put(&gmu, "cm3_boot_config", GMU_CM3_BOOT_CONFIG, 2);
@@ -1975,7 +1978,7 @@ step_gmu_start(void)
 
 	gmu_runs = true;
 	put(&gmu, "cm3_sysreset", GMU_CM3_SYSRESET, 0);
-	for (int i = 0; i < 5000 && (result & GMU_STARTED_MASK) != GMU_STARTED && !(result & GMU_FAILED); i++) {
+	for (int i = 0; i < 5000 && (result & GMU_STARTED_MASK) != GMU_STARTED && !(gmu_legacy() && result == GMU_STARTED_GEN1) && !(result & GMU_FAILED); i++) {
 		sleep_us(100);
 		result = rd(gmu.base + GMU_CM3_FW_INIT_RESULT);
 	}
@@ -1983,7 +1986,7 @@ step_gmu_start(void)
 	get(&gmu, "gmu2host_intr_info", GMU_GMU2HOST_INTR_INFO);
 	get(&gmu, "ao_host_interrupt_status", GMU_AO_HOST_INTERRUPT_STATUS);
 	get(&gmu, "hfi_ctrl_status", GMU_HFI_CTRL_STATUS);
-	if (space_faulted(&gmu_space) || (result & GMU_STARTED_MASK) != GMU_STARTED) {
+	if (space_faulted(&gmu_space) || ((result & GMU_STARTED_MASK) != GMU_STARTED && !(gmu_legacy() && result == GMU_STARTED_GEN1))) {
 		printf("adreno: %u: the GMU's firmware does not come up\n", step);
 		gmu_post_mortem();
 		return false;
@@ -2318,6 +2321,7 @@ static uint32_t core_khz;               /* the 3D core's speed, as asked of the 
  * GMU itself; the table of bus bandwidth votes, of which Linux gets by with the one for "off"
  * (a6xx_hfi.c: adreno_7c3_build_bw_table); "start"; and the speed wanted now. Then the request
  * to keep the 3D core powered while we use it (a6xx_gmu_oob_set), and its registers can be read.
+ * (GEN1 takes its boot-slumber vote and enables manual SPTP control before these tables, in fw_start: below.)
  */
 static bool
 step_core_power(void)
@@ -2387,34 +2391,16 @@ step_core_power(void)
 	}
 	core_khz = speeds[vote[2]].khz;
 	printf("adreno: %u: the speed wanted: %u MHz\n", step, core_khz / 1000);
-	announce("send the GMU its tables (speeds and supply levels, bus votes), \"start\", and the speed wanted; "
-	    "from here on it casts votes in RPMh by itself");
-	if (!hfi_send("the table of speeds", HFI_PERF_TABLE, &perf.header, sizeof(perf) / 4) ||
-	    !hfi_send("the table of bus votes", HFI_BW_TABLE, &bw.header, sizeof(bw) / 4) ||
-	    !hfi_send("\"start the core firmware\"", HFI_CORE_FW_START, core_start, 2) ||
-	    !hfi_send("the speed wanted", HFI_GX_BW_PERF_VOTE, vote, 4)) {
-		return false;
-	}
-
 	announce("ask the GMU to power the 3D core and keep it powered");
 	get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS);
 	get(&gpucc, "gx_gdscr", GPUCC_GX_GDSCR);
 	if (gmu_legacy()) {
-		/* GEN1 power-up, Linux a6xx_gmu.c:888-899,411-425,367-386: give the GMU the boot
-		 * slumber vote, enable manual SPTP power-collapse control, then the OOB below at
-		 * the legacy bit positions (set 16 / ack 24, a6xx_gmu.c:268-276; new: 30 / 31). */
+		/* GEN1 power-up, in the vendor order (stock adreno_a6xx_gmu.c:1096-1105; Linux
+		 * a6xx_gmu.c:889-896,411-425,367-386): the boot-slumber vote first, then manual
+		 * SPTP power-collapse control; the core OOB below keeps the legacy bit positions
+		 * (set 16 / ack 24, a6xx_gmu.c:268-276; new: 30 / 31). */
 		uint32_t top_vote = perf.gpu[perf.gpu_levels - 1].vote;
 
-		put(&gmu, "gx_sptprac_power_control", GMU_GX_SPTPRAC_POWER_CONTROL, 0x778000);
-		for (int i = 0; i < 1000 && (rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0x38) != 0x28; i++) {
-			sleep_us(10);
-		}
-		get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS);
-		if ((rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0x38) != 0x28) {
-			printf("adreno: %u: manual SPTP power control does not engage (sptprac_pwr_clk_status %#x)\n", step,
-			    rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS));
-			return false;
-		}
 		put(&gmu, "boot_slumber_option", GMU_BOOT_SLUMBER_OPTION, 0);
 		put(&gmu, "gx_vote_idx", GMU_GX_VOTE_IDX, top_vote & 0xff);
 		put(&gmu, "mx_vote_idx", GMU_MX_VOTE_IDX, (top_vote >> 8) & 0xff);
@@ -2428,8 +2414,28 @@ step_core_power(void)
 			printf("adreno: %u: the GMU does not take the boot-slumber vote (gmu2host_intr_info %#x)\n", step, granted);
 			return false;
 		}
+		put(&gmu, "gx_sptprac_power_control", GMU_GX_SPTPRAC_POWER_CONTROL, 0x778000);
+		for (int i = 0; i < 1000 && (rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0x38) != 0x28; i++) {
+			sleep_us(10);
+		}
+		get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS);
+		if ((rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0x38) != 0x28) {
+			printf("adreno: %u: manual SPTP power control does not engage (sptprac_pwr_clk_status %#x)\n", step,
+			    rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS));
+			return false;
+		}
 		granted = 0;
 	}
+
+	announce("send the GMU its tables (speeds and supply levels, bus votes), \"start\", and the speed wanted; "
+	    "from here on it casts votes in RPMh by itself");
+	if (!hfi_send("the table of speeds", HFI_PERF_TABLE, &perf.header, sizeof(perf) / 4) ||
+	    !hfi_send("the table of bus votes", HFI_BW_TABLE, &bw.header, sizeof(bw) / 4) ||
+	    !hfi_send("\"start the core firmware\"", HFI_CORE_FW_START, core_start, 2) ||
+	    !hfi_send("the speed wanted", HFI_GX_BW_PERF_VOTE, vote, 4)) {
+		return false;
+	}
+
 	{
 		const uint32_t core_request = gmu_legacy() ? (1u << 16) : GMU_CORE_REQUEST;
 		const uint32_t core_granted = gmu_legacy() ? (1u << 24) : GMU_CORE_GRANTED;
