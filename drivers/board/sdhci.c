@@ -41,7 +41,7 @@
  *   register the card with; the 400 kHz clock is only ever raised less,
  *   never to a data rate, until then.
  *
- * emmc=1/2/3/4 the SDCC1 host's eMMC, identification only and read-only: the
+ * emmc=1/2/3/4/5 the SDCC1 host's eMMC, identification only and read-only: the
  *            GCC SDCC1 clocks on at the 400 kHz identification rate, host
  *            reset, power on, then CMD0/CMD1 (sector mode)/CMD2/CMD3
  *            (RCA 1)/CMD9/CMD7(/CMD16) as mmc_attach_mmc()/mmc_init_card()
@@ -72,7 +72,22 @@
  *            and the access is switched back to the user area (the
  *            restore mmc_init_card() does at mmc.c) with a re-read of
  *            user sector 0 as proof. A failed switch still tries the
- *            restore. Read-only, as everywhere here.
+ *            restore.
+ *            At emmc=5 the HS200 timing switch is attempted last, over
+ *            the retained EXT_CSD: bus width 8 and HS_TIMING=2 by CMD6,
+ *            the SDCC1 apps clock raised to the table's 192 MHz entry
+ *            (the nearest the F-table has to the 200 MHz nominal), the
+ *            CM DLL initialized and tuned phase by phase with CMD21
+ *            (mainline sdhci_msm_execute_tuning()'s shape), and sector
+ *            0 re-read at speed as proof. ANY failure clocks back to
+ *            the 400 kHz identification rate, switches HS_TIMING and
+ *            the bus width back, and says the legacy restore -- the
+ *            card is never left half-switched.
+ *   ponytail: 1.8 V signaling is the HC2 bit only (the IO regulator
+ *   level is the bootloader's, as stock's HS200_1p8v mode implies);
+ *   the HS400/DDR steps and clock rates above 192 MHz wait for a
+ *   consumer. Data reads stay read-only.
+ *            Read-only, as everywhere here.
  *   ponytail: HS200/HS400 speeds, bus width and tuning wait for a consumer
  *   above identification (the eMMC's fast modes are 1.8 V work). No writes
  *   to the eMMC ever: CMD24 is used only on the SDCC2 card, by sdmmc=6.
@@ -103,9 +118,9 @@
  * version registers (sdhci.h).
  *
  * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
- * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1/2/3 (the
- * eMMC's identification, =2 adding the EXT_CSD read, =3 the GPT parse,
- * =4 the boot1 read)
+ * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1/2/3/4/5
+ * (the eMMC's identification, =2 adding the EXT_CSD read, =3 the GPT
+ * parse, =4 the boot1 read, =5 the HS200 attempt)
  * asks for it, and every
  * failure is said and left there:
  * the boot carries on.
@@ -217,6 +232,38 @@ static vm_offset_t tlmm;
 #define MMC_CMD13_SEND_STATUS	13	/* MMC_SEND_STATUS, R1 */
 #define MMC_SWITCH_MODE_WRITE_BYTE	0x03u	/* set the byte to value (mmc.h:432) */
 #define MMC_R1_SWITCH_ERROR	(1u << 7)	/* R1_SWITCH_ERROR (mmc.h:156) */
+#define EXT_CSD_BUS_WIDTH	183	/* R/W (mmc.h:279) */
+#define EXT_CSD_HS_TIMING	185	/* R/W (mmc.h:281) */
+#define EXT_CSD_GENERIC_CMD6_TIME	248	/* RO, 10 ms units (mmc.h:310) */
+#define EXT_CSD_TIMING_LEGACY	0	/* backed-out timing (mmc.c HS200 err path) */
+#define EXT_CSD_TIMING_HS200	2	/* EXT_CSD_TIMING_HS200 (mmc.h:379) */
+#define EXT_CSD_BUS_WIDTH_1	0	/* EXT_CSD_BUS_WIDTH_1 (mmc.h:370) */
+#define EXT_CSD_BUS_WIDTH_8	2	/* EXT_CSD_BUS_WIDTH_8 (mmc.h:372) */
+#define EXT_CSD_CARD_TYPE_HS200	0x30u	/* HS200_1_8V|HS200_1_2V bits (mmc.h:359-363) */
+#define MMC_CMD21_SEND_TUNING_BLOCK	21	/* MMC_SEND_TUNING_BLOCK, R1 */
+#define SDHCI_HOST_CONTROL2_WORD	0x3c	/* word holding HC2 at bits[23:16] (sdhci.h:226) */
+#define SDHCI_HC2_VOLTAGE_180	(1u << 19)	/* HC2 bit3, 1.8 V signaling (in the 0x3c word) */
+#define SDHCI_HOST_CTRL_4BITBUS	0x02u	/* HOST_CONTROL byte (sdhci.h:112) */
+#define SDHCI_HOST_CTRL_8BITBUS	0x20u	/* HOST_CONTROL byte (sdhci.h:120) */
+/* SDCC v5 vendor space (sdhci_msm_v5_offset, sdhci-msm.c:192-219) */
+#define SDCC_DLL_CONFIG		0x200
+#define SDCC_DLL_STATUS		0x208
+#define SDCC_VENDOR_SPEC	0x20c
+#define SDCC_DLL_CONFIG_2	0x254
+#define SDCC_DLL_CONFIG_3	0x258
+#define SDCC_DLL_USR_CTL	0x388
+#define SDCC_CORE_DLL_LOCK	(1u << 7)	/* CORE_DLL_LOCK (sdhci-msm.c:54) */
+#define SDCC_CORE_DLL_EN	(1u << 16)	/* CORE_DLL_EN (:56) */
+#define SDCC_CORE_CDR_EN	(1u << 17)
+#define SDCC_CORE_CK_OUT_EN	(1u << 18)
+#define SDCC_CORE_CDR_EXT_EN	(1u << 19)
+#define SDCC_CORE_DLL_PDN	(1u << 29)
+#define SDCC_CORE_DLL_RST	(1u << 30)
+#define SDCC_CDR_SELEXT_SHIFT	20	/* (:128) */
+#define SDCC_CDR_SELEXT_MASK	(0xfu << SDCC_CDR_SELEXT_SHIFT)
+#define SDCC_CMUX_PHASE_SHIFT	24	/* (:130-131) */
+#define SDCC_CMUX_PHASE_MASK	(7u << SDCC_CMUX_PHASE_SHIFT)
+#define SDCC_VENDOR_CLK_PWRSAVE	(1u << 1)	/* CORE_CLK_PWRSAVE (:77) */
 #define SD_CMD17_READ_SINGLE	17	/* MMC_READ_SINGLE_BLOCK, R1 (mmc.h:53) */
 #define SD_CMD24_WRITE_SINGLE	24	/* MMC_WRITE_BLOCK, R1 (mmc.h:63) */
 #define SDHCI_BLOCK_SIZE_COUNT	0x04	/* BLOCK_SIZE (low) | BLOCK_COUNT (high) (sdhci.h:30,33) */
@@ -283,6 +330,31 @@ rcgr_set_ident(vm_offset_t base, uint32_t cmd)
 	wr(base + cmd + 16, ~4u & 0xffu);		/* D_REG: ~d, d = n = 4 */
 	wr(base + cmd + 4, 23u | (2u << 12));		/* CFG: hid_div 23, src 0 (TCXO), dual-edge */
 	wr(base + cmd, rd(base + cmd) | 1u);		/* RCG_UPDATE, as rcgr_set() */
+	for (unsigned w = 0; w <= 10000; w += 100) {
+		if (!(rd(base + cmd) & 1u)) {
+			return true;
+		}
+		delay(100);
+	}
+	return false;
+}
+
+/* the SDCC1 apps clock at the F-table's F(192000000, P_GPLL6_OUT_MAIN, 2, 0, 0)
+ * entry (ftbl_gcc_sdcc1_apps_clk_src, gcc-sm7150.c:679) -- the nearest entry
+ * to HS200's 200 MHz nominal (the table has no 200 MHz line; 384 MHz is
+ * div 1, past HS200). Integer-only (m=n=0): __clk_rcg2_configure_mnd()
+ * skips M/N/D and sets cfg = pre_div_reg (2*2-1 = 3, clk-rcg.h's F macro)
+ * in bits[4:0] with the parent's selector 2 (gcc_parent_map_5:197) at
+ * bits[11:8] and single-edge mode -- 768 MHz / (3+1) = 192 MHz. */
+static bool
+rcgr_set_192m(vm_offset_t base, uint32_t cmd)
+{
+	uint32_t cfg = rd(base + cmd + 4);
+
+	cfg &= ~(0x1fu | (7u << 8) | (3u << 12));
+	cfg |= 3u | (2u << 8);
+	wr(base + cmd + 4, cfg);
+	wr(base + cmd, rd(base + cmd) | 1u);
 	for (unsigned w = 0; w <= 10000; w += 100) {
 		if (!(rd(base + cmd) & 1u)) {
 			return true;
@@ -453,13 +525,13 @@ sdhc_halt(vm_offset_t sdhc, const char *what, uint32_t status)
  * on the CMD18 multi-block path, and falls back to per-sector CMD17
  * reads itself, mmc_blk_read_single() :1791). */
 static bool
-sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf)
+sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, unsigned len)
 {
 	uint32_t resp[4], status, word;
 	unsigned w;
 
 	wr(sdhc + SDHCI_BLOCK_SIZE_COUNT,
-	   SDHCI_MAKE_BLKSZ(0, SD_BLOCK_LEN) | (1u << 16));
+	   SDHCI_MAKE_BLKSZ(0, len) | (1u << 16));
 	for (w = 0; w <= 100000; w += 100) {
 		if (!(rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_DATA_INHIBIT)) {
 			break;
@@ -474,7 +546,7 @@ sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *b
 		      SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_READ, resp)) {
 		return false;
 	}
-	for (unsigned off = 0; off < SD_BLOCK_LEN; off += 4) {
+	for (unsigned off = 0; off < len; off += 4) {
 		for (w = 0; w <= 100000; w += 100) {
 			status = rd(sdhc + SDHCI_INT_STATUS);
 			if (status & SDHCI_INT_ERROR_MASK) {
@@ -516,13 +588,13 @@ sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
 		if (lba > 0xffffffffull) {
 			return false;
 		}
-		return sdhc_read_data_block(sdhc, SD_CMD17_READ_SINGLE, (uint32_t)lba, buf);
+		return sdhc_read_data_block(sdhc, SD_CMD17_READ_SINGLE, (uint32_t)lba, buf, SD_BLOCK_LEN);
 	}
 	if (lba > 0xffffffffull / SD_BLOCK_LEN) {
 		return false;
 	}
 	return sdhc_read_data_block(sdhc, SD_CMD17_READ_SINGLE,
-				    (uint32_t)(lba * SD_BLOCK_LEN), buf);
+				    (uint32_t)(lba * SD_BLOCK_LEN), buf, SD_BLOCK_LEN);
 }
 
 
@@ -1356,7 +1428,7 @@ emmc_sector_read(void *ctx, uint64_t lba, uint8_t *buf)
 	return sdhc_read_sector(c->sdhc, lba, c->sector_mode, buf);
 }
 
-/* CMD6 SWITCH of EXT_CSD_PARTITION_CONFIG to a whole new byte, then
+/* CMD6 SWITCH of one EXT_CSD byte to a whole new value, then
  * CMD13 for the switch-error bit: __mmc_switch()'s argument packing
  * (mmc_ops.c: WRITE_BYTE<<24 | index<<16 | value<<8 | cmd-set 0) and
  * mmc_switch_status()'s R1_SWITCH_ERROR check (mmc_ops.c), with the
@@ -1366,13 +1438,13 @@ emmc_sector_read(void *ctx, uint64_t lba, uint8_t *buf)
  * poll exists. False (already said) on any failure; the caller decides
  * whether to try the restore anyway. */
 static bool
-sdhc_emmc_switch(vm_offset_t sdhc, uint8_t part_config, unsigned part_ms,
-		 const char *what)
+sdhc_emmc_switch(vm_offset_t sdhc, unsigned index, uint8_t value,
+		 unsigned wait_ms, const char *what)
 {
 	uint32_t resp[4];
 	uint32_t arg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
-		       ((uint32_t)EXT_CSD_PART_CONFIG << 16) |
-		       ((uint32_t)part_config << 8);
+		       ((uint32_t)index << 16) |
+		       ((uint32_t)value << 8);
 
 	if (!sdhc_cmd(sdhc, MMC_CMD6_SWITCH, arg,
 		      SDHCI_CMD_RESP_SHORT_BUSY | SDHCI_CMD_CRC | SDHCI_CMD_INDEX,
@@ -1386,7 +1458,7 @@ sdhc_emmc_switch(vm_offset_t sdhc, uint8_t part_config, unsigned part_ms,
 ", what, resp[0]);
 		return false;
 	}
-	delay((uint32_t)part_ms * 1000u);
+	delay((uint32_t)wait_ms * 1000u);
 	if (!sdhc_cmd(sdhc, MMC_CMD13_SEND_STATUS, MMC_RCA_EMMC << 16,
 		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX,
 		      0, resp)) {
@@ -1402,9 +1474,266 @@ sdhc_emmc_switch(vm_offset_t sdhc, uint8_t part_config, unsigned part_ms,
 	return true;
 }
 
+/* the CM DLL at 192 MHz, v5 vendor space: msm_init_cm_dll()'s register
+ * sequence for a generic v5 part (no saved dll_config, no 14LPP reset
+ * path -- those are the sdm845 variant's, sdhci-msm.c), with the
+ * tassadar block (usr_ctl + dll_config_3) taken only when the core
+ * version gates it (major 1, minor >= 0x71, :2724-2727). LOCK is polled
+ * 50 x 1 us as upstream polls it. False on any timeout (said). */
+static bool
+sdhc_dll_poll_ck(vm_offset_t sdhc, bool want)
+{
+	for (unsigned w = 0; w < 50; w++) {
+		if (((rd(sdhc + SDCC_DLL_CONFIG) & SDCC_CORE_CK_OUT_EN) != 0) == want) {
+			return true;
+		}
+		delay(1);
+	}
+	say("emmc: hs200: DLL CK_OUT_EN never became %u\n", want);
+	return false;
+}
+
+static bool
+sdhc_dll_init(vm_offset_t sdhc, bool tassadar)
+{
+	uint32_t cfg;
+
+	cfg = rd(sdhc + SDCC_VENDOR_SPEC);
+	cfg &= ~SDCC_VENDOR_CLK_PWRSAVE;
+	wr(sdhc + SDCC_VENDOR_SPEC, cfg);
+
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg &= ~SDCC_CORE_DLL_RST;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg |= SDCC_CORE_DLL_RST;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg &= ~SDCC_CORE_DLL_PDN;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg |= SDCC_CORE_DLL_PDN;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+
+	/* msm_cm_dll_set_freq(): 192 MHz lands in the <=200 MHz rung, 7 */
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg &= ~SDCC_CMUX_PHASE_MASK;
+	cfg |= 7u << SDCC_CMUX_PHASE_SHIFT;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+
+	if (tassadar) {
+		cfg = 0x10800u | (1u << 27) | (1u << 26) | (1u << 29);
+		wr(sdhc + SDCC_DLL_USR_CTL, cfg);
+		cfg = rd(sdhc + SDCC_DLL_CONFIG_3);
+		cfg &= ~0xffu;
+		cfg |= 0x10u;	/* DLL_CONFIG_3_HIGH_FREQ_VAL (>=150 MHz) */
+		wr(sdhc + SDCC_DLL_CONFIG_3, cfg);
+	}
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg |= SDCC_CORE_DLL_EN;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg |= SDCC_CORE_CK_OUT_EN;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	for (unsigned w = 0; w < 50; w++) {
+		if (rd(sdhc + SDCC_DLL_STATUS) & SDCC_CORE_DLL_LOCK) {
+			return true;
+		}
+		delay(1);
+	}
+	say("emmc: hs200: DLL never locked\n");
+	return false;
+}
+
+/* one tuning phase: msm_config_cm_dll_phase() verbatim in shape --
+ * CDR external, CK_OUT off, the grey-coded phase into CDR_SELEXT,
+ * CK_OUT on, CDR internal again. */
+static bool
+sdhc_dll_phase(vm_offset_t sdhc, unsigned phase)
+{
+	static const uint8_t grey[16] = {
+		0x0, 0x1, 0x3, 0x2, 0x6, 0x7, 0x5, 0x4,
+		0xc, 0xd, 0xf, 0xe, 0xa, 0xb, 0x9, 0x8
+	};
+	uint32_t cfg;
+
+	if (phase > 15) {
+		return false;
+	}
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg &= ~(SDCC_CORE_CDR_EN | SDCC_CORE_CK_OUT_EN);
+	cfg |= SDCC_CORE_CDR_EXT_EN | SDCC_CORE_DLL_EN;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	if (!sdhc_dll_poll_ck(sdhc, false)) {
+		return false;
+	}
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg &= ~SDCC_CDR_SELEXT_MASK;
+	cfg |= (uint32_t)grey[phase] << SDCC_CDR_SELEXT_SHIFT;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg |= SDCC_CORE_CK_OUT_EN;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	if (!sdhc_dll_poll_ck(sdhc, true)) {
+		return false;
+	}
+	cfg = rd(sdhc + SDCC_DLL_CONFIG);
+	cfg |= SDCC_CORE_CDR_EN;
+	cfg &= ~SDCC_CORE_CDR_EXT_EN;
+	wr(sdhc + SDCC_DLL_CONFIG, cfg);
+	return true;
+}
+
+/* emmc=5: the HS200 switch, gated and fully backed out on any failure.
+ * Mainline's shape (mmc.c mmc_hs200_switch path): signal voltage attempt,
+ * bus width, HS_TIMING byte, clock raise, switch-status check, then the
+ * host's tuning (core.c mmc_execute_tuning -> sdhci_msm_execute_tuning:
+ * DLL reset, phases 0..15 each with a CMD21 tuning block, the middle of
+ * the longest good run kept). Deviations, said in the header: 1.8 V is
+ * the HC2 bit only, and the rate is the table's 192 MHz entry. The
+ * restore runs clock-first (the card answers at 400 kHz in any timing
+ * byte), then HS_TIMING=0 / width 1 by CMD6, HC bits cleared. */
+static bool
+sdhci_emmc_hs200(vm_offset_t gcc, const struct hakios_board *board,
+		 vm_offset_t sdhc, bool sector_mode, uint32_t user_sig)
+{
+	uint8_t cardtype = sd_ext_csd[EXT_CSD_CARD_TYPE];
+	unsigned cmd6_ms = sd_ext_csd[EXT_CSD_REV] >= 6
+		? 10u * sd_ext_csd[EXT_CSD_GENERIC_CMD6_TIME] : 500;
+	uint32_t ver, major, minor, word;
+	bool tassadar, width8 = false, timing = false, v18 = false, ok = true;
+	unsigned good_mask = 0, best_lo = 0, best_len = 0, run_lo = 0, run_len = 0, phase;
+
+	if ((cardtype & EXT_CSD_CARD_TYPE_HS200) == 0) {
+		say("emmc: hs200 refused: CARD_TYPE %#x has no HS200\n", cardtype);
+		return false;
+	}
+	ver = rd(sdhc + SDCC_MCI_VERSION);
+	major = (ver & SDCC_VERSION_MAJOR_MASK) >> SDCC_VERSION_MAJOR_SHIFT;
+	minor = ver & 0xffu;
+	tassadar = major == 1 && minor >= 0x71;
+	say("emmc: hs200 attempt: cardtype %#x, core ver %u.%#x (%s DLL)\n",
+	    cardtype, major, minor, tassadar ? "tassadar" : "cm");
+
+	/* 1.8 V signaling (HC2 bit3 in the 0x3c word); the IO level itself
+	 * is the bootloader's -- a wrong level shows as tuning failure
+	 * and the restore below clears the bit again. */
+	word = rd(sdhc + SDHCI_HOST_CONTROL2_WORD);
+	wr(sdhc + SDHCI_HOST_CONTROL2_WORD, word | SDHCI_HC2_VOLTAGE_180);
+	v18 = true;
+
+	/* bus width 8 (CMD21 refuses 1-bit, mmc_send_tuning()), clock
+	 * stopped for the switch as mmc_select_bus_width() stops it */
+	wr(sdhc + SDHCI_CLOCK_RESET, rd(sdhc + SDHCI_CLOCK_RESET) & ~0xffffu);
+	ok = sdhc_emmc_switch(sdhc, EXT_CSD_BUS_WIDTH, EXT_CSD_BUS_WIDTH_8,
+			      cmd6_ms, "bus width 8");
+	if (ok) {
+		word = rd(sdhc + SDHCI_HOST_POWER);
+		word &= ~(SDHCI_HOST_CTRL_4BITBUS | SDHCI_HOST_CTRL_8BITBUS);
+		word |= SDHCI_HOST_CTRL_8BITBUS;
+		wr(sdhc + SDHCI_HOST_POWER, word);
+		width8 = true;
+		ok = rcgr_set_ident(gcc, board->sdhci.gcc_sdcc1_apps_src) &&
+		     sdhc_clock_on(sdhc);
+	}
+	/* the timing byte, at the identification clock */
+	if (ok) {
+		ok = sdhc_emmc_switch(sdhc, EXT_CSD_HS_TIMING, EXT_CSD_TIMING_HS200,
+				      cmd6_ms, "HS200 timing");
+		timing = ok;
+	}
+	/* clock to the 192 MHz table entry, DLL up */
+	if (ok) {
+		wr(sdhc + SDHCI_CLOCK_RESET, rd(sdhc + SDHCI_CLOCK_RESET) & ~0xffffu);
+		ok = rcgr_set_192m(gcc, board->sdhci.gcc_sdcc1_apps_src) &&
+		     sdhc_clock_on(sdhc) && sdhc_dll_init(sdhc, tassadar);
+	}
+	/* tuning: phases 0..15, CMD21 (64-byte block) each; the data
+	 * phase completing error-free is the host-CRC verdict, as
+	 * mmc_send_tuning() takes it. sd_ext_csd is spent by now. */
+	if (ok) {
+		for (phase = 0; phase < 16 && ok; phase++) {
+			ok = sdhc_dll_phase(sdhc, phase);
+			if (ok && sdhc_read_data_block(sdhc, MMC_CMD21_SEND_TUNING_BLOCK,
+						       0, sd_ext_csd, 64)) {
+				good_mask |= 1u << phase;
+			}
+		}
+	}
+	if (ok) {
+		for (phase = 0; phase < 16; phase++) {
+			if (good_mask & (1u << phase)) {
+				if (run_len == 0) {
+					run_lo = phase;
+				}
+				if (++run_len > best_len) {
+					best_len = run_len;
+					best_lo = run_lo;
+				}
+			} else {
+				run_len = 0;
+			}
+		}
+		if (best_len == 0) {
+			say("emmc: hs200: no tuning phase passed CMD21\n");
+			ok = false;
+		} else {
+			phase = best_lo + best_len / 2;
+			ok = sdhc_dll_phase(sdhc, phase) &&
+			     sdhc_read_data_block(sdhc, MMC_CMD21_SEND_TUNING_BLOCK,
+						  0, sd_ext_csd, 64);
+			if (ok) {
+				say("emmc: hs200: tuned phase %u (good mask %#x)\n",
+				    phase, good_mask);
+			}
+		}
+	}
+	/* proof at speed: sector 0 through the ordinary shim */
+	if (ok) {
+		ok = sdhc_read_sector(sdhc, 0, sector_mode, sd_ext_csd);
+		if (ok) {
+			uint32_t sig = sd_ext_csd[510] |
+				       ((uint32_t)sd_ext_csd[511] << 8);
+
+			if (sig != user_sig) {
+				say("emmc: hs200: sector0 signature %#x, expected %#x\n",
+				    sig, user_sig);
+				ok = false;
+			}
+		} else {
+			say("emmc: hs200: sector0 read failed at speed\n");
+		}
+	}
+	if (!ok) {
+		/* legacy restored: clock first, then the bytes back */
+		wr(sdhc + SDHCI_CLOCK_RESET, rd(sdhc + SDHCI_CLOCK_RESET) & ~0xffffu);
+		rcgr_set_ident(gcc, board->sdhci.gcc_sdcc1_apps_src);
+		sdhc_clock_on(sdhc);
+		if (timing) {
+			sdhc_emmc_switch(sdhc, EXT_CSD_HS_TIMING, EXT_CSD_TIMING_LEGACY,
+					 cmd6_ms, "legacy timing");
+		}
+		if (width8) {
+			sdhc_emmc_switch(sdhc, EXT_CSD_BUS_WIDTH, EXT_CSD_BUS_WIDTH_1,
+					 cmd6_ms, "bus width 1");
+			word = rd(sdhc + SDHCI_HOST_POWER);
+			word &= ~(SDHCI_HOST_CTRL_4BITBUS | SDHCI_HOST_CTRL_8BITBUS);
+			wr(sdhc + SDHCI_HOST_POWER, word);
+		}
+		if (v18) {
+			word = rd(sdhc + SDHCI_HOST_CONTROL2_WORD);
+			wr(sdhc + SDHCI_HOST_CONTROL2_WORD, word & ~SDHCI_HC2_VOLTAGE_180);
+		}
+		say("emmc: hs200 failed, legacy restored\n");
+		return false;
+	}
+	say("emmc: hs200 on: 8-bit, 192 MHz table rate, sector0 verified at speed\n");
+	return true;
+}
+
 static void
 sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
-		bool boot)
+		bool boot, bool hs200)
 {
 	vm_offset_t gcc, sdhc;
 	uint32_t size, resp[4], ocr_arg, rocr = 0, sectors = 0, csd_struct, capacity, blkbits;
@@ -1537,7 +1866,7 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 	if (ext_csd) {
 		uint32_t sec_count = 0;
 
-		if (!sdhc_read_data_block(sdhc, MMC_CMD8_SEND_EXT_CSD, 0, sd_ext_csd)) {
+		if (!sdhc_read_data_block(sdhc, MMC_CMD8_SEND_EXT_CSD, 0, sd_ext_csd, SD_BLOCK_LEN)) {
 			sdhc_halt(sdhc, "CMD8 (EXT_CSD) data phase failed",
 				  rd(sdhc + SDHCI_INT_STATUS));
 			emmc_sectors = 0;
@@ -1622,7 +1951,7 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 			uint8_t boot_cfg = (uint8_t)((cfg_orig & ~EXT_CSD_PART_CONFIG_ACC_MASK) |
 						      EXT_CSD_PART_CONFIG_ACC_BOOT0);
 
-			switched = sdhc_emmc_switch(sdhc, boot_cfg, part_ms, "boot1");
+			switched = sdhc_emmc_switch(sdhc, EXT_CSD_PART_CONFIG, boot_cfg, part_ms, "boot1");
 			if (switched) {
 				if (sdhc_read_sector(sdhc, 0, sector_mode, sd_block0)) {
 					const uint32_t *words = (const uint32_t *)sd_block0;
@@ -1641,7 +1970,7 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 			{
 				uint8_t user_cfg = (uint8_t)(cfg_orig & ~EXT_CSD_PART_CONFIG_ACC_MASK);
 
-				if (!sdhc_emmc_switch(sdhc, user_cfg, part_ms, "user area")) {
+				if (!sdhc_emmc_switch(sdhc, EXT_CSD_PART_CONFIG, user_cfg, part_ms, "user area")) {
 					sdhc_halt(sdhc, "emmc: RESTORE to the user area failed: access may still be boot1",
 						  rd(sdhc + SDHCI_INT_STATUS));
 					return;
@@ -1661,6 +1990,9 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 			}
 		}
 	}
+	if (hs200) {
+		sdhci_emmc_hs200(gcc, board, sdhc, sector_mode, user_sig);
+	}
 	say("emmc: identification done: sector 0 read once by PIO; power off, no writes issued\n");
 	sdhc_power(sdhc, false);
 }
@@ -1674,17 +2006,18 @@ hakios_sdhci_init(void)
 	vm_offset_t gcc, sdhc;
 	uint32_t size, version;
 
-	/* emmc=1/2/3 first: it describes a different host (SDCC1, the eMMC) and
+	/* emmc=1..5 first: it describes a different host (SDCC1, the eMMC) and
 	 * leaves the sdmmc state alone, so the two never share a run. =2 adds
 	 * the EXT_CSD read (and with it the SEC_COUNT capacity), =3 the GPT
-	 * parse over the eMMC reader, =4 the boot1 visit + restore. */
+	 * parse over the eMMC reader, =4 the boot1 visit + restore, =5 the
+	 * gated HS200 attempt (legacy restored on any failure). */
 	if (PE_parse_boot_argn("emmc", &asked_emmc, sizeof(asked_emmc)) && asked_emmc != 0) {
 		board = hakios_board();
 		if (board == NULL || board->sdhci.sdhc1 == 0) {
 			say("emmc: disabled: the SoC file does not say where the SDCC1 host is (sdhci { } sdhc1)\n");
 			return;
 		}
-		sdhci_emmc_init(board, asked_emmc >= 2, asked_emmc >= 3, asked_emmc >= 4);
+		sdhci_emmc_init(board, asked_emmc >= 2, asked_emmc >= 3, asked_emmc >= 4, asked_emmc >= 5);
 		return;
 	}
 	if (!PE_parse_boot_argn("sdmmc", &asked, sizeof(asked)) || asked == 0) {
