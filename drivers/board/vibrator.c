@@ -25,9 +25,14 @@
  *                the driver's 50..15000 ms), then off, every write read back. With overdrive not
  *                disabled in the profile: the first 30 ms at twice the voltage (capped), as the
  *                vendor driver does; profiles that say disable-overdrive never take that bump.
+ *   vibrator=3   ... no burst at the start; the motor for Darwin until the run ends: /dev/hakios-vibrator
+ *                takes a burst length in ms (a 32-bit number, clamped to the driver's 50..15000; 0 stops
+ *                a burst playing and clears the ask), one burst at a time at the board's voltage. A read
+ *                gives, once, three 32-bit numbers: the burst playing now in ms (0: idle), the last burst
+ *                asked for in ms (0: none yet), and the board's voltage in uV the bursts use.
  *
- * ponytail: vibrator=3 (/dev/hakios-vibrator for Darwin, a torch=3-style serve thread) deferred --
- * add it when a caller exists; a level-to-voltage map needs ERM motor calibration first.
+ * ponytail: no strength/level ABI -- a level-to-voltage map needs ERM motor calibration first; the only
+ * voltage there is to ask for is the board's, as vibrator=2 already plays it.
  *
  * At the run's end (and on a panic's way out) a burst still running is switched off.
  */
@@ -365,11 +370,27 @@ vib_on(void)
 	return true;
 }
 
-/* `ms' waited in pieces, so a run's end (leaving) is seen within 100 ms. */
+/*
+ * The /dev/hakios-vibrator state (vibrator=3, torch.c's "wanted/shown" pair): what was asked for last,
+ * 0 when idle or stopped; a stop (or a new ask) while a burst plays sets stop_burst, which the burst's
+ * wait below watches; ask_gen counts the asks, so no one-shot burst is played twice or lost between the
+ * serve loop's looking at the ask and taking it; shown_ms is the burst playing now, last_ms the last one
+ * asked for. The write side that sets these is below burst().
+ */
+static volatile uint32_t wanted_ms;
+static volatile uint32_t asked, ask_gen;
+static volatile bool stop_burst;
+static uint32_t shown_ms, last_ms;
+
+/*
+ * `ms' waited in pieces, so a run's end (leaving) -- and, on the /dev/hakios-vibrator path, a stop asked
+ * for while this burst plays (stop_burst, above) -- is seen within 100 ms. On the vibrator=2 path
+ * stop_burst is never set, and this waits exactly as before.
+ */
 static void
 wait_chunked(uint32_t ms)
 {
-	while (ms > 0 && !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+	while (ms > 0 && !stop_burst && !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 		uint32_t chunk = ms > 100 ? 100 : ms;
 
 		wait_ms(chunk);
@@ -397,7 +418,7 @@ burst(uint32_t ms)
 			if (!board->vibrator.disable_overdrive) {
 				wait_ms(VIB_OVERDRIVE_MS);
 				played = VIB_OVERDRIVE_MS;
-				if (!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+				if (!stop_burst && !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
 					(void)set_voltage(vmax);
 				}
 			}
@@ -412,6 +433,119 @@ burst(uint32_t ms)
 	__atomic_store_n(&writing, false, __ATOMIC_SEQ_CST);
 }
 
+/* ---- vibrator=3: the motor for Darwin (torch.c's serve, for a one-shot burst) ---------------------- */
+
+/*
+ * From Darwin's thread: never waits, never touches the LDO -- it only asks. 0 asks for a stop (a burst
+ * playing ends at its next chunk, and burst() puts the LDO off); any other ask is clamped to the
+ * vendor driver's 50..15000 ms and, if a burst is playing, ends that one and is played next: one burst
+ * at a time, the newest ask always the one taken.
+ */
+static int
+vibrator_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint32_t value;
+	int error;
+
+	if (broken) {
+		return ENXIO;           /* (given up on: as torch's write) */
+	}
+	if (uio_resid(uio) < (user_ssize_t)sizeof(value)) {
+		return EINVAL;          /* (a burst length is 4 bytes: less is not taken) */
+	}
+	while (uio_resid(uio) >= (user_ssize_t)sizeof(value)) {
+		if ((error = uiomove((caddr_t)&value, sizeof(value), uio)) != 0) {
+			return error;
+		}
+		if (value != 0) {
+			value = value < VIB_MIN_PLAY_MS ? VIB_MIN_PLAY_MS : value > VIB_MAX_PLAY_MS ? VIB_MAX_PLAY_MS : value;
+		}
+		wanted_ms = value;
+		stop_burst = true;      /* (ends a burst playing now; the serve loop clears it before the next) */
+		asked++;
+		ask_gen++;
+	}
+	return 0;
+}
+
+/* what a read gives: playing now, last asked for, and the voltage bursts play at (all 32-bit) */
+struct vibrator_state {
+	uint32_t playing_ms, last_ms, voltage_uv;
+};
+
+static int
+vibrator_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	struct vibrator_state state = { shown_ms, last_ms, hakios_board()->vibrator.voltage_uv };
+
+	if (uio_offset(uio) != 0) {
+		return 0;               /* (the state once a read: the end after it, as torch's read) */
+	}
+	return uiomove((caddr_t)&state, (int)MIN(sizeof(state), (size_t)uio_resid(uio)), uio);
+}
+
+static int
+vibrator_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return 0;
+}
+
+static const struct cdevsw vibrator_cdevsw = {
+	.d_open = vibrator_open, .d_close = vibrator_open, .d_read = vibrator_read, .d_write = vibrator_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+/*
+ * The burst path above blocks (it waits the burst out), so the asking and the playing are different
+ * threads, as torch's are: writes only set wanted_ms/stop_burst, and this loop -- the only thread that
+ * writes the LDO here, burst() included -- takes one ask at a time. A burst a newer ask ends is put off
+ * by burst() itself, in its chunked wait; the LDO is never left on by a stop.
+ */
+static void
+serve(void)
+{
+	uint32_t bursts = 0, seen_gen = 0;
+	int major = cdevsw_add(-1, &vibrator_cdevsw);
+
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-vibrator") == NULL) {
+		say("vibrator: /dev/hakios-vibrator cannot be made\n");
+		return;
+	}
+	say("vibrator: THE MOTOR IS DARWIN'S (/dev/hakios-vibrator) from here on, until the run ends: one burst at a "
+	    "time at %u uV, %u..%u ms (0 stops)\n", hakios_board()->vibrator.voltage_uv, VIB_MIN_PLAY_MS, VIB_MAX_PLAY_MS);
+	while (!broken) {
+		uint32_t gen, ms;
+
+		if (__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+			break;                  /* (the run's end has the LDO now: hakios_vibrator_quiesce()) */
+		}
+		gen = ask_gen;
+		if (gen == seen_gen) {
+			wait_ms(20);            /* (torch's serve waits 20 ms between looks) */
+			continue;
+		}
+		ms = wanted_ms;
+		if (ask_gen != gen) {
+			continue;               /* (an ask landed while this one was taken: take the newest) */
+		}
+		seen_gen = gen;
+		stop_burst = false;
+		if (ms == 0) {
+			continue;               /* (a stop asked for while idle: nothing was playing) */
+		}
+		shown_ms = last_ms = ms;
+		bursts++;
+		burst(ms);
+		shown_ms = 0;
+	}
+	if (running && !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST)) {
+		(void)vib_off();
+	}
+	shown_ms = 0;
+	say("vibrator: the motor is given up on (%u bursts played, %u asked)\n", bursts, asked);
+}
+
 /* ---- the start ------------------------------------------------------------------------------------- */
 
 static void
@@ -419,7 +553,8 @@ vibrator_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	uint8_t id[2] = { 0, 0 }, revision = 0, status = 0, en = 0, vset[2] = { 0, 0 };
 
-	say("vibrator: level %u: %s\n", level, level == 1 ? "a look, reading only" : "one burst");
+	say("vibrator: level %u: %s\n", level, level == 1 ? "a look, reading only" : level == 2 ? "one burst" :
+	    "the motor for Darwin");
 	if (!hakios_spmi_map(&arb)) {
 		say("vibrator: PMIC arbiter version %#x, not 5, 7 or 8: nothing done\n", arb.version);
 		goto out;
@@ -447,7 +582,7 @@ vibrator_thread(__unused void *parameter, __unused wait_result_t result)
 		goto out;
 	}
 	vib.write = hakios_spmi_map_write(&arb, vib.channel);
-	{
+	if (level == 2) {
 		uint32_t ms = 500;
 
 		PE_parse_boot_argn("vibrator_ms", &ms, sizeof(ms));
@@ -456,6 +591,8 @@ vibrator_thread(__unused void *parameter, __unused wait_result_t result)
 		    hakios_board()->vibrator.disable_overdrive ? " (overdrive disabled: no bump)" :
 		    " (overdrive: 30 ms at twice, capped)");
 		burst(ms);
+	} else {
+		serve();
 	}
 out:
 	say("vibrator: done\n");
@@ -487,7 +624,7 @@ hakios_vibrator_init(void)
 		return;
 	}
 	vib.id = hakios_board()->vibrator.peripheral;
-	level = level > 2 ? 2 : level;
+	level = level > 3 ? 3 : level;
 	if (kernel_thread_start(vibrator_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}

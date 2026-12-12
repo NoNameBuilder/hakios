@@ -742,8 +742,14 @@ firmware(const char *rampatch, const char *nvm)
 {
 	static const uint8_t reset[] = { 1, 3, 0x0c, 0 };
 
-	if (!download(rampatch) || (nvm != NULL && !download(nvm))) {
+	if (!download(rampatch)) {
 		return false;
+	}
+	if (nvm != NULL) {
+		sleep_ms(10);   /* btqca.c: give the controller time to get ready to receive the NVM */
+		if (!download(nvm)) {
+			return false;
+		}
 	}
 	hakios_say("bt-uart: sending HCI_Reset after the firmware\n");
 	return transmit(reset, sizeof(reset)) && wait_event(false);
@@ -801,6 +807,34 @@ set_bdaddr(void)
 		}
 	}
 	hakios_say("bt-uart: BD_ADDR write not answered: the controller keeps its own address\n");
+}
+
+/* Read_BD_ADDR (0x1009) read back after the write (mainline btqca.c qca_check_bdaddr, after its HCI
+ * reset), printed least significant byte first as the controller holds it; never fatal. */
+static void
+read_bdaddr(void)
+{
+	static const uint8_t readaddr[] = { 1, 0x09, 0x10, 0 };
+	uint8_t event[258];
+	uint64_t deadline = now_us() + 500000;
+
+	if (!transmit(readaddr, sizeof(readaddr))) {
+		hakios_say("bt-uart: BD_ADDR readback not sent\n");
+		return;
+	}
+	for (unsigned n = 0; n < 16; n++) {
+		int length = receive_event(event, deadline, false);
+
+		if (length <= 0) {
+			break;
+		}
+		if (length >= 13 && event[1] == 0x0e && event[4] == 0x09 && event[5] == 0x10 && event[6] == 0) {
+			hakios_say("bt-uart: BD_ADDR read back %02x:%02x:%02x:%02x:%02x:%02x\n",
+			    event[12], event[11], event[10], event[9], event[8], event[7]);
+			return;
+		}
+	}
+	hakios_say("bt-uart: BD_ADDR readback not answered\n");
 }
 
 /* Read_Local_Version_Information (0x1001), printed for the record and never fatal: the HCI core
@@ -1073,6 +1107,7 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 	}
 	if (mode == 2) {
 		set_bdaddr();
+		read_bdaddr();
 		int error = board_bt_start(&qualcomm_uart);
 
 		if (error != 0) {
