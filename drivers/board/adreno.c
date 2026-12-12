@@ -2381,6 +2381,13 @@ static struct block gpu = { "gpu", 0, 0x40000 };                        /* soc: 
 #define GMU_BOOT_SLUMBER_OPTION ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23f8) : GMU_WORD(0x2458)) /* GEN1/sdmmagpie: stock a6xx_reg.h:964 (0x1cbf8-0x1a800) = mainline a6xx_gmu.xml */
 #define GMU_GX_VOTE_IDX         ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23f9) : GMU_WORD(0x2459))
 #define GMU_MX_VOTE_IDX         ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23fa) : GMU_WORD(0x245a))
+#define GMU_DCVS_ACK_OPTION     ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23fc) : GMU_WORD(0x245c)) /* GEN1 reg-path DCVS (stock a6xx_reg.h:967 = a6xx_gmu.xml 0x1cbfc, less 0x1a800) */
+#define GMU_DCVS_PERF_SETTING   ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23fd) : GMU_WORD(0x245d)) /* stock a6xx_reg.h:968 = xml 0x1cbfd */
+#define GMU_DCVS_BW_SETTING     ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23fe) : GMU_WORD(0x245e)) /* stock a6xx_reg.h:969 = xml 0x1cbfe */
+#define GMU_DCVS_RETURN         ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23ff) : GMU_WORD(0x245f)) /* stock a6xx_reg.h:970 = xml 0x1cbff */
+#define DCVS_ACK_NONBLOCK        0u     /* vendor kgsl_hfi.h:76; mainline legacy writes 0 (a6xx_gmu.c:198) */
+#define DCVS_CLKSET_ATLEAST      3u     /* vendor kgsl_hfi.h:74 CLKSET_OPTION_ATLEAST; mainline ((3 & 0xf) << 28) */
+#define DCVS_BW_INVALID          0x000ff0ffu /* vendor BW_VOTE(0xff): invalid bw index (kgsl_gmu_core.h:36, adreno_a6xx_gmu.c:698) */
 
 static uint32_t core_khz;               /* the 3D core's speed, as asked of the GMU */
 
@@ -2481,11 +2488,11 @@ step_core_power(void)
 		 * a6xx_gmu.c:889-896,411-425,367-386): the boot-slumber vote first, then manual
 		 * SPTP power-collapse control; the core OOB below keeps the legacy bit positions
 		 * (set 16 / ack 24, a6xx_gmu.c:268-276; new: 30 / 31). */
-		uint32_t top_vote = perf.gpu[perf.gpu_levels - 1].vote;
+		uint32_t boot_vote = perf.gpu[vote[2]].vote;   /* vendor gfx_rail_on (adreno_a6xx_gmu.c:878): gx_votes at the default level, not the top */
 
 		put(&gmu, "boot_slumber_option", GMU_BOOT_SLUMBER_OPTION, 0);
-		put(&gmu, "gx_vote_idx", GMU_GX_VOTE_IDX, top_vote & 0xff);
-		put(&gmu, "mx_vote_idx", GMU_MX_VOTE_IDX, (top_vote >> 8) & 0xff);
+		put(&gmu, "gx_vote_idx", GMU_GX_VOTE_IDX, boot_vote & 0xff);
+		put(&gmu, "mx_vote_idx", GMU_MX_VOTE_IDX, (boot_vote >> 8) & 0xff);
 		put(&gmu, "host2gmu_intr_set", GMU_HOST2GMU_INTR_SET, 1u << 22);        /* BOOT_SLUMBER set */
 		for (int i = 0; i < 5000 && !(granted & (1u << 30)); i++) {
 			sleep_us(100);
@@ -2542,6 +2549,35 @@ step_core_power(void)
 	}
 	if (!hfi_send("\"start\"", HFI_START, start, 1)) {
 		return false;
+	}
+	if (gmu_legacy()) {
+		/* GEN1 default speed by the register DCVS path (stock quirk qcom,gpu-quirk-hfi-use-reg,
+		 * live.dts:17082; vendor a6xx_gmu_dcvs_nohfi adreno_a6xx_gmu.c:708-732; mainline legacy
+		 * branch a6xx_gmu.c:198-215): ack option nonblock, perf setting = (ATLEAST << 28) | index
+		 * into the perf table as sent, bw = invalid (fw decides), OOB GPU_DCVS set 23 / ack 31 /
+		 * clear 31 (mainline a6xx_gmu_oob_bits; vendor req 7: BIT(7+16)/BIT(7+24)). The HFI
+		 * GX_BW_PERF_VOTE above is the non-legacy mechanism and does not set GEN1 fw speed. */
+		uint32_t dcvs_ret;
+
+		put(&gmu, "dcvs_ack_option", GMU_DCVS_ACK_OPTION, DCVS_ACK_NONBLOCK);
+		put(&gmu, "dcvs_perf_setting", GMU_DCVS_PERF_SETTING, (DCVS_CLKSET_ATLEAST << 28) | vote[2]);
+		put(&gmu, "dcvs_bw_setting", GMU_DCVS_BW_SETTING, DCVS_BW_INVALID);
+		granted = 0;
+		put(&gmu, "host2gmu_intr_set", GMU_HOST2GMU_INTR_SET, 1u << 23);        /* GPU_DCVS set */
+		for (int i = 0; i < 5000 && !(granted & (1u << 31)); i++) {
+			sleep_us(100);
+			granted = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+		}
+		put(&gmu, "gmu2host_intr_clr", GMU_GMU2HOST_INTR_CLR, 1u << 31);        /* GPU_DCVS ack */
+		dcvs_ret = get(&gmu, "dcvs_return", GMU_DCVS_RETURN);
+		put(&gmu, "host2gmu_intr_set", GMU_HOST2GMU_INTR_SET, 1u << 31);        /* GPU_DCVS clear (vendor reads RETURN before clear) */
+		printf("gpu: dcvs perf %u (%u kHz, level %u), readback %#x\n", vote[2], core_khz,
+		    speeds[vote[2]].level, dcvs_ret);
+		if (!(granted & (1u << 31)) || dcvs_ret != 0) {
+			printf("adreno: %u: the GMU does not take the dcvs perf setting (gmu2host_intr_info %#x, dcvs_return %#x)\n", step,
+			    granted, dcvs_ret);
+			return false;
+		}
 	}
 	printf("adreno: %u: measured: the 3D core's clock runs at %u Hz (%u MHz was asked for), the GMU's in it at %u Hz\n", step,
 	    measure_quietly(GPUCC_DEBUG_GX_GFX3D), core_khz / 1000, measure_quietly(GPUCC_DEBUG_GX_GMU));
