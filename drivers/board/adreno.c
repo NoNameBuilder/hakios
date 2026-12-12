@@ -2807,6 +2807,9 @@ hakios_gpu_setperf(uint32_t level)
 #define CP_INTERRUPT_STATUS     GPU_WORD(0x0823)
 #define CP_PROTECT_STATUS       GPU_WORD(0x0824)
 #define CP_SQE_INSTR_BASE       GPU_WORD(0x0830)
+#define CP_SQE_STAT_ADDR        GPU_WORD(0x0908)   /* a6xx.xml:2372 */
+#define CP_SQE_STAT_DATA        GPU_WORD(0x0909)   /* a6xx.xml:2373 */
+#define CP_INT_OPCODE_ERROR     (1u << 0)          /* a6xx.xml:2262 CP_INTERRUPT_STATUS bit 0 */
 #define CP_CHICKEN_DBG          GPU_WORD(0x0841)
 #define CP_ADDR_MODE_CNTL       GPU_WORD(0x0842)
 #define CP_APRIV_CNTL           GPU_WORD(0x0844)
@@ -3186,6 +3189,12 @@ step_core_start(void)
 	    "protection %#x, ring read up to %u\n", step, rd(gpu.base + RBBM_STATUS), rd(gpu.base + RBBM_INT_0_STATUS),
 	    rd(gpu.base + CP_HW_FAULT), rd(gpu.base + CP_INTERRUPT_STATUS), rd(gpu.base + CP_PROTECT_STATUS),
 	    rd(gpu.base + CP_RB_RPTR));
+	/* (mainline reads the SQE stat word for the offending opcode when CP_INTERRUPT_STATUS bit 0
+	 * is set, a6xx_gpu.c:1457-1465; token only, the status itself was just printed above) */
+	if (rd(gpu.base + CP_INTERRUPT_STATUS) & CP_INT_OPCODE_ERROR) {
+		put(&gpu, "cp_sqe_stat_addr", CP_SQE_STAT_ADDR, 1);
+		printf("gpu: sqe opcode error %#x\n", rd(gpu.base + CP_SQE_STAT_DATA));
+	}
 	get(&smmu, "sgfsr", SMMU_SGFSR);
 	get(&smmu, "sgfsynr0", SMMU_SGFSR + 8);
 	get(&smmu, "sgfsynr1", SMMU_SGFSR + 12);
