@@ -180,8 +180,10 @@ block_start(void)
 		}
 		block_bios[block_shared.parts++] = bio;
 		block_keep_last();
-		if (block_probe_requested && bp->name[0] == 'd' && bp->name[1] == 'a' && bp->name[2] == 'r' &&
-		    bp->name[3] == 'w' && bp->name[4] == 'i' && bp->name[5] == 'n' && bp->name[6] == 0) {
+		if (block_probe_requested && BLOCK_DARWIN_LAST != 0 &&
+		    memcmp(&info->type_guid, &PLAT->own.type, sizeof(efi_guid)) == 0 &&
+		    memcmp(&info->unique_guid, &PLAT->own.unique, sizeof(efi_guid)) == 0 &&
+		    info->start_lba == BLOCK_DARWIN_FIRST && info->end_lba == BLOCK_DARWIN_LAST) {
 			block_io2_probe(handles[i], bio);
 		}
 	}
