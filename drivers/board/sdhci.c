@@ -2298,6 +2298,8 @@ sdhci_emmc_hs200(vm_offset_t gcc, const struct hakios_board *board,
 		return false;
 	}
 	say("emmc: hs200 on: 8-bit, 192 MHz table rate, sector0 verified at speed\n");
+	say("emmc: hs200: vendor_spec %#x dll_config_2 %#x (post-hs200 readback)\n",
+	    rd(sdhc + SDCC_VENDOR_SPEC), rd(sdhc + SDCC_DLL_CONFIG_2));
 	return true;
 }
 
