@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "vibrator-pm6150", "bluetooth-wcn-uart", "speaker-wsa88xx", "camera-sm7325";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "vibrator-pm6150", "bluetooth-wcn-uart", "speaker-wsa88xx", "camera-sm7325", "mic-wcd938x";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -137,11 +137,12 @@
 		shutdown = <51 52>;          // the two amplifiers' shutdown pins, in order
 	};
 
-	// The microphones' codec reset, substrate only (feature "mic-wcd938x" NOT listed, so mic.c
-	// still refuses at its feature check): the reset reaches the WCD937x through the LPASS, not
-	// the AP's pins -- LPI gpio24, func2, active low (stock DTBO wcd937x_rst_gpio ->
-	// lpi_wcd937x_reset_active; mainline sm7150-samsung-a71.dts reset-gpios <&lpass_tlmm 24
-	// GPIO_ACTIVE_LOW>). Pins/slew/lpi/micbias plumbing in mic.c is still missing.
+	// The microphones' codec, for the feature "mic-wcd938x" (above): the reset reaches the
+	// WCD937x through the LPASS, not the AP's pins -- LPI gpio24, func2, active low (stock DTBO
+	// wcd937x_rst_gpio -> lpi_wcd937x_reset_active; mainline sm7150-samsung-a71.dts reset-gpios
+	// <&lpass_tlmm 24 GPIO_ACTIVE_LOW>). TX pins (LPI gpio18/19/20), slew and the soc lpi bases
+	// are not profiled yet, so mic=N still stops in mic.c after the clocks; slave id and micbias
+	// stay at mic.c defaults (wcd938x-shaped; the 937x three-rail values do not fit yet).
 	mic {
 		codec-lpi-reset = <24>;        // the codec's reset, on LPASS pin 24 (not a TLMM pin)
 	};
