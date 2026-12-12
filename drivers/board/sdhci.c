@@ -76,7 +76,8 @@
  *            from SEC_COUNT (EXT_CSD_SEC_COUNT, mmc_decode_ext_csd()) when
  *            nonzero -- the figure that supersedes the CSD's above ~2 GiB
  *            -- else the CSD's stands. hakios_emmc_sector_count() says
- *            the winning figure; it is NOT wired to the MSC gadget (that
+ *            the winning figure when the APIs are armed (emmc>=6), else
+ *            0; it is NOT wired to the MSC gadget (that
  *            stays the microSD card's: eMMC-as-MSC would expose the
  *            boot-critical userdata/system areas to a host).
  *            At emmc=3, after the sector-0 proof, a protective 0xee MBR
@@ -874,7 +875,7 @@ hakios_sdhci_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf)
 		if (!sdhc_read_sector(sd_state.sdhc, lba + i, sd_state.ccs,
 				       buf + (uint64_t)i * SD_BLOCK_LEN)) {
 			say("sdmmc: halt: read sector %llu failed (INT_STATUS %#x): "
-			    "card power off, read API closed\n",
+			    "card power off, read/write API closed\n",
 			    lba + i, rd(sd_state.sdhc + SDHCI_INT_STATUS));
 			sdhc_power(sd_state.sdhc, false);
 			sd_state.ready = false;
@@ -939,14 +940,17 @@ hakios_sdhci_sector_count(void)
 	return sd_state.ready ? sd_state.sectors : 0;
 }
 
-/* total 512-byte sectors on the identified eMMC, 0 when none is (emmc=1/2
- * has not run to success). Deliberately NOT wired to the dwc3 MSC gadget:
- * that stays backed by the microSD card; an eMMC-backed MSC would expose
- * the boot-critical userdata/system areas to a USB host. */
+/* total 512-byte sectors on the identified eMMC, 0 when the read/write
+ * APIs are not armed (no emmc>=6 identification has run to success, or a
+ * hardware failure closed them): ready-gated like the SD twin above, so
+ * the capacity is never advertised for a card that is powered off.
+ * Deliberately NOT wired to the dwc3 MSC gadget: that stays backed by the
+ * microSD card; an eMMC-backed MSC would expose the boot-critical
+ * userdata/system areas to a USB host. */
 uint32_t
 hakios_emmc_sector_count(void)
 {
-	return emmc_sectors;
+	return emmc_state.ready ? emmc_sectors : 0;
 }
 
 /* write count eMMC sectors from buf at lba, CMD24 per sector (no
@@ -990,7 +994,7 @@ hakios_emmc_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf)
 					    emmc_state.sector_mode,
 					    buf + (uint64_t)i * SD_BLOCK_LEN)) {
 			say("emmc: halt: write sector %llu failed (INT_STATUS %#x): "
-			    "card power off, write API closed\n",
+			    "card power off, read/write API closed\n",
 			    lba + i, rd(emmc_state.sdhc + SDHCI_INT_STATUS));
 			sdhc_power(emmc_state.sdhc, false);
 			emmc_state.ready = false;
@@ -1040,7 +1044,7 @@ hakios_emmc_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf)
 				      emmc_state.sector_mode,
 				      buf + (uint64_t)i * SD_BLOCK_LEN)) {
 			say("emmc: halt: read sector %llu failed (INT_STATUS %#x): "
-			    "card power off, read API closed\n",
+			    "card power off, read/write API closed\n",
 			    lba + i, rd(emmc_state.sdhc + SDHCI_INT_STATUS));
 			sdhc_power(emmc_state.sdhc, false);
 			emmc_state.ready = false;
@@ -1851,7 +1855,7 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
  * read_blkbits units, block.c's set_capacity shift). At emmc=2 the
  * EXT_CSD SEC_COUNT supersedes it when nonzero -- mmc_decode_ext_csd()'s
  * rule for parts over about 2 GiB -- and hakios_emmc_sector_count()
- * returns the winner.
+ * returns the winner once the APIs are armed (emmc>=6), else 0.
  * Block length is set only for a byte-addressed part, as on the SD side.
  * No card detect: the part is non-removable (live.dts qcom,nonremovable).
  * gpt (emmc=3) adds the protective-MBR-led GPT say after the sector-0
