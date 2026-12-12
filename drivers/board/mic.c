@@ -1563,7 +1563,12 @@ dsp_path_on(void)
 	uint32_t bytes = 0;
 	bool answered;
 
-	if (!hakios_audio_dsp_memory(&mic_memory, &mic_address, &bytes) || bytes < MIC_PERIODS * 4096) {
+	if (!hakios_audio_dsp_memory(&mic_memory, &mic_address, &bytes)) {
+		say("mic: no memory the DSP can see\n");
+		return false;
+	}
+	if (bytes < MIC_PERIODS * 4096) {   /* (taken, too small: the slice is put back, as a failed take must hold nothing) */
+		hakios_audio_dsp_memory_put();
 		say("mic: no memory the DSP can see\n");
 		return false;
 	}

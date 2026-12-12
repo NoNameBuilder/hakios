@@ -2731,9 +2731,10 @@ hakios_adsp_apr_events_third(hakios_apr_events_t handler)
 
 static LCK_MTX_DECLARE(lpass_lock, &adsp_lock_group);    /* the vote and clock counts below */
 static uint32_t lpass_vote_handle[LPASS_VOTE_BLOCKS], lpass_vote_users[LPASS_VOTE_BLOCKS];
+static uint32_t lpass_vote_failed[LPASS_VOTE_BLOCKS];   /* takes refused or unanswered: their give-back sends nothing */
 static struct lpass_clock_user {
-	uint32_t id, users;
-} lpass_clock_users[LPASS_CLOCKS];
+	uint32_t id, users, maybe, failed;
+} lpass_clock_users[LPASS_CLOCKS];   /* maybe: taken unanswered (may be on); failed: taken and refused: neither sends on give-back until last */
 
 bool
 hakios_adsp_lpass_vote(const char *what, uint32_t block, const char *client, bool *unanswered)
@@ -2758,9 +2759,11 @@ hakios_adsp_lpass_vote(const char *what, uint32_t block, const char *client, boo
 		strlcpy(request.client, client, sizeof(request.client));
 		if (!hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_VOTE_REQUEST, &request, sizeof(request), 1000, &answer)) {
 			*unanswered = true;
+			lpass_vote_failed[block]++;
 			printf("adsp: %s (opcode %#x): NO ANSWER\n", what, LPASS_AFE_VOTE_REQUEST);
 		} else if (answer.opcode == LPASS_BASIC_RSP_RESULT && answer.words[0] == LPASS_AFE_VOTE_REQUEST) {
 			if (answer.words[1] != 0) {
+				lpass_vote_failed[block]++;
 				printf("adsp: %s: REFUSED: %s\n", what, hakios_apr_status_name(answer.words[1]));
 			}
 		} else if (answer.opcode == LPASS_AFE_VOTE_RSP) {
@@ -2769,6 +2772,7 @@ hakios_adsp_lpass_vote(const char *what, uint32_t block, const char *client, boo
 			printf("adsp: %s: given, handle %u\n", what, lpass_vote_handle[block]);
 			ok = true;
 		} else {
+			lpass_vote_failed[block]++;
 			printf("adsp: %s: an answer not expected: opcode %#x, %u bytes: %#x %#x\n", what, answer.opcode, answer.length,
 				answer.words[0], answer.words[1]);
 		}
@@ -2786,13 +2790,15 @@ hakios_adsp_lpass_devote(const char *what, uint32_t block)
 		return;
 	}
 	lck_mtx_lock(&lpass_lock);
-	if (lpass_vote_users[block] > 1) {
+	if (lpass_vote_failed[block] > 0) {
+		/* (a take that was refused or unanswered holds nothing: its give-back releases only the
+		 * failed count, never a vote another driver took in the meantime) */
+		lpass_vote_failed[block]--;
+		printf("adsp: %s: a take that was not given, released (%u left), nothing sent\n", what, lpass_vote_failed[block]);
+	} else if (lpass_vote_users[block] > 1) {
 		lpass_vote_users[block]--;
 		printf("adsp: %s: still held (%u takers), not given back\n", what, lpass_vote_users[block]);
-		lck_mtx_unlock(&lpass_lock);
-		return;
-	}
-	if (lpass_vote_users[block] == 1) {
+	} else if (lpass_vote_users[block] == 1) {
 		request[1] = lpass_vote_handle[block];
 		lpass_vote_users[block] = 0;
 		(void)hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_DEVOTE_REQUEST, request, sizeof(request), 1000, NULL);
@@ -2830,41 +2836,60 @@ hakios_adsp_afe_clock(const char *what, uint32_t id, uint32_t hz, bool on)
 			break;
 		}
 	}
-	if (on && slot != NULL && slot->users > 0) {
-		slot->users++;
-		printf("adsp: %s: already on (%u takers), not clock-set again\n", what, slot->users);
-		ok = true;
-		slot = NULL;   /* (nothing was sent: the recount below is the send branches' only) */
-	} else if (!on && slot != NULL && slot->users > 1) {
-		slot->users--;
-		printf("adsp: %s: still on (%u takers), not clock-set off\n", what, slot->users);
-		ok = true;
-		slot = NULL;   /* (nothing was sent: the recount below is the send branches' only) */
-	} else if (on && slot == NULL) {
-		for (unsigned i = 0; i < LPASS_CLOCKS; i++) {
-			if (lpass_clock_users[i].id == 0) {
-				slot = &lpass_clock_users[i];
-				slot->id = id;
-				break;
-			}
-		}
-		if (slot == NULL) {
-			printf("adsp: %s: no room in the clock count table (id %#x)\n", what, id);
-		} else if (!hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_SVC_CMD_SET_PARAM, packet, sizeof(packet), 1000,
-			&answer)) {
-			printf("adsp: %s (opcode %#x): NO ANSWER\n", what, LPASS_AFE_SVC_CMD_SET_PARAM);
-		} else if (answer.opcode == LPASS_BASIC_RSP_RESULT && answer.words[0] == LPASS_AFE_SVC_CMD_SET_PARAM) {
-			ok = answer.words[1] == 0;
-			if (!ok) {
-				printf("adsp: %s: REFUSED: %s\n", what, hakios_apr_status_name(answer.words[1]));
-			}
+	if (on) {
+		if (slot != NULL && slot->users > 0) {
+			slot->users++;
+			printf("adsp: %s: already on (%u takers), not clock-set again\n", what, slot->users);
+			ok = true;
+			slot = NULL;   /* (counted without sending: the recount at the end is the send path's only) */
 		} else {
-			printf("adsp: %s: an answer not expected: opcode %#x, %u bytes: %#x %#x\n", what, answer.opcode,
-				answer.length, answer.words[0], answer.words[1]);
+			if (slot == NULL) {
+				for (unsigned i = 0; i < LPASS_CLOCKS; i++) {
+					if (lpass_clock_users[i].id == 0) {
+						slot = &lpass_clock_users[i];
+						slot->id = id;
+						break;
+					}
+				}
+			}
+			if (slot == NULL) {
+				printf("adsp: %s: no room in the clock count table (id %#x)\n", what, id);
+			} else if (!hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_SVC_CMD_SET_PARAM, packet, sizeof(packet), 1000,
+				&answer)) {
+				slot->maybe++;   /* (unanswered: may be on all the same, board/mic.c clocks_on()'s idiom: counted, so the off below is the last holder's) */
+				printf("adsp: %s (opcode %#x): NO ANSWER\n", what, LPASS_AFE_SVC_CMD_SET_PARAM);
+			} else if (answer.opcode == LPASS_BASIC_RSP_RESULT && answer.words[0] == LPASS_AFE_SVC_CMD_SET_PARAM) {
+				ok = answer.words[1] == 0;
+				if (ok) {
+					slot->users = 1;   /* (a maybe beside it stays counted: its holder's off only decrements) */
+				} else {
+					slot->failed++;
+					printf("adsp: %s: REFUSED: %s\n", what, hakios_apr_status_name(answer.words[1]));
+				}
+			} else {
+				slot->failed++;
+				printf("adsp: %s: an answer not expected: opcode %#x, %u bytes: %#x %#x\n", what, answer.opcode,
+					answer.length, answer.words[0], answer.words[1]);
+			}
 		}
-		if (ok && slot != NULL) {
-			slot->users = on ? 1 : 0;
+	} else if (slot == NULL || slot->users + slot->maybe + slot->failed == 0) {
+		printf("adsp: %s: not on (no taker), nothing sent\n", what);
+		ok = true;
+		slot = NULL;
+	} else if (slot->failed > 0) {
+		slot->failed--;
+		printf("adsp: %s: a take that was not given, released (%u left), nothing sent\n", what, slot->failed);
+		ok = true;
+		slot = NULL;
+	} else if (slot->users + slot->maybe > 1) {
+		if (slot->maybe > 0) {
+			slot->maybe--;
+		} else {
+			slot->users--;
 		}
+		printf("adsp: %s: still on (%u takers), not clock-set off\n", what, slot->users + slot->maybe);
+		ok = true;
+		slot = NULL;
 	} else if (!hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_SVC_CMD_SET_PARAM, packet, sizeof(packet), 1000,
 		&answer)) {
 		printf("adsp: %s (opcode %#x): NO ANSWER\n", what, LPASS_AFE_SVC_CMD_SET_PARAM);
@@ -2877,8 +2902,12 @@ hakios_adsp_afe_clock(const char *what, uint32_t id, uint32_t hz, bool on)
 		printf("adsp: %s: an answer not expected: opcode %#x, %u bytes: %#x %#x\n", what, answer.opcode,
 			answer.length, answer.words[0], answer.words[1]);
 	}
-	if (ok && slot != NULL) {
-		slot->users = on ? 1 : 0;
+	if (!on && ok && slot != NULL) {   /* (the last holder's off above: a take just counted must stay counted) */
+		if (slot->maybe > 0) {
+			slot->maybe = 0;
+		} else {
+			slot->users = 0;
+		}
 	}
 	lck_mtx_unlock(&lpass_lock);
 	return ok;

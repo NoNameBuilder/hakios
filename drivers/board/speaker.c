@@ -2217,7 +2217,12 @@ wsa_pcm_session_live(bool with_port)
 			"saying up (the apr_audio_svc channel closed, or its core service's state is not 1); blocker: the DSP itself\n");
 		return false;
 	}
-	if (!hakios_audio_dsp_memory_speaker(&wsa_pcm_memory, &wsa_pcm_address, &bytes) || bytes < WSA_PCM_PERIODS * 4096) {
+	if (!hakios_audio_dsp_memory_speaker(&wsa_pcm_memory, &wsa_pcm_address, &bytes)) {
+		say("speaker-wsa: REFUSED, no live PCM session: no memory the DSP can see\n");
+		return false;
+	}
+	if (bytes < WSA_PCM_PERIODS * 4096) {   /* (taken, too small: board/mic.c's rule: put back before returning) */
+		hakios_audio_dsp_memory_speaker_put();
 		say("speaker-wsa: REFUSED, no live PCM session: no memory the DSP can see\n");
 		return false;
 	}
