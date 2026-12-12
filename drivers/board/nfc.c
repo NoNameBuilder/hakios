@@ -41,6 +41,13 @@
  *           DATA write's payload length. =3 prints none of it. The frame buffer also grows
  *           to a full wire frame (258 B): DATA packets over the old 64 B were dropped and
  *           left the chip desynced mid-payload.
+ *   nfc>=3  after a successful activation the probe thread stops idling in its park and
+ *           polls the irq pin (profile field, gpio37 on this SoC) every 5 ms, draining
+ *           whole frames into the ring as the NFCC raises it -- unsolicited DATA no
+ *           longer waits for the next write. The drain thread is then the only reader:
+ *           write() sends and returns, its answers are queued by the drain. The last
+ *           close still sleeps the target, and the thread then powers off. A ring
+ *           somebody has not drained pauses the drain (frame left unread in the chip).
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -320,7 +327,11 @@ nfc_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		return EIO;
 	}
 	cnt_writes++;
-	if (irq_ready_ms(mt == 1 ? 5000 : 3000)) {     /* CMD: NCI_RF_DISC_TIMEOUT (nci_core.h:51); DATA exchange: NCI_DATA_TIMEOUT, net/nfc/nci/core.c:466 */
+	/* While a connection is active the probe thread's drain loop is the only frame reader
+	 * (two readers' two-transaction reads would interleave header/payload), so a write here
+	 * only sends: its RSP/NTF/DATA answers are drained async into the same ring. With no
+	 * active connection (=2 shape) the write still drains synchronously as before. */
+	if (!active_valid && irq_ready_ms(mt == 1 ? 5000 : 3000)) {     /* CMD: NCI_RF_DISC_TIMEOUT (nci_core.h:51); DATA exchange: NCI_DATA_TIMEOUT, net/nfc/nci/core.c:466 */
 		for (reads = 0; reads < 4; reads++) {
 			int got = read_frame(live_slave, frame, sizeof(frame));
 
@@ -353,8 +364,8 @@ nfc_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused
 	}
 	if (nfc_opens == 0 && active_valid) {
 		say("nfc: last close of /dev/hakios-nfc: RF_DEACTIVATE sleep\n");
+		active_valid = false;   /* before DEACTIVATE: the drain loop sees this and stops, so it cannot steal the response */
 		nfc_deactivate(live_slave, 1);
-		active_valid = false;
 	}
 	return 0;
 }
@@ -859,6 +870,69 @@ nfc_discover(unsigned slave, bool activate)
 	return true;
 }
 
+/* The async drain loop (nfc>=3, activated only): this thread is the sole frame reader once
+ * active -- nfc_write sends without reading (see there) -- so header/payload transactions of
+ * one read_frame can never interleave with another reader's. Wakeup is irq-level polling:
+ * there is no gpio-wait helper in this tree; the same pin is already level-polled at 1 ms by
+ * irq_ready_ms(), and 5 ms here matches the tree's poll cadences (dwc3's msleep-polled ACM,
+ * speaker's 2 ms sleeps) with NFCC irq held high until its frame is taken. A profile with
+ * no irq pin (0) falls back to a timed 5 ms read attempt, token-flagged once -- a read with
+ * nothing waiting fails at the address phase, queueing nothing. A full ring pauses the
+ * drain BEFORE the read, leaving the frame unread in the chip (irq stays high), token once
+ * per full episode; drops still count in cnt_dropped/ring_put on the write path. Exits when
+ * the last close clears active_valid (which also stops it stealing the DEACTIVATE response);
+ * the caller then powers ven off as the =2 ending always did. */
+static void
+nfc_drain(unsigned slave)
+{
+	static uint8_t frame[NFC_FRAME_MAX];
+	bool have_irq = W->irq != 0, full_said = false;
+
+	say("nfc: async drain: %s polled every 5 ms, frames queued as the NFCC raises it\n",
+		have_irq ? "irq pin" : "no irq pin in profile: timed poll");
+	while (!leaving && active_valid) {
+		unsigned batch = 0;
+
+		if (ring_head - ring_tail >= NFC_RING_FRAMES) {
+			if (!full_said) {
+				say("nfc: ring full (%u frames): drain paused, dropped so far %u\n",
+					NFC_RING_FRAMES, cnt_dropped);
+				full_said = true;
+			}
+			sleep_ms(5);
+			continue;
+		}
+		full_said = false;
+		if (have_irq && !gpio_get(W->irq)) {
+			sleep_ms(5);
+			continue;
+		}
+		if (!have_irq) {
+			sleep_ms(5);
+		}
+		while (active_valid && (!have_irq || gpio_get(W->irq))) {
+			int got = read_frame(slave, frame, sizeof(frame));
+
+			if (got <= 0) {
+				if (have_irq) {
+					say("nfc: drain read failed (len %d): nothing queued from it\n", got);
+				}
+				sleep_ms(5);
+				break;
+			}
+			ring_put(frame, (unsigned)got);
+			batch++;
+			if (ring_head - ring_tail >= NFC_RING_FRAMES) {
+				break;
+			}
+		}
+		if (batch > 0) {
+			say("nfc: drained %u frame(s) async\n", batch);
+		}
+	}
+	say("nfc: async drain ended (active connection gone)\n");
+}
+
 static void
 nfc_thread(__unused void *parameter, __unused wait_result_t result)
 {
@@ -879,9 +953,11 @@ nfc_thread(__unused void *parameter, __unused wait_result_t result)
 				cnt_targets, cnt_rx);
 			if (active_valid) {
 				say("nfc: conn %u held active: DATA writes stamp it, the last close of the node sleeps it\n", active_conn);
-			}
-			while (!leaving) {
-				sleep_ms(100);
+				nfc_drain(slave);
+			} else {
+				while (!leaving) {
+					sleep_ms(100);
+				}
 			}
 		}
 		gpio_set(W->ven, false);
