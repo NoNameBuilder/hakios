@@ -1203,6 +1203,9 @@ hakios_speaker_init(void)
  *              (as the stock tree's active state has them), the SoundWire pins to the profile's
  *              functions, the master on as in mic.c, every enumerated device's ID said and matched
  *              against the wsa881x slave IDs below; then the master off and every pin as it was found
+ *   sound=3    ... and sound=2, plus the RX macro's clocks asked for on top of sound=2's votes and
+ *              a PCM session opened on the DSP, run and closed again with no samples written
+ *              (below; refused with a token naming the blocker while the DSP is not up)
  *
  * Sourced on disk (linux-mainline + linux-android trees): swr0's base is 0x62f10000 (mainline
  * sm7150.dtsi soundwire@62f10000; downstream sm6150-audio-overlay.dtsi swrm-io-base), its pins are
@@ -1221,11 +1224,25 @@ hakios_speaker_init(void)
  * in standby again before the master goes off. If the DSP does not answer a vote the clocks are
  * not there to vote with: the token says so and no slave register is touched.
  *
- * ponytail: still no playback, and deliberately no sink-port/stream preparation: port bandwidth
- * and channel programming ride a stream's clock preparation (mainline's sdw_stream path, the
- * DSP's RX ports), which is the playback path that does not exist yet. Programming the slave's
- * own registers without opening its ports can make no sound; it only proves the bus, the votes
- * and the amplifier's register file all answer. Add port preparation with that path.
+ * sound=3 goes one step further still, and stops there: the RX macro's own clocks are asked for
+ * on top of the votes sound=2 already holds (rx_core_clk/rx_npl_clk in the downstream sm6150
+ * overlay; AFE ids 0x30e/0x30f, q6afe.h's LPASS_CLK_ID_RX_CORE_MCLK/NPL; the macro and dcodec
+ * vote blocks 3 and 4 are the LPASS's, shared, so they are not voted twice), and a PCM session
+ * is opened on the DSP (ASM, sound.c's session idiom: open for writing, format, run) and closed
+ * again at once, no samples written. That session is asked for only when the DSP's core service
+ * says its audio services are up (adsp.c step 11's question); if it does not answer, or says
+ * otherwise, the token names the blocker (the DSP not started: adsp=1 not given, or the DSP not
+ * yet runnable) and no session is claimed. sound=3 succeeding says the votes and the session
+ * answer; it does not say anything played.
+ *
+ * ponytail: still no playback, and deliberately no sink-port/stream preparation, samples, ADM
+ * routing or AFE WSA DMA port start: port bandwidth and channel programming ride a stream's
+ * clock preparation (mainline's sdw_stream path, the DSP's RX ports; the WSA DMA RX port is
+ * 0xB000 in q6afe.c, downstream msm-dai-cdc-dma-dev.45056), and samples ride shared memory
+ * mapped for the DSP (sound.c's SMMU path), which is the playback path that does not exist yet.
+ * Programming the slave's own registers without opening its ports can make no sound; it only
+ * proves the bus, the votes and the amplifier's register file all answer. Add port preparation,
+ * routing and buffers with that path. No device node either (sound=1/2 have none to copy).
  */
 
 #define WSA_SWRM_COMP_CFG               0x0004
@@ -1440,15 +1457,15 @@ static uint32_t wsa_vote_handle[5];
 static bool wsa_voted[5], wsa_core_clock, wsa_npl_clock;
 
 static bool
-wsa_command(const char *what, uint8_t service, uint32_t opcode, const void *payload, uint32_t length, uint32_t wanted,
-    struct hakios_apr_answer *answer)
+wsa_command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const void *payload, uint32_t length,
+    uint32_t wanted, struct hakios_apr_answer *answer)
 {
 	struct hakios_apr_answer local;
 
 	if (answer == NULL) {
 		answer = &local;
 	}
-	wsa_unanswered = !hakios_adsp_apr(service, 0, 0, opcode, payload, length, 1000, answer);
+	wsa_unanswered = !hakios_adsp_apr(service, port, 0, opcode, payload, length, 1000, answer);
 	if (wsa_unanswered) {
 		say("speaker-wsa: %s (opcode %#x): NO ANSWER\n", what, opcode);
 		return false;
@@ -1496,7 +1513,7 @@ wsa_afe_service_param(const char *what, uint32_t module, uint32_t param, const v
 	p->param = param;
 	p->size = size;
 	memcpy(packet + 16 + sizeof(*p), data, size);
-	return wsa_command(what, WSA_APR_SVC_AFE, WSA_AFE_SVC_CMD_SET_PARAM, packet, 16 + (uint32_t)sizeof(*p) + size, 0, NULL);
+	return wsa_command(what, WSA_APR_SVC_AFE, 0, WSA_AFE_SVC_CMD_SET_PARAM, packet, 16 + (uint32_t)sizeof(*p) + size, 0, NULL);
 }
 
 static bool
@@ -1522,7 +1539,7 @@ wsa_vote(uint32_t block, const char *client)
 	}
 	strlcpy(request.client, client, sizeof(request.client));
 	snprintf(what, sizeof(what), "the LPASS's vote for block %u (\"%s\")", block, client);
-	if (!wsa_command(what, WSA_APR_SVC_AFE, WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &request, sizeof(request),
+	if (!wsa_command(what, WSA_APR_SVC_AFE, 0, WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &request, sizeof(request),
 	    WSA_AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &answer)) {
 		if (wsa_unanswered) {
 			say("speaker-wsa: %s: NO ANSWER; if the DSP did it, the vote cannot be given back without its handle: "
@@ -1547,7 +1564,7 @@ wsa_devote(uint32_t block)
 		return;
 	}
 	snprintf(what, sizeof(what), "the LPASS's vote for block %u, given back", block);
-	(void)wsa_command(what, WSA_APR_SVC_AFE, WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST, request, sizeof(request), 0, NULL);
+	(void)wsa_command(what, WSA_APR_SVC_AFE, 0, WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST, request, sizeof(request), 0, NULL);
 	wsa_voted[block] = false;
 }
 
@@ -1581,6 +1598,136 @@ wsa_clocks_off(void)
 		wsa_devote(WSA_LPASS_HW_DCODEC_BLOCK);
 		wsa_devote(WSA_LPASS_HW_MACRO_BLOCK);
 	}
+}
+
+/* ---- sound=3: the RX macro's clocks, and a PCM session opened and closed --------------------------------
+ * The RX macro (0x62ee0000 in the stock tree, mainline sm7150.dtsi rxmacro; the profile's lpass
+ * rx-macro) has its own core and NPL clocks beside the WSA macro's: downstream names them
+ * rx_core_clk/rx_npl_clk (sm6150-audio-overlay.dtsi), and q6afe.h numbers them 0x30e/0x30f
+ * (Q6AFE_LPASS_CLK_ID_RX_CORE_MCLK/NPL, beside WSA's 0x309/0x30a and TX's 0x30c/0x30d). Their vote
+ * blocks are not its own: LPASS_HW_MACRO/DCODEC (blocks 3 and 4, q6afe.h) are the LPASS core's,
+ * shared by every macro, and sound=2 already holds them, so this asks only for the two clocks, on
+ * top. (Mainline's sm7150.dtsi lists the TX ids for rxmacro too, the same list it lists for
+ * wsamacro; downstream's separate rx clocks are what is followed here, and the profile has no
+ * afe-clock fields of its own for RX: ponytail, add them with the profile when a board says
+ * otherwise. The fifth dtsi clock, fsgen from the VA macro, mic.c does not vote either.)
+ * Only called with sound=2's votes held (wsa_thread), so a refused clock here stops sound=3 short
+ * without undoing sound=2. */
+
+#define WSA_CLOCK_RX_CORE               0x30e   /* Q6AFE_LPASS_CLK_ID_RX_CORE_MCLK */
+#define WSA_CLOCK_RX_NPL                0x30f   /* Q6AFE_LPASS_CLK_ID_RX_CORE_NPL_MCLK */
+
+static bool wsa_rx_core_clock, wsa_rx_npl_clock;
+
+static bool
+wsa_rx_clocks_on(void)
+{
+	if (hakios_board()->lpass.rx_macro == 0) {
+		say("speaker-wsa: no rx-macro in lpass { }: the RX macro's clocks are skipped (sound=3 stops short here)\n");
+		return false;
+	}
+	say("speaker-wsa: the RX macro (%#x): under the macro/dcodec votes already held, asking for its core and NPL clocks (%#x/%#x)\n",
+	    hakios_board()->lpass.rx_macro, WSA_CLOCK_RX_CORE, WSA_CLOCK_RX_NPL);
+	/* each clock taken before it is asked for, as mic.c does */
+	wsa_rx_core_clock = true;
+	if (!wsa_afe_clock("the RX macro's core clock on", WSA_CLOCK_RX_CORE, true)) {
+		return false;
+	}
+	wsa_rx_npl_clock = true;
+	return wsa_afe_clock("the RX macro's NPL clock on", WSA_CLOCK_RX_NPL, true);
+}
+
+static void
+wsa_rx_clocks_off(void)
+{
+	if (!wsa_dsp_held) {
+		if (wsa_rx_npl_clock) {
+			(void)wsa_afe_clock("the RX macro's NPL clock, off", WSA_CLOCK_RX_NPL, false);
+			wsa_rx_npl_clock = false;
+		}
+		if (wsa_rx_core_clock) {
+			(void)wsa_afe_clock("the RX macro's core clock, off", WSA_CLOCK_RX_CORE, false);
+			wsa_rx_core_clock = false;
+		}
+	}
+}
+
+/* The PCM session, as board/sound.c opens its stream (its ASM numbers, its payload shapes): a
+ * write stream opened, formatted and run on a session of our own (2: sound.c's is 1, and a probe
+ * session is nobody else's to close), then closed again at once. Nothing is written into it: no
+ * shared memory is mapped for the DSP here, no ADM route is made and no AFE port is started (the
+ * WSA DMA RX port, 0xB000, is the playback path's, see the ponytail above), so this can make no
+ * sound and claims none. It is asked for only when the DSP says it is up: adsp.c step 11's
+ * question to the core service (service 3, AVCS_CMD_ADSP_EVENT_GET_STATE, answered 1 when the
+ * audio services are up; hakios_adsp_apr() itself already refuses, with no answer, while the
+ * apr_audio_svc channel is closed). While the DSP is not started -- adsp=1 not given, or the DSP
+ * not yet runnable -- that question goes unanswered or unanswered-for and the token below names
+ * the blocker; no session is opened on a maybe. An open the DSP did not answer for may have
+ * happened all the same (mic.c's held rule): the close is tried for it below all the same. */
+
+#define WSA_APR_SVC_ADSP_CORE                   3
+#define WSA_APR_SVC_ASM                         7
+#define WSA_AVCS_CMD_ADSP_EVENT_GET_STATE       0x0001290cu
+#define WSA_AVCS_CMDRSP_ADSP_EVENT_GET_STATE    0x0001290du
+#define WSA_ASM_STREAM_CMD_OPEN_WRITE_V3        0x00010db3u
+#define WSA_ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2    0x00010d98u
+#define WSA_ASM_SESSION_CMD_RUN_V2              0x00010daau
+#define WSA_ASM_STREAM_CMD_CLOSE                0x00010bcdu
+#define WSA_ASM_TOPOLOGY_NONE                   0x00010c68u
+#define WSA_ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2  0x00010da5u
+#define WSA_ASM_SESSION                         2
+#define WSA_STREAM_PORT                         (WSA_ASM_SESSION << 8 | 1)
+#define WSA_PCM_CHANNELS                        2
+#define WSA_PCM_BITS                            16
+#define WSA_PCM_RATE                            48000
+
+static bool
+wsa_pcm_session(void)
+{
+	struct hakios_apr_answer answer;
+	struct {
+		uint32_t flags;
+		uint16_t sink, bits;
+		uint32_t topology, format;
+	} __attribute__((packed)) write = { 0, 0, WSA_PCM_BITS, WSA_ASM_TOPOLOGY_NONE,
+		                            WSA_ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2 };
+	struct {
+		uint32_t size;
+		uint16_t channels, bits;
+		uint32_t rate;
+		uint16_t is_signed, reserved;
+		uint8_t map[8];
+	} __attribute__((packed)) format = { 20, WSA_PCM_CHANNELS, WSA_PCM_BITS, WSA_PCM_RATE, 1, 0, { 1, 2 } };
+	uint32_t run[3] = { 0, 0, 0 };
+	bool opened = false, ok = false;
+
+	if (!wsa_command("the DSP core service: are its audio services up", WSA_APR_SVC_ADSP_CORE, 0,
+	    WSA_AVCS_CMD_ADSP_EVENT_GET_STATE, NULL, 0, WSA_AVCS_CMDRSP_ADSP_EVENT_GET_STATE, &answer) ||
+	    answer.words[0] != 1) {
+		say("speaker-wsa: REFUSED, no PCM session: the audio DSP is not started or not saying up (the apr_audio_svc "
+		    "channel closed, or its core service's state is not 1); blocker: the DSP itself (adsp=1 and a DSP that "
+		    "comes up, its soc lvl rows among what bring-up still needs)\n");
+		return false;
+	}
+	say("speaker-wsa: the audio DSP says its services are up: opening a PCM session, running it and closing it again, no samples written\n");
+	ok = wsa_command("a PCM stream opened for writing: 16-bit linear PCM, no processing", WSA_APR_SVC_ASM,
+	    WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_OPEN_WRITE_V3, &write, sizeof(write), 0, NULL);
+	opened = ok || wsa_unanswered;
+	if (ok) {
+		ok = wsa_command("the stream's format: 2 channels of 16 bits at 48 kHz, left and right", WSA_APR_SVC_ASM,
+		    WSA_STREAM_PORT, WSA_ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2, &format, sizeof(format), 0, NULL);
+	}
+	if (ok) {
+		ok = wsa_command("the session, run", WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_ASM_SESSION_CMD_RUN_V2, run,
+		    sizeof(run), 0, NULL);
+	}
+	if (opened) {
+		(void)wsa_command("the stream, closed", WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_CLOSE, NULL, 0, 0,
+		    NULL);
+	}
+	say("speaker-wsa: PCM session groundwork %s: no samples written, nothing played, no ADM route and no AFE port started\n",
+	    ok ? "answered (opened, formatted, run, closed)" : "did not complete (see above)");
+	return ok;
 }
 
 /* the wsa881x slaves by their enumerator IDs, as the downstream tree's reg values: the low word
@@ -1945,6 +2092,7 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	const struct hakios_board *b = hakios_board();
 	bool done = false;
+	bool third_ok = true;   /* sound=3's extra steps (RX clocks, PCM session): cleared by either failing */
 
 	if (tlmm == 0) {
 		tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
@@ -1974,6 +2122,9 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 		if (!done) {
 			say("speaker-wsa: the macro clocks are not voted (the DSP unanswered or refused): the amplifiers are not programmed\n");
 		} else {
+			if (wsa_level == 3 && !wsa_rx_clocks_on()) {
+				third_ok = false;   /* (RX skipped or refused: sound=2 below still runs; sound=3 stops short) */
+			}
 			done = wsa_master_on() && wsa_enumerate() != 0;
 		}
 		if (done) {
@@ -1984,16 +2135,24 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 				}
 			}
 		}
+		if (done && wsa_level == 3 && third_ok && !wsa_pcm_session()) {
+			third_ok = false;   /* (the session refused or incomplete: standby below still runs) */
+		}
 		if (wsa_amp_count != 0 && (done || wsa_broken)) {
 			for (unsigned i = 0; i < wsa_amp_count; i++) {
 				wsa_slave_standby(wsa_amp_dev[i]);
 			}
 		}
 		wsa_master_off();
+		wsa_rx_clocks_off();
 		wsa_clocks_off();
 		wsa_pins_restore();
 	}
-	say("speaker-wsa: %s\n", done || wsa_level < 2 ? "done" : "STOPPED SHORT: see above; every pin restored as found");
+	if (wsa_level == 3 && !third_ok) {
+		say("speaker-wsa: STOPPED SHORT at the playback groundwork (RX clocks/PCM session): see above; every pin restored as found\n");
+	} else {
+		say("speaker-wsa: %s\n", done || wsa_level < 2 ? "done" : "STOPPED SHORT: see above; every pin restored as found");
+	}
 	thread_terminate(current_thread());
 }
 
@@ -2023,7 +2182,7 @@ hakios_speaker_wsa_init(void)
 		wsa_level = 0;
 		return;
 	}
-	wsa_level = wsa_level > 2 ? 2 : wsa_level;  /* (no playback here yet: sound=3 and up are this probe's level 2) */
+	wsa_level = wsa_level > 3 ? 3 : wsa_level;  /* (sound=3: RX clocks + PCM session groundwork, below; nothing higher here yet) */
 	if (kernel_thread_start(wsa_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	} else {
