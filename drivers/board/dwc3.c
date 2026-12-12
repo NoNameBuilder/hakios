@@ -21,13 +21,15 @@
  * usb=7    composite + audio: usb=5's four interfaces plus AC (iface 4)
  *          and AS (iface 5) appended; the iso chain rides TRB slots
  *          10..13 (composite pool ends at 9), dep 2, its own buffer page.
- * usb=9    the gadget as CDC-ECM network (f_ecm model): IAD control +
- *          data interfaces, bulk IN/OUT frames via the en2 net link
- *          (board/net.c, sys/board/net.h; needs HAKIOS_NET_UNITS 3).
- * usb=8    UAC1 duplex, standalone (see below). ECM is usb=9: 8 is taken.
  * usb=8    UAC1 duplex, standalone: usb=6's OUT plus a capture (IN)
  *          AS interface (iface 2, EP1IN iso async), fed by the mic path
  *          (mic=4; hakios_uac_in_feed). usb=6/7 descriptors unchanged.
+ * usb=9    the gadget as CDC-ECM network (f_ecm model): IAD control +
+ *          data interfaces, bulk IN/OUT frames via the en2 net link
+ *          (board/net.c, sys/board/net.h; needs HAKIOS_NET_UNITS 3).
+ *          Registry: modes 1..9 assigned above; 10 is next free. The
+ *          parse clamp (asked >= highest) absorbs larger values into
+ *          the highest landed mode -- extend it when 10 lands.
  *
  * Why EP0 only, and why polling: there is no UDC core in this tree (nothing
  * for endpoints to register with), and no driver here takes a hardware
@@ -335,6 +337,8 @@ static LCK_MTX_DECLARE(uac_lock, &uac_lck_grp);
 #define ECM_DEV_MAC_STR             "02:50:f3:f4:f5:f6"
 static bool g_mode_ecm;
 static void ecm_rx_stop(void);          /* fwd: dwc3_bulk_disable mode-exit stop (D2a) */
+static void uac_stop_chain(void);       /* fwd: dwc3_bulk_disable mode-exit stop (D3) */
+static void uac_in_stop_chain(void);    /* fwd: dwc3_bulk_disable mode-exit stop (D3) */
 static uint8_t *g_ecm_rx_buf, *g_ecm_tx_buf;
 static uint64_t g_ecm_rx_phys, g_ecm_tx_phys;
 static bool g_ecm_on, g_ecm_rx_armed, g_ecm_tx_busy, g_ecm_tx_pending;
@@ -1673,6 +1677,10 @@ acm_ep_out_event(void)
 	uint32_t actual = 512 - (g_trbs[g_slot_acm_rx].size & 0x00ffffff);
 	uint32_t put;
 
+	if (!g_acm_on) {
+		return;          /* stale completion after unconfigure: drop, do not rearm */
+	}
+
 	say("usb: acm: rx %u bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
 	    actual, g_acm_rx[0], g_acm_rx[1], g_acm_rx[2], g_acm_rx[3], g_acm_rx[4], g_acm_rx[5],
 	    g_acm_rx[6], g_acm_rx[7], g_acm_rx[8], g_acm_rx[9], g_acm_rx[10], g_acm_rx[11],
@@ -1861,6 +1869,12 @@ dwc3_bulk_disable(void)
 	g_hid_on = false;
 	g_hid_tx_busy = false;
 	g_hid_pending = false;
+	if (g_mode_audio) {
+		uac_stop_chain();   /* D3: END_TRANSFER the iso chain before flags clear (alt0/suspend parity) */
+	}
+	if (g_usb_mode == 8) {
+		uac_in_stop_chain();   /* D3: same for the capture chain */
+	}
 	g_uac_on = false;
 	g_uac_alt = 0;
 	g_uac_chain_busy = false;
@@ -1965,6 +1979,9 @@ hid_tx_pump(void)
 static void
 hid_ep_in_event(void)
 {
+	if (!g_hid_on) {
+		return;          /* stale completion after unconfigure: drop */
+	}
 	g_hid_tx_busy = false;
 	say("usb: hid: report sent: modifier %#x, key %#x\n",
 	    g_hid_last_report[0], g_hid_last_report[2]);
