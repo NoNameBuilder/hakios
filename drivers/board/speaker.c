@@ -2276,6 +2276,7 @@ wsa_pcm_session_live(bool with_port)
 			}
 		}
 		if (ok) {
+			say("speaker-wsa: aud: sess open rate %u ch %u bits %u\n", WSA_PCM_RATE, WSA_PCM_CHANNELS, WSA_PCM_BITS);
 			ok = wsa_command("a PCM stream opened for writing: 16-bit linear PCM, no processing", WSA_APR_SVC_ASM,
 				WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_OPEN_WRITE_V3, &write, sizeof(write), 0, NULL);
 			opened = ok || wsa_unanswered;
