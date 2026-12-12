@@ -1016,3 +1016,10 @@ hakios_backlight_quiesce(void)
 		say("backlight: at the run's end: the panel back at %u\n", profile.raw_restore);
 	}
 }
+
+/* the slider's level now (0 to 1000): for a panel driver applying its brightness packet at on */
+uint32_t
+hakios_backlight_level(void)
+{
+	return user_level;
+}

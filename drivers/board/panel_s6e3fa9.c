@@ -204,6 +204,155 @@ panel_id_probe(uint8_t id[3], uint8_t d6[5], bool *d6_ok)
 	return 0;
 }
 
+/* The stock gamma-mode2 brightness packet, sent once at panel-on (mainline
+ * panel-samsung-s6e3fa9.c s6e3fa9_panel_bl_update_status, UM06 arm; stock order is
+ * brightness -> FFC -> display-on, and its .enable sends this packet first):
+ * LEVEL1-unlock (F0 5A5A), ACL on (55: 02 at raw<=255, else 01), relock, unlock,
+ * 53 control-display (28 / e8), B5 gamma (14 8D, then 10 or the ELVSS step for
+ * the candela value), 51 brightness carrying the candela-mapped cd -- NOT the raw
+ * level -- relock, then VINT F4 CC (UM06 only) under the same wrap. The cd table
+ * and elvss steps are that driver's, verbatim (GPL-2, as panel_s6e3fa9_init.inc);
+ * raw is the board backlight profile's min..max (stock 1..425) mapped from the
+ * slider by bl_level_to_raw, clamped to the table. Best effort: a send the
+ * controller refuses (no DCS backlight profile in use) is said and panel-on
+ * carries on -- the brightness thread's own 0x51 remains the fallback. */
+static const uint16_t panel_cd_by_level[426] = {
+	3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36,
+	39, 42, 45, 48, 52, 55, 59, 62, 66, 70, 73, 77,
+	80, 84, 88, 91, 95, 98, 102, 106, 109, 113, 116, 120,
+	124, 127, 131, 134, 138, 142, 145, 149, 152, 156, 160, 163,
+	167, 170, 174, 178, 181, 185, 188, 192, 196, 199, 203, 206,
+	210, 214, 217, 221, 224, 228, 232, 235, 239, 242, 246, 250,
+	253, 257, 260, 264, 268, 271, 275, 278, 282, 286, 289, 293,
+	297, 300, 304, 307, 311, 315, 318, 322, 325, 329, 333, 336,
+	340, 343, 347, 351, 354, 358, 361, 365, 369, 372, 376, 379,
+	383, 387, 390, 394, 397, 401, 405, 408, 412, 415, 419, 423,
+	426, 430, 433, 437, 441, 444, 448, 451, 455, 459, 464, 468,
+	473, 477, 482, 486, 491, 495, 500, 504, 509, 513, 518, 522,
+	527, 531, 535, 540, 544, 549, 553, 558, 562, 567, 571, 576,
+	580, 585, 589, 594, 598, 603, 607, 612, 616, 620, 625, 629,
+	634, 638, 643, 647, 652, 656, 661, 665, 670, 674, 679, 683,
+	688, 692, 696, 701, 705, 710, 714, 719, 723, 728, 732, 737,
+	741, 746, 750, 755, 759, 764, 768, 773, 777, 781, 786, 790,
+	795, 799, 804, 808, 813, 817, 822, 826, 831, 835, 840, 844,
+	849, 853, 858, 862, 866, 871, 875, 880, 884, 889, 893, 898,
+	902, 907, 911, 916, 920, 925, 929, 934, 938, 942, 947, 951,
+	956, 960, 965, 969, 974, 978, 983, 987, 992, 996, 1001, 1005,
+	1010, 1014, 1019, 1023, 3, 5, 7, 9, 12, 14, 17, 19,
+	21, 24, 26, 29, 31, 33, 36, 38, 40, 43, 45, 48,
+	50, 52, 55, 57, 59, 62, 64, 67, 69, 71, 74, 76,
+	78, 81, 83, 86, 88, 90, 93, 95, 97, 100, 102, 105,
+	107, 109, 112, 114, 116, 119, 121, 124, 126, 128, 131, 133,
+	135, 138, 140, 143, 145, 147, 150, 152, 154, 157, 159, 162,
+	164, 166, 169, 171, 173, 176, 178, 181, 183, 185, 188, 190,
+	192, 195, 197, 200, 202, 204, 207, 209, 211, 214, 216, 219,
+	221, 223, 226, 228, 231, 233, 235, 238, 240, 242, 245, 247,
+	250, 252, 254, 257, 259, 261, 264, 266, 269, 271, 273, 276,
+	278, 280, 283, 285, 288, 290, 292, 295, 297, 299, 302, 304,
+	307, 309, 311, 314, 316, 318, 321, 323, 326, 328, 330, 333,
+	335, 337, 340, 342, 345, 347, 349, 352, 354, 356, 359, 361,
+	364, 366, 368, 371, 373, 375, 378, 380, 383, 385, 387, 390,
+	392, 394, 397, 399, 402, 404,
+};
+
+static uint8_t
+panel_elvss(unsigned cd)
+{
+	if (cd <= 3) {
+		return 0x1e;
+	}
+	if (cd <= 26) {
+		return 0x1d;
+	}
+	if (cd <= 55) {
+		return 0x1c;
+	}
+	if (cd <= 83) {
+		return 0x1b;
+	}
+	if (cd <= 114) {
+		return 0x1a;
+	}
+	if (cd <= 143) {
+		return 0x19;
+	}
+	if (cd <= 171) {
+		return 0x18;
+	}
+	if (cd <= 200) {
+		return 0x17;
+	}
+	if (cd <= 228) {
+		return 0x16;
+	}
+	if (cd <= 259) {
+		return 0x15;
+	}
+	if (cd <= 288) {
+		return 0x14;
+	}
+	if (cd <= 316) {
+		return 0x13;
+	}
+	if (cd <= 345) {
+		return 0x12;
+	}
+	if (cd <= 375) {
+		return 0x11;
+	}
+	return 0x10;
+}
+
+static bool
+panel_brightness_apply(const struct hakios_board *board)
+{
+	static const uint8_t unlock_cmd[] = { 0xf0, 0x5a, 0x5a };
+	static const uint8_t lock_cmd[] = { 0xf0, 0xa5, 0xa5 };
+	static const uint8_t vint_cmd[] = { 0xf4, 0xcc };
+	uint32_t raw_min = board->backlight.raw_min, raw_max = board->backlight.raw_max;
+	uint32_t raw, cd;
+	uint8_t acl[2] = { 0x55, 0 };
+	uint8_t p53[2] = { 0x53, 0 };
+	uint8_t pb5[4] = { 0xb5, 0x14, 0x8d, 0 };
+	uint8_t p51[3] = { 0x51, 0, 0 };
+	const uint8_t *seq[10];
+	unsigned lens[10], i;
+
+	if (raw_max <= raw_min || raw_max > 425) {
+		raw_min = 1;
+		raw_max = 425;          /* the stock panel's numbers (board.dts backlight { }) */
+	}
+	raw = bl_level_to_raw(hakios_backlight_level(), raw_min, raw_max);
+	if (raw > 425) {
+		raw = 425;
+	}
+	cd = panel_cd_by_level[raw];
+	acl[1] = raw <= 255 ? 0x02 : 0x01;
+	p53[1] = raw <= 255 ? 0x28 : 0xe8;
+	pb5[3] = raw <= 255 ? 0x10 : panel_elvss(cd);
+	p51[1] = (uint8_t)((cd >> 8) & 3);
+	p51[2] = (uint8_t)(cd & 0xff);
+	seq[0] = unlock_cmd; lens[0] = sizeof(unlock_cmd);
+	seq[1] = acl; lens[1] = sizeof(acl);
+	seq[2] = lock_cmd; lens[2] = sizeof(lock_cmd);
+	seq[3] = unlock_cmd; lens[3] = sizeof(unlock_cmd);
+	seq[4] = p53; lens[4] = sizeof(p53);
+	seq[5] = pb5; lens[5] = sizeof(pb5);
+	seq[6] = p51; lens[6] = sizeof(p51);
+	seq[7] = lock_cmd; lens[7] = sizeof(lock_cmd);
+	seq[8] = vint_cmd; lens[8] = sizeof(vint_cmd);
+	seq[9] = lock_cmd; lens[9] = sizeof(lock_cmd);
+	for (i = 0; i < 10; i++) {
+		if (!hakios_dsi_send(seq[i], lens[i], true)) {
+			say("panel: brightness packet byte %02x not sent (raw %u cd %u): carrying on\n",
+				seq[i][0], raw, cd);
+			return false;
+		}
+	}
+	say("panel: brightness raw %u cd %u (53 %02x, b5 %02x)\n", raw, cd, p53[1], pb5[3]);
+	return true;
+}
+
 const char *
 hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 {
@@ -313,6 +462,7 @@ hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 		return "the panel's commands could not be sent";
 	}
 	say("panel: dcs %s %u/%u sent\n", "on", hakios_panel_tx_on_count, hakios_panel_tx_on_count);
+	(void)panel_brightness_apply(board);   /* stock order: brightness packet at on (fail-soft, said there) */
 	panel_state = PANEL_ON;
 	say("panel: on\n");
 	return NULL;

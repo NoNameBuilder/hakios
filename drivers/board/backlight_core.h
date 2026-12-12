@@ -328,6 +328,13 @@ bool hakios_dsi_send(const uint8_t *pkt, unsigned len, bool high_speed);
 int hakios_dsi_read(uint8_t cmd, uint8_t *buf, unsigned len);
 
 /*
+ * The slider's level now (backlight.c: user_level -- bl_level= at boot, default 600,
+ * then hw.backlight.level): a panel driver applying the stock brightness packet at
+ * panel-on reads it here rather than guessing a default of its own. Thread context only.
+ */
+uint32_t hakios_backlight_level(void);
+
+/*
  * Turn the DSI clocks off (backlight.c), once a panel driver is done with the controller: the
  * display registers' clock and GCC's bus clock, in the reverse order dsi_reachable() turned
  * them on, waiting at most 500 us for the first to report itself off. False when they were
