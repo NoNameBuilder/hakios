@@ -190,7 +190,7 @@ BOARD_SCHEMA = {
              'board_data': (str, False), 'regdb': (str, False),
              'dsp_memory_size': (int, False), 'pins': ([int], False), 'supplies': ([str], False),
              'msa_memory': (int, False), 'msa_memory_size': (int, False),
-             'ssid': (str, False), 'psk': (str, False), 'ce_irqs': ([int], False)},
+             'ssid': (str, False), 'psk': (str, False), 'ce_irqs': ([int], False), 'sta_ps': (bool, False)},
     'panel': {'model': (str, True), 'supplies': ([str], True), 'supply_mv': ([int], True),
               'vddi_gpio': (int, True), 'vddr_gpio': (int, True), 'reset': (int, True), 'te': (int, True)},
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
@@ -1349,6 +1349,7 @@ def table_text(socs, boards):
                 wifi += f', .ssid = {c_string(radio["ssid"])}, .psk = {c_string(radio["psk"])}'
             ce_irqs = radio.get('ce_irqs', [0, 0])
             wifi += f', .ce_irqs = {{ {ce_irqs[0]}, {ce_irqs[1]} }}'
+            wifi += f', .sta_ps = {int(radio.get("sta_ps", False))}'
             out.append(wifi + ' },')
         panel = board.get('panel')
         if panel:
