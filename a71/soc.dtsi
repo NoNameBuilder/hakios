@@ -232,6 +232,9 @@
 		swr-tx-pins = <18 19 20>;       // LPASS gpio18/19/20: tx_swr_clk/data1/data2 (DTBO fragment@43 pinctrl states)
 		swr-tx-slew = <0 2 4>;          // each pin's field (pinctrl-sm7150-lpass-lpi.c:97-99 LPI_PINGROUP soff); pins >= 16 live in slew reg2
 		swr-tx-function = <2 3 2>;      // each pin's function (DTBO fragment@43 tx_swr clk/data1/data2 active func2/func3/func2)
+		swr-rx-pins = <21 22 23>;       // LPASS gpio21/22/23: rx_swr_clk/data1/data2 (DTBO fragment@43 rx_swr clk/data active, dtbo_e4.dts:3409/3439; mainline sm7150.dtsi:3649)
+		swr-rx-slew = <8 10 12>;        // each pin's field (pinctrl-sm7150-lpass-lpi.c:100-102 LPI_PINGROUP soff); pins >= 16 live in slew reg2
+		swr-rx-function = <2 2 2>;      // each pin's function (DTBO fragment@43 rx_swr clk/data active func2; mainline sm7150.dtsi rx_swr_active)
 		afe-clk-tx-core = <0x30c>;      // Q6AFE_LPASS_CLK_ID_TX_CORE_MCLK (q6afe.h:137; DTBO tx_core_clk clk-id)
 		afe-clk-tx-npl = <0x30d>;       // Q6AFE_LPASS_CLK_ID_TX_CORE_NPL_MCLK (q6afe.h:138; DTBO tx_npl_clk clk-id)
 		rx-macro = <0x62ee0000>;        // rx-macro@62ee0000 reg 0x1000 (sm7150.dtsi:3536; stock live.dts:16555)
