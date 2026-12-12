@@ -224,6 +224,8 @@
 		tx-macro = <0x62ec0000>;        // tx-macro@62ec0000 reg 0x1000 (sm7150.dtsi txmacro; stock live.dts:16547)
 		va-macro = <0x62f20000>;        // va-macro@62f20000 reg 0x1000 (sm7150.dtsi vamacro; stock live.dts:16543)
 		tx-swr = <0x62ed0000>;          // swr2 soundwire@62ed0000 reg 0x2000 (sm7150.dtsi:3509; DTBO swrm-io-base)
+		lpi = <0x62b40000>;             // lpi_pinctrl@62b40000 reg 0x20000, 32 pins at 0x1000 (DTBO fragment@43; sm7150.dtsi:3621 lpass_tlmm)
+		lpi-slew = <0x62b6f000>;        // bolero slew_rate_reg1 (DTBO fragment@44, val 0x3333); reg2 0x62b6f004 is past mic.c's one-register model
 		afe-clk-tx-core = <0x30c>;      // Q6AFE_LPASS_CLK_ID_TX_CORE_MCLK (q6afe.h:137; DTBO tx_core_clk clk-id)
 		afe-clk-tx-npl = <0x30d>;       // Q6AFE_LPASS_CLK_ID_TX_CORE_NPL_MCLK (q6afe.h:138; DTBO tx_npl_clk clk-id)
 		rx-macro = <0x62ee0000>;        // rx-macro@62ee0000 reg 0x1000 (sm7150.dtsi:3536; stock live.dts:16555)
