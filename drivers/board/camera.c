@@ -149,6 +149,10 @@ static const struct chip {
 	{ "S5KHM2SD", "camera-s5khm2sd.tab", REGS_SMIA, 1, 2, true, 32, 0x800 },
 	{ "OV16A1Q", "camera-ov16a1q.tab", REGS_OV16, 3, 0, false, 0x100, 0xf80 },
 	{ "S5K4H7", "camera-s5k4h7.tab", REGS_SMIA, 1, 2, false, 32, 0x200 },
+	/* A71 front (DTBO cam-sensor@1, slave 0x34): probe-only, no module file on disk yet,
+	 * so bayer/gain are unsourced placeholders (0) and the ID read below prints the raw
+	 * word with no match table (no IMX616 ID value is sourced on disk). */
+	{ "IMX616", "camera-imx616.tab", REGS_SMIA, 0, 0, false, 0, 0 },
 };
 /* a sensor as the rest of this file works on it: the board's wiring, its chip's ways, its clocks' registers */
 struct sensor_hw {
@@ -1478,6 +1482,74 @@ read_chip_id(void)
 	say("camera: the %s sensor's chip ID: 0x%04x (%s)\n", hw->name, chip, (chip & ctab->id_mask) == (ctab->id & ctab->id_mask) ?
 	    "as Android expects" : "NOT what Android expects");
 	return (chip & ctab->id_mask) == (ctab->id & ctab->id_mask);
+}
+
+/*
+ * The A71 front-sensor probe (cam=2 on an IMX616 board that has no module
+ * file): power the sensor from the board's supplies, reset and MCLK (the
+ * DTBO cam-sensor@1 wiring: slave 0x34 on CCI 0 master 1, reset tlmm 23,
+ * MCLK tlmm 14 at 24 MHz, vio/vana/vdig the S2MPB03's L3/L6/L1 as the board
+ * profile gives them; the node has no pwdn GPIO), read the ID register, say
+ * the raw word, and stop -- power_down() at the call site undoes it.
+ * custom1 (the PM6150's l13 at 1800 mV in the DTBO node) is NOT switched:
+ * no supply kind encodes an RPMh rail for a sensor, so it is token-skipped
+ * below and the read may legitimately go unanswered. No ID value for the
+ * IMX616 is sourced on disk, so no match is claimed: 0x0016 is the Sony
+ * pattern of the mainline drivers on disk (imx214, imx258, imx319, imx355,
+ * imx412), with 0x0000 (imx208, imx219) read second as the pattern alt.
+ */
+#define FRONT_SLAVE             0x34    /* (DTBO cam-sensor@1's slave-addr; the @8 twin agrees) */
+
+static bool
+probe_front_chip(void)
+{
+	return strcmp(hw->chip, "IMX616") == 0;
+}
+
+static void
+probe_front_main(void)
+{
+	const struct hakios_camera_supply *order[3] = { &hw->vio, &hw->vdig, &hw->vana };
+	static const uint16_t id_regs[2] = { 0x0016, 0x0000 };
+
+	say("camera: front probe: custom1 (pm6150_l13 1800mV) not switched: no supply kind for it\n");
+	reset_driven = true;
+	reset_pin(false);
+	sensor_delay(1000);
+	for (unsigned i = 0; i < 3; i++) {
+		if (order[i]->kind == HAKIOS_SUPPLY_NONE) {
+			say("camera: front probe: a rail the board does not give: skipped\n");
+			continue;
+		}
+		if (!supply_on(order[i])) {
+			say("camera: front probe: a supply did not come on\n");
+			return;
+		}
+	}
+	if (!gdsc_on() || !mclk_on(24000)) {
+		return;
+	}
+	sensor_delay(2000);
+	reset_pin(true);
+	sensor_delay(9000);
+	for (unsigned r = 0; r < 2; r++) {
+		uint8_t where[2] = { (uint8_t)(id_regs[r] >> 8), (uint8_t)id_regs[r] }, id[2] = { 0, 0 };
+		bool answered = false;
+
+		for (unsigned go = 0; go < 20 && !answered; go++) {
+			answered = i2c_transfer(&cci_bus, FRONT_SLAVE, where, 2, id, 2);
+			if (!answered) {
+				wait_ms(2);
+			}
+		}
+		if (answered) {
+			say("camera: front id 0x%04x (no match table)%s\n", id[0] << 8 | id[1],
+			    r == 1 ? " [reg 0x0000 pattern alt]" : "");
+		} else {
+			say("camera: front probe: no answer at slave %#x reg %#x\n", FRONT_SLAVE, id_regs[r]);
+		}
+	}
+	/* (no stream-on, no register tables: power_down() at the call site) */
 }
 
 /*
@@ -4543,6 +4615,8 @@ camera_thread(__unused void *parameter, __unused wait_result_t result)
 			(void)read_chip_id();
 			(void)healthy();
 			show_ldos();
+		} else if (probe_front_chip()) {
+			probe_front_main();	/* (front sensor with no module file: ID probe only) */
 		}
 		power_down();
 		look();
