@@ -339,7 +339,7 @@ static struct block gcc = { "gcc", 0, 0x80000 };                        /* soc: 
 #define GCC_GPU_CFG_AHB_CBCR    0x71004
 #define GCC_GPU_MEMNOC_GFX_CBCR 0x7100c
 #define GCC_GPU_SNOC_DVM_GFX_CBCR 0x71018
-#define GCC_DDRSS_GPU_AXI_CBCR  0x71154
+#define GCC_DDRSS_GPU_AXI_CBCR  ((gpu_profile && gpu_profile->gmu_legacy) ? 0x4452c : 0x71154) /* GEN1/sdmmagpie: gcc-sdmmagpie.c:1454 (halt/enable 0x4452c); yupik donor: 0x71154 */
 #define CBCR_ENABLE             (1u << 0)       /* a clock's control register: on */
 #define CBCR_OFF                (1u << 31)      /* ... and whether it is in fact off */
 
@@ -482,7 +482,7 @@ static struct block gpucc = { "gpucc", 0, 0x9000 };                     /* soc: 
 #define GPUCC_HUB_RCGR          0x117c          /* gpu_cc_hub_clk_src */
 #define GPUCC_HUB_CX_INT_CBCR   0x1204          /* gpu_cc_hub_cx_int_clk */
 #define GPUCC_CX_HW_CTRL        0x1540          /* dt: gpu_cx_hw_ctrl: bit 31 is where the vendor's driver sees CX come on */
-#define GPUCC_GX_DOMAIN_MISC    0x158c          /* dt: gpu_gx_domain_addr */
+#define GPUCC_GX_DOMAIN_MISC    ((gpu_profile && gpu_profile->gmu_legacy) ? 0x1508 : 0x158c) /* dt: gpu_gx_domain_addr; GEN1/sdmmagpie: sdmmagpie-gdsc.dtsi:170 (0x5091508 rel. gpucc 0x5090000) */
 #define GPUCC_SMMU_VOTE_CBCR    0x5000          /* gpu_cc_hlos1_vote_gpu_smmu_clk: our vote for the SMMU's clock */
 
 #define GDSC_SW_COLLAPSE        (1u << 0)       /* a power switch's control register (gdsc.c): off, by software */
@@ -732,11 +732,11 @@ step_clocks(void)
 #define GPUCC_DEBUG_CBCR        0x1100
 #define GPUCC_DEBUG_MUX         0x1568          /* [7:0] which of the GPU's clocks */
 #define GPUCC_DEBUG_CXO_AON     0x0b
-#define GPUCC_DEBUG_GX_GFX3D    0x0d            /* the 3D core's own clock */
-#define GPUCC_DEBUG_GX_GMU      0x11
-#define GPUCC_DEBUG_AHB         0x12
-#define GPUCC_DEBUG_CX_GMU      0x1a
-#define GPUCC_DEBUG_CXO         0x1b
+#define GPUCC_DEBUG_GX_GFX3D    ((gpu_profile && gpu_profile->gmu_legacy) ? 0x0c : 0x0d) /* the 3D core's own clock; GEN1/sdmmagpie sub-sel: debugcc-sdmmagpie.c:668 */
+#define GPUCC_DEBUG_GX_GMU      ((gpu_profile && gpu_profile->gmu_legacy) ? 0x10 : 0x11) /* GEN1/sdmmagpie sub-sel: debugcc-sdmmagpie.c:670 */
+#define GPUCC_DEBUG_AHB         ((gpu_profile && gpu_profile->gmu_legacy) ? 0x11 : 0x12) /* GEN1/sdmmagpie sub-sel: debugcc-sdmmagpie.c:648 */
+#define GPUCC_DEBUG_CX_GMU      ((gpu_profile && gpu_profile->gmu_legacy) ? 0x19 : 0x1a) /* GEN1/sdmmagpie sub-sel: debugcc-sdmmagpie.c:658 */
+#define GPUCC_DEBUG_CXO         ((gpu_profile && gpu_profile->gmu_legacy) ? 0x0a : 0x1b) /* GEN1/sdmmagpie sub-sel: debugcc-sdmmagpie.c:664 */
 #define GPUCC_DEBUG_HUB_CX_INT  0x1c
 #define GPUCC_DEBUG_CB          0x26
 #define GPUCC_DEBUG_HUB_AON     0x27
@@ -2305,9 +2305,9 @@ static struct block gpu = { "gpu", 0, 0x40000 };                        /* soc: 
  * G8_GMU_CM3_ITCM_START 0x1b400 to this file's GMU_WORD(0x0c00) and G8_GMU_HOST2GMU_INTR_SET
  * 0x1f994 to GMU_WORD(0x5194). [H] until step 17's readbacks on a GEN1 chip confirm the window. */
 #define GMU_GX_SPTPRAC_POWER_CONTROL GMU_WORD(0x0081)
-#define GMU_BOOT_SLUMBER_OPTION GMU_WORD(0x2458)
-#define GMU_GX_VOTE_IDX         GMU_WORD(0x2459)
-#define GMU_MX_VOTE_IDX         GMU_WORD(0x245a)
+#define GMU_BOOT_SLUMBER_OPTION ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23f8) : GMU_WORD(0x2458)) /* GEN1/sdmmagpie: stock a6xx_reg.h:964 (0x1cbf8-0x1a800) = mainline a6xx_gmu.xml */
+#define GMU_GX_VOTE_IDX         ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23f9) : GMU_WORD(0x2459))
+#define GMU_MX_VOTE_IDX         ((gpu_profile && gpu_profile->gmu_legacy) ? GMU_WORD(0x23fa) : GMU_WORD(0x245a))
 
 static uint32_t core_khz;               /* the 3D core's speed, as asked of the GMU */
 
