@@ -1,0 +1,40 @@
+diff --git a/pexpert/gen/device_tree.c b/pexpert/gen/device_tree.c
+--- a/pexpert/gen/device_tree.c
++++ b/pexpert/gen/device_tree.c
+@@ -310,8 +310,13 @@ find_entry(const char *propName, const char *propValue, DTEntry *entryH)
+ 
+ 		startingP += sizeof(*propP) + ((propP->length + 3) & -4);
+ 
+-		if (strcmp(propP->name, propName) == 0) {
+-			if (propValue == NULL || strcmp((char const *)(propP + 1), propValue) == 0) {
++		if (strnlen(propP->name, kPropNameLength) < kPropNameLength &&
++		    strcmp(propP->name, propName) == 0) {
++			size_t valueLen = propValue != NULL ? strlen(propValue) : 0;
++
++			if (propValue == NULL ||
++			    (valueLen < propP->length &&
++			     memcmp(propP + 1, propValue, valueLen + 1) == 0)) {
+ 				*entryH = (DTEntry)nodeP;
+ 				ASSERT_HEADER_IN_DT(*entryH, sizeof(DeviceTreeNode));
+ 				return kSuccess;
+@@ -612,7 +617,8 @@ SecureDTGetPropertyInternal(const DTEntry entry, const char *propertyName, void
+ 		prop = (DeviceTreeNodeProperty const *) (entry + 1);
+ 		for (k = 0; k < entry->nProperties; k++) {
+ 			assert_prop_in_dt_region(region_start, region_start + region_size, prop);
+-			if (strcmp(prop->name, propertyName) == 0) {
++			if (strnlen(prop->name, kPropNameLength) < kPropNameLength &&
++			    strcmp(prop->name, propertyName) == 0) {
+ 				*propertyValue = (void const *) (((uintptr_t)prop)
+ 				    + sizeof(DeviceTreeNodeProperty));
+ 				*propertySize = prop->length;
+@@ -662,6 +668,10 @@ SecureDTIterateProperties(DTPropertyIterator iter, char const **foundProperty)
+ 			iter->currentProperty = next_prop(iter->currentProperty);
+ 		}
+ 		ASSERT_PROP_IN_DT(iter->currentProperty);
++		if (strnlen(iter->currentProperty->name, kPropNameLength) == kPropNameLength) {
++			*foundProperty = NULL;
++			return kError;
++		}
+ 		*foundProperty = iter->currentProperty->name;
+ 		return kSuccess;
+ 	}
