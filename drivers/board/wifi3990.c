@@ -3126,6 +3126,56 @@ wmi_scan(void)
 	return htc_send_msg(htc_ctx.wmi_eid, 3, scan_buf, (unsigned)(p - scan_buf));
 }
 
+/* Width candidate, computed-only (design: tmp/wifiown/width-design.md;
+	* start bytes stay 20MHz legacy this scope). cand is the nl80211
+	* chan-width enum (20=1, 40=2, 80=3, 80P80=4, 160=5); op is the AP
+	* operating width in MHz (0 = no op IE; 80+80 reported as 160 total).
+	* Rule inputs are all already captured: AP IE61/IE192 op bodies, AP
+	* HT/VHT cap IEs, fw_ht_cap/fw_vht_cap from service-ready. */
+static unsigned
+vdev_width_cand(unsigned *op_mhz)
+{
+	unsigned op = 0, cand = 1;	/* NL80211_CHAN_WIDTH_20 */
+
+	if (htc_ctx.ap_vhtop_len == 5 && htc_ctx.ap_vhtop[0] != 0) {
+		op = htc_ctx.ap_vhtop[0] == 1 ? 80 :
+			htc_ctx.ap_vhtop[0] == 2 ? 160 : 160;	/* 2=160, 3=80+80 */
+	} else if (htc_ctx.ap_htop_len == 22) {
+		op = (htc_ctx.ap_htop[1] & 0x04) != 0 ||
+			(htc_ctx.ap_htop[1] & 0x03) != 0 ? 40 : 20;
+	}
+	*op_mhz = op;
+	if (op == 0) {
+		return cand;
+	}
+	if (htc_ctx.ap_freq >= 5000 && op >= 80 &&
+		htc_ctx.ap_vhtop_len == 5 && htc_ctx.ap_vht_len == 12 &&
+		htc_ctx.fw_vht_cap != 0 && htc_ctx.ap_ht_len == 26 &&
+		(htc_ctx.fw_ht_cap & 0x0001) != 0) {
+		unsigned fwclass = 2;	/* supp-width field 0: at most 80 */
+		unsigned opclass = op == 80 ? 2 : 3;
+
+		if ((htc_ctx.fw_vht_cap & 0x00000008) != 0) {
+			fwclass = 3;	/* 160+80+80 not distinguished here */
+		} else if ((htc_ctx.fw_vht_cap & 0x00000004) != 0) {
+			fwclass = 3;
+		}
+		if (opclass == 3 && htc_ctx.ap_vhtop[0] == 3 &&
+			(htc_ctx.fw_vht_cap & 0x00000008) != 0) {
+			return 4;	/* NL80211_CHAN_WIDTH_80P80 */
+		}
+		return (opclass < fwclass ? opclass : fwclass) == 2 ? 3 : 5;
+	}
+	if (op == 40 && htc_ctx.ap_ht_len == 26 &&
+		(htc_ctx.fw_ht_cap & 0x0001) != 0) {
+		cand = 2;	/* NL80211_CHAN_WIDTH_40 */
+	} else if (op >= 80 && htc_ctx.ap_ht_len == 26 &&
+		(htc_ctx.fw_ht_cap & 0x0001) != 0) {
+		cand = 2;	/* op>40 without VHT path: fall back to 40 */
+	}
+	return cand;
+}
+
 /* STA vdev 0 (ath10k_mac_vif_start -> ath10k_wmi_vdev_create/start,
  * mac.c/wmi-tlv.c): create (type STA=2, subtype NONE, addr = the ready-event
  * MAC), then start-request with the chosen AP's SSID and channel (72 B
@@ -3205,6 +3255,12 @@ wmi_vdev_create_start(void)
 	}
 	ap_ssid_text(text);
 	say("wifi3990: vdev started ssid %s ch%u\n", text, htc_ctx.ap_freq);
+	{
+		unsigned op_mhz = 0;
+		unsigned cand = vdev_width_cand(&op_mhz);
+
+		say("wifi: vdev width cand %u op %u\n", cand, op_mhz);
+	}
 	return NULL;
 }
 
