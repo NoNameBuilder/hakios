@@ -5,12 +5,31 @@
  *            version and capability registers read and said. Nothing else:
  *            no card is initialised, no command is sent, no interrupt taken.
  *
- * sdmmc=6    as sdmmc=5, plus a guarded write test: only a blank card
+ * sdmmc=6    as sdmmc=5, plus the UHS-I speed attempt right after
+ *            identify (below), plus a guarded write test: only a blank card
  *            (no MBR signature, no EFI PART, sector 0 all zero) gets a
  *            pattern written to sector 0, read back and compared, then
  *            zeroed again. Any other card: refused, nothing written.
  *            The write API itself (hakios_sdhci_write_sectors) is
  *            general; blank-card policy lives in this probe path.
+ *            The UHS attempt (sdmmc=6 only, before the first data read
+ *            so the reads below run at whatever speed it leaves):
+ *            SCR (ACMD51) gates spec version/spec3, CMD6 CHECK reads
+ *            the 64-byte switch status (support byte 13 valid only
+ *            with spec3, as mmc_read_switch() takes it), CMD6 SET
+ *            group 0 to SDR104 (3) with CMD19/DLL tuning, else SDR50
+ *            (2) untuned -- the sdhci-msm tuning-needed gate -- else
+ *            refused untouched. HC2 timing bits + the 1.8 V bit are
+ *            set and the GCC clock raised to the F-table's 208/100
+ *            MHz entries; sector 0 is re-read at speed as proof.
+ *            ANY failure restores the identification clock, clears
+ *            the HC2 bits and CMD6-sets group 0 back to 0.
+ *   ponytail: 1.8 V signaling is the HC2 bit only (the slot's IO
+ *   regulator level is the bootloader's, as the HS200 attempt's);
+ *   mainline's CMD11 voltage-switch handshake inside identify is
+ *   not done -- a wrong IO level shows as switch/tuning failure
+ *   and the restore above runs. HS (50 MHz) and SDR12/25/DDR50
+ *   wait for a consumer.
  *
  * sdmmc=5    as sdmmc=4, plus: when the MBR carries a protective 0xee
  *            entry, LBA 1 is read and said as a GPT header (signature,
@@ -30,7 +49,8 @@
  *            signature check. Nothing is written to the card.
  *   ponytail: no DMA (SDMA/ADMA unprogrammed), no writes, and no CMD18:
  *   the read API loops CMD17 per sector, so no CMD12 stop is ever needed.
- *   Still only at the 400 kHz identification clock.
+ *   Still at the 400 kHz identification clock unless sdmmc=6's UHS
+ *   attempt (above) succeeds.
  *
  * sdmmc=2    identification only (below): the SDCC2 clocks on at the
  *            400 kHz identification rate, the host software-reset, bus
@@ -38,8 +58,8 @@
  *            CMD7(/CMD16) and the card's RCA and capacity said. No data
  *            block is ever transferred.
  *   ponytail: data transfer and a block layer when an MMC core exists to
- *   register the card with; the 400 kHz clock is only ever raised less,
- *   never to a data rate, until then.
+ *   register the card with; the clock is raised only by sdmmc=6's UHS
+ *   attempt (else identification rate), until then.
  *
  * emmc=1/2/3/4/5/6 the SDCC1 host's eMMC, read-only probe paths: the
  *            GCC SDCC1 clocks on at the 400 kHz identification rate, host
@@ -252,6 +272,15 @@ static vm_offset_t tlmm;
 #define EXT_CSD_BUS_WIDTH_8	2	/* EXT_CSD_BUS_WIDTH_8 (mmc.h:372) */
 #define EXT_CSD_CARD_TYPE_HS200	0x30u	/* HS200_1_8V|HS200_1_2V bits (mmc.h:359-363) */
 #define MMC_CMD21_SEND_TUNING_BLOCK	21	/* MMC_SEND_TUNING_BLOCK, R1 */
+#define SD_CMD6_SWITCH_FUNC	6	/* SD_SWITCH, adtc R1 (sd.h:22); arg packing sd_ops.c:363-378 */
+#define SD_CMD19_SEND_TUNING_BLOCK	19	/* MMC_SEND_TUNING_BLOCK, R1 (mmc.h:55) */
+#define SD_CMD51_SEND_SCR	51	/* SD_APP_SEND_SCR, adtc R1 (sd.h:33) */
+#define SD_UHS_SDR50_SPEED	2u	/* UHS_SDR50_BUS_SPEED (card.h:165) */
+#define SD_UHS_SDR104_SPEED	3u	/* UHS_SDR104_BUS_SPEED (card.h:166) */
+#define SD_MODE_UHS_SDR50	(1u << 2)	/* SD_MODE_UHS_SDR50 (card.h:172) */
+#define SD_MODE_UHS_SDR104	(1u << 3)	/* SD_MODE_UHS_SDR104 (card.h:173) */
+#define SD_SCR_SPEC_VER_1	1u	/* SCR_SPEC_VER_1 (sd.h:72) */
+#define SDHCI_HC2_UHS_MASK	(7u << 16)	/* HC2 bits[2:0] in the 0x3c word (sdhci.h:227) */
 #define SDHCI_HOST_CONTROL2_WORD	0x3c	/* word holding HC2 at bits[23:16] (sdhci.h:226) */
 #define SDHCI_HC2_VOLTAGE_180	(1u << 19)	/* HC2 bit3, 1.8 V signaling (in the 0x3c word) */
 #define SDHCI_HOST_CTRL_4BITBUS	0x02u	/* HOST_CONTROL byte (sdhci.h:112) */
@@ -364,6 +393,30 @@ rcgr_set_192m(vm_offset_t base, uint32_t cmd)
 
 	cfg &= ~(0x1fu | (7u << 8) | (3u << 12));
 	cfg |= 3u | (2u << 8);
+	wr(base + cmd + 4, cfg);
+	wr(base + cmd, rd(base + cmd) | 1u);
+	for (unsigned w = 0; w <= 10000; w += 100) {
+		if (!(rd(base + cmd) & 1u)) {
+			return true;
+		}
+		delay(100);
+	}
+	return false;
+}
+
+/* an integer-only SDCC2 apps rate: clk-rcg2's m=n=0 path (cfg =
+ * hid_reg (2*h-1, clk-rcg.h's F macro) bits[4:0] | parent sel bits[11:8],
+ * single-edge), the UHS rates from ftbl_gcc_sdcc2_apps_clk_src
+ * (gcc-sm7150.c): 208 MHz = F(208000000, P_GPLL7_OUT_MAIN, 4, 0, 0)
+ * (sel 3, gcc_parent_map_6) hid 7; 100 MHz = F(100000000,
+ * P_GPLL0_OUT_MAIN, 6, 0, 0) (sel 1) hid 11. */
+static bool
+rcgr_set_int(vm_offset_t base, uint32_t cmd, uint32_t sel, uint32_t hid)
+{
+	uint32_t cfg = rd(base + cmd + 4);
+
+	cfg &= ~(0x1fu | (7u << 8) | (3u << 12));
+	cfg |= hid | (sel << 8);
 	wr(base + cmd + 4, cfg);
 	wr(base + cmd, rd(base + cmd) | 1u);
 	for (unsigned w = 0; w <= 10000; w += 100) {
@@ -1296,6 +1349,192 @@ sdhc_write_test(void)
 	return true;
 }
 
+/* the vendor DLL helpers live below with the HS200 attempt; the UHS
+ * attempt (SDR104) uses the same ones */
+static bool sdhc_dll_init(vm_offset_t sdhc, bool tassadar, unsigned rung);
+static bool sdhc_dll_phase(vm_offset_t sdhc, unsigned phase);
+
+/* sdmmc=6: the UHS-I attempt, after identify at default timing. SCR
+ * (ACMD51) gates spec version and spec3 (mmc_decode_scr, sd.c:207-231);
+ * CMD6 CHECK (mode 0, argument 0, adtc) reads the 64-byte switch
+ * status -- mmc_sd_switch() (sd_ops.c:340-380) marshals 64 bytes, not
+ * a 512-byte block -- and with spec3 the second function's support
+ * byte 13 carries the UHS modes (mmc_read_switch(), sd.c:364-372:
+ * SD_MODE_UHS_SDR104/SDR50). SDR104 (function 3, 208 MHz) only with
+ * tuning: the sdhci-msm gate (sdhci-msm.c:1144-1158) makes CMD19
+ * tuning mandatory above 100 MHz in SDR104 -- the vendor DLL here,
+ * same v5 register file and tassadar gate as the HS200 attempt,
+ * rung 7 for 208 MHz -- and the middle-of-longest-good-run phase
+ * search sdhci_msm_execute_tuning() makes over opcode 19 (64-byte
+ * block at 4-bit, tuning_blk_pattern_4bit mmc_ops.c:27; the data
+ * phase completing error-free is the verdict, as mmc_send_tuning()
+ * takes it -- the pattern bytes are never compared, by the spec's
+ * design). SDR50 (function 2, 100 MHz) runs untuned (the gate:
+ * <=100 MHz needs no tuning unless SDHCI_SDR50_NEEDS_TUNING, which
+ * no sdhci-msm variant sets). The switch is CMD6 SET group 0 (mode
+ * 1 at bits [31:24], group 0 at [23:16], function at [15:8],
+ * reserved 0 -- mmc_sd_switch() packing), checked against status
+ * byte 16's low nibble (sd.c:406). HC2's timing bits
+ * (SDHCI_CTRL_UHS_* 0x2/0x3, sdhci.h:230-231) and the 1.8 V bit go
+ * in with the GCC clock at the F-table rates; the 1.8 V bit is the
+ * only voltage evidence (ponytail in the header). Sector 0 is
+ * re-read at speed before the success token; ANY failure restores
+ * the identification clock, clears the HC2 bits and sets group 0
+ * back to 0. */
+static void
+sdhc_sd_uhs_attempt(vm_offset_t sdhc, vm_offset_t gcc,
+		    const struct hakios_board *board, uint32_t rca, bool ccs)
+{
+	uint8_t scr[8], status[64], pattern[64];
+	uint32_t resp[4], word, major, minor;
+	unsigned function, phase;
+	bool tassadar, ok = true;
+
+	if (!sdhc_cmd(sdhc, SD_CMD55_APP_CMD, rca << 16,
+		      SDHCI_CMD_RESP_SHORT, resp) ||
+	    (resp[0] & SD_R1_APP_CMD) == 0 ||
+	    !sdhc_data_block(sdhc, SD_CMD51_SEND_SCR, 0, scr, 8, false)) {
+		say("sdmmc: uhs: SCR (ACMD51) failed: stays default speed\n");
+		return;
+	}
+	/* SCR layout (sd.c:223-227): spec version byte0 bits[7:4]
+	 * (unstuff 56,4), spec3 byte1 bit7 (unstuff 47,1) */
+	say("sdmmc: uhs: SCR spec version %u, spec3 %s\n",
+	    (unsigned)(scr[0] >> 4) & 0xfu, (scr[1] & 0x80) ? "yes" : "no");
+	if (((scr[0] >> 4) & 0xf) < SD_SCR_SPEC_VER_1 || (scr[1] & 0x80) == 0) {
+		/* support byte 13 is spec3-only (sd.c:364); without
+		 * it there is no mode to ask for. */
+		say("sdmmc: uhs: card pre-spec3: UHS-I refused untouched\n");
+		return;
+	}
+	if (!sdhc_data_block(sdhc, SD_CMD6_SWITCH_FUNC, 0, status, 64,
+			     false)) {
+		say("sdmmc: uhs: switch status (CMD6 CHECK) failed: stays "
+		    "default speed\n");
+		return;
+	}
+	/* byte 13: group-1 function support (sd.c:371-372) */
+	if ((status[13] & (SD_MODE_UHS_SDR104 | SD_MODE_UHS_SDR50)) == 0) {
+		say("sdmmc: uhs: card supports neither SDR104 nor SDR50 "
+		    "(support %#x): refused untouched\n", status[13]);
+		return;
+	}
+	say("sdmmc: uhs: switch support group 1 %#x (SDR104 %s, SDR50 %s)\n",
+	    status[13], (status[13] & SD_MODE_UHS_SDR104) ? "yes" : "no",
+	    (status[13] & SD_MODE_UHS_SDR50) ? "yes" : "no");
+	function = (status[13] & SD_MODE_UHS_SDR104) ?
+		SD_UHS_SDR104_SPEED : SD_UHS_SDR50_SPEED;
+
+	/* CMD6 SET group 0 (mode 1) to the chosen function */
+	ok = sdhc_data_block(sdhc, SD_CMD6_SWITCH_FUNC,
+			     (1u << 24) | (function << 8), status, 64, false) &&
+	     (status[16] & 0xf) == function;
+	if (!ok) {
+		say("sdmmc: uhs: CMD6 SET function %u refused (status 16 "
+		    "%#x)\n", function, status[16]);
+		goto restore;
+	}
+	/* HC2 timing + 1.8 V (the clock follows, at the end) */
+	word = rd(sdhc + SDHCI_HOST_CONTROL2_WORD);
+	word &= ~SDHCI_HC2_UHS_MASK;
+	word |= (function == SD_UHS_SDR104_SPEED ? (3u << 16) : (2u << 16)) |
+		SDHCI_HC2_VOLTAGE_180;
+	wr(sdhc + SDHCI_HOST_CONTROL2_WORD, word);
+
+	if (function == SD_UHS_SDR104_SPEED) {
+		uint32_t good_mask = 0, run_len = 0, run_lo = 0,
+			 best_len = 0, best_lo = 0;
+
+		word = rd(sdhc + SDCC_MCI_VERSION);
+		major = (word & SDCC_VERSION_MAJOR_MASK) >> SDCC_VERSION_MAJOR_SHIFT;
+		minor = word & 0xffu;
+		tassadar = major == 1 && minor >= 0x71;
+		/* tuning at the 208 MHz F-table entry, DLL up;
+		 * rung 7: the <=200 MHz bin covers it (no higher bin) */
+		ok = rcgr_set_int(gcc, board->sdhci.gcc_sdcc2_apps_src,
+				  3u, 7u) &&
+		     sdhc_clock_on(sdhc) && sdhc_dll_init(sdhc, tassadar, 7u);
+		if (!ok) {
+			say("sdmmc: uhs: 208 MHz clock/DLL failed (status "
+			    "%#x)\n", rd(sdhc + SDCC_DLL_STATUS));
+			goto restore;
+		}
+		/* the tuning pattern is read, not matched -- the
+		 * buffer only receives it (mmc_send_tuning()) */
+		for (phase = 0; phase < 32; phase++) {
+			pattern[2 * phase] = 0xFFu;
+			pattern[2 * phase + 1] = 0x0Fu;
+		}
+		for (phase = 0; phase < 16 && ok; phase++) {
+			ok = sdhc_dll_phase(sdhc, phase);
+			if (ok && sdhc_data_block(sdhc,
+						  SD_CMD19_SEND_TUNING_BLOCK,
+						  0, pattern, 64, false)) {
+				good_mask |= 1u << phase;
+			}
+		}
+		if (ok) {
+			for (phase = 0; phase < 16; phase++) {
+				if (good_mask & (1u << phase)) {
+					if (run_len == 0) {
+						run_lo = phase;
+					}
+					if (++run_len > best_len) {
+						best_len = run_len;
+						best_lo = run_lo;
+					}
+				} else {
+					run_len = 0;
+				}
+			}
+		}
+		if (!ok || best_len == 0) {
+			say("sdmmc: uhs: tuning: no good CMD19 phase in "
+			    "0..15 (mask %#x)\n", good_mask);
+			goto restore;
+		}
+		phase = best_lo + best_len / 2;
+		ok = sdhc_dll_phase(sdhc, phase) &&
+		     sdhc_data_block(sdhc, SD_CMD19_SEND_TUNING_BLOCK, 0,
+				     pattern, 64, false);
+		if (!ok) {
+			say("sdmmc: uhs: tuning settle phase %u failed\n",
+			    phase);
+			goto restore;
+		}
+		say("sdmmc: uhs: tuned phase %u (good mask %#x)\n", phase,
+		    good_mask);
+	} else {
+		ok = rcgr_set_int(gcc, board->sdhci.gcc_sdcc2_apps_src,
+				  1u, 11u) && sdhc_clock_on(sdhc);
+		if (!ok) {
+			say("sdmmc: uhs: 100 MHz clock set failed\n");
+			goto restore;
+		}
+		say("sdmmc: uhs: SDR50 at 100 MHz (untuned per the gate)\n");
+	}
+	/* proof at speed: sector 0 once, same PIO read */
+	if (!sdhc_read_sector(sdhc, 0, ccs, sd_block0)) {
+		say("sdmmc: uhs: sector 0 readback at speed failed\n");
+		goto restore;
+	}
+	say("sdmmc: uhs: switched (function %u), sector 0 read at "
+	    "speed ok\n", function);
+	return;
+
+restore:
+	/* the HS200 fallback shape, SD timing: identification clock,
+	 * HC2 timing + 1.8 V cleared, group 0 back to 0 */
+	rcgr_set_ident(gcc, board->sdhci.gcc_sdcc2_apps_src);
+	sdhc_clock_on(sdhc);
+	word = rd(sdhc + SDHCI_HOST_CONTROL2_WORD);
+	word &= ~(SDHCI_HC2_UHS_MASK | SDHCI_HC2_VOLTAGE_180);
+	wr(sdhc + SDHCI_HOST_CONTROL2_WORD, word);
+	sdhc_data_block(sdhc, SD_CMD6_SWITCH_FUNC, (1u << 24), status, 64,
+			false);
+	say("sdmmc: uhs failed, default restored\n");
+}
+
 /* sdmmc=2: identify the card, and stop there. The sequence is the SD
  * attach's in drivers/mmc/core/sd.c and sd_ops.c (mmc_go_idle,
  * mmc_send_if_cond, mmc_send_app_op_cond, mmc_send_cid,
@@ -1482,6 +1721,14 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 	    rca, csd_struct, csd_struct == 0 ? "SDSC, byte addressed" : "SDHC/SDUC, block addressed",
 	    sectors, sectors >> 11, ccs ? "" : ", block length set to 512");
 	say("sdmmc: identification done%s\n", read_block0 ? "; block 0 follows" : ": no data block transferred (no MMC core in this tree yet)");
+	/* sdmmc>=6: the UHS-I speed attempt, after identify (default
+	 * timing), before the first data read below -- the reads
+	 * (GPT/MBR/sectors, and =6's guarded write test) then run at
+	 * whatever speed the attempt leaves. =1..5 are unchanged;
+	 * the attempt's failure restores default timing. */
+	if (level >= 6) {
+		sdhc_sd_uhs_attempt(sdhc, gcc, board, rca, ccs);
+	}
 	if (!read_block0) {
 		return;
 	}
@@ -1641,7 +1888,7 @@ sdhc_dll_poll_ck(vm_offset_t sdhc, bool want)
 }
 
 static bool
-sdhc_dll_init(vm_offset_t sdhc, bool tassadar)
+sdhc_dll_init(vm_offset_t sdhc, bool tassadar, unsigned rung)
 {
 	uint32_t cfg;
 
@@ -1662,10 +1909,10 @@ sdhc_dll_init(vm_offset_t sdhc, bool tassadar)
 	cfg |= SDCC_CORE_DLL_PDN;
 	wr(sdhc + SDCC_DLL_CONFIG, cfg);
 
-	/* msm_cm_dll_set_freq(): 192 MHz lands in the <=200 MHz rung, 7 */
+	/* msm_cm_dll_set_freq()'s rung (sdhci-msm.c:605-632), caller's */
 	cfg = rd(sdhc + SDCC_DLL_CONFIG);
 	cfg &= ~SDCC_CMUX_PHASE_MASK;
-	cfg |= 7u << SDCC_CMUX_PHASE_SHIFT;
+	cfg |= (uint32_t)rung << SDCC_CMUX_PHASE_SHIFT;
 	wr(sdhc + SDCC_DLL_CONFIG, cfg);
 
 	if (tassadar) {
@@ -1793,7 +2040,7 @@ sdhci_emmc_hs200(vm_offset_t gcc, const struct hakios_board *board,
 	if (ok) {
 		wr(sdhc + SDHCI_CLOCK_RESET, rd(sdhc + SDHCI_CLOCK_RESET) & ~0xffffu);
 		ok = rcgr_set_192m(gcc, board->sdhci.gcc_sdcc1_apps_src) &&
-		     sdhc_clock_on(sdhc) && sdhc_dll_init(sdhc, tassadar);
+		     sdhc_clock_on(sdhc) && sdhc_dll_init(sdhc, tassadar, 7u);	/* 192 MHz -> <=200 MHz rung 7 */
 	}
 	/* tuning: phases 0..15, CMD21 (64-byte block) each; the data
 	 * phase completing error-free is the host-CRC verdict, as
