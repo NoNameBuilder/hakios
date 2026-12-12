@@ -819,14 +819,18 @@ static uint32_t map_handle, copp;
 static volatile uint32_t returned;      /* the periods the DSP has said it is done with (a bit each) */
 static volatile uint32_t written_done, underflows, write_errors;
 
-/* The DSP's events: the "done" of every write, and underflows. On the link's thread. */
+/* The DSP's events: the "done" of every write, and underflows. On the link's thread. The
+ * write-done and underflow branches are gated on this stream's own port, so session 1's
+ * counters are not session 2's when both play (the dest port carries the session, mainline
+ * q6asm.c); a refused write's answer comes back on the token-routed command path instead
+ * (mainline q6asm.c's token routing), so that branch stays token-gated only. */
 static bool
-events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload, uint32_t length)
+events(uint8_t service, uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload, uint32_t length)
 {
 	if (service != APR_SVC_ASM) {
 		return false;
 	}
-	if (opcode == ASM_DATA_EVENT_WRITE_DONE_V2 && (token & WRITE_TOKEN)) {
+	if (opcode == ASM_DATA_EVENT_WRITE_DONE_V2 && port == STREAM_PORT && (token & WRITE_TOKEN)) {
 		if (length >= 16 && payload[3] != 0) {
 			OSIncrementAtomic((volatile SInt32 *)&write_errors);
 		}
@@ -841,7 +845,7 @@ events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token,
 		OSBitOrAtomic(1u << (token & 31), &returned);
 		return true;
 	}
-	if (opcode == ASM_SESSION_EVENT_RX_UNDERFLOW) {
+	if (opcode == ASM_SESSION_EVENT_RX_UNDERFLOW && port == STREAM_PORT) {
 		OSIncrementAtomic((volatile SInt32 *)&underflows);
 		return true;
 	}

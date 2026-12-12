@@ -1431,6 +1431,7 @@ va_mic_off(void)
 #define ASM_SESSION_CMD_RUN_V2                  0x00010daau
 #define ASM_DATA_CMD_READ_V2                    0x00010dacu
 #define ASM_DATA_EVENT_READ_DONE_V2             0x00010d9au
+#define ASM_SESSION_EVENT_TX_OVERFLOW           0x00010c18u   /* (downstream ASM_SESSION_EVENTX_OVERFLOW) */
 #define ASM_STREAM_CMD_CLOSE                    0x00010bcdu
 #define ASM_TOPOLOGY_NONE                       0x00010c68u
 #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2      0x00010da5u
@@ -1452,16 +1453,23 @@ static uintptr_t mic_memory;
 static uint64_t mic_address;
 static bool memory_taken, mic_mapped, mic_copp_open, mic_stream_open, mic_port_on;
 static uint32_t mic_map_handle, mic_copp;
-static volatile uint32_t read_ready, read_errors, reads_done;
+static volatile uint32_t read_ready, read_errors, reads_done, read_overflows;
 static volatile uint32_t read_sizes[MIC_PERIODS];
 
 static bool
-mic_events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload, uint32_t length)
+mic_events(uint8_t service, uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload, uint32_t length)
 {
+	/* (a Tx overflow is a session event, not a read's: no read token on it, so it is
+	 * taken before the token gate, on this session's own port (mainline q6asm.c:
+	 * dest_port >> 8 is the session)) */
+	if (service == APR_SVC_ASM && opcode == ASM_SESSION_EVENT_TX_OVERFLOW && port == MIC_STREAM_PORT) {
+		OSIncrementAtomic((volatile SInt32 *)&read_overflows);
+		return true;
+	}
 	if (service != APR_SVC_ASM || !(token & READ_TOKEN) || (token & 0x3fffffff) >= MIC_PERIODS) {
 		return false;
 	}
-	if (opcode == ASM_DATA_EVENT_READ_DONE_V2) {
+	if (opcode == ASM_DATA_EVENT_READ_DONE_V2 && port == MIC_STREAM_PORT) {
 		if (length < 24 || payload[0] != 0) {
 			OSIncrementAtomic((volatile SInt32 *)&read_errors);
 		}
@@ -1895,8 +1903,8 @@ listen(bool for_darwin)
 			seconds++;
 			if (!for_darwin || seconds <= 3 || seconds % 30 == 0) {
 				say("mic: second %u: %u frames (%u periods, %u empty), level %d.%d dBFS (rms %u), peak %u, mean %lld; "
-				    "reads %u, errors %u%s%s\n", seconds, frames, periods, empty, db10 / 10, db10 < 0 ? -db10 % 10 : db10 % 10,
-				    rms, peak, sum / (int64_t)frames, reads_done, read_errors, unmuted ? "" : " (muted)",
+				    "reads %u, errors %u, Tx overflows %u%s%s\n", seconds, frames, periods, empty, db10 / 10, db10 < 0 ? -db10 % 10 : db10 % 10,
+				    rms, peak, sum / (int64_t)frames, reads_done, read_errors, read_overflows, unmuted ? "" : " (muted)",
 				    settled ? "" : " (settling)");
 			}
 			frames = periods = empty = peak = 0;

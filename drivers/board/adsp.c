@@ -2566,23 +2566,26 @@ apr_input(const uint8_t *data, uint32_t length)
 	}
 	payload = (header.size < length ? header.size : length) - header_length;
 	apr_in++;
+	/* (the port an event is given is the packet's dest port: an ASM stream's events
+	 * carry their session there (mainline q6asm.c: dest_port >> 8), and the handlers
+	 * tell their sessions apart by it) */
 	if (header.token != apr_waited_for || apr_waited_for == 0) {
 		hakios_apr_events_t events = apr_events;
 		uint32_t words[64];
 
 		bzero(words, sizeof(words));
 		memcpy(words, data + header_length, payload < sizeof(words) ? payload : sizeof(words));
-		if (events != NULL && events(header.from_service, header.from_port, header.opcode, header.token, words,
+		if (events != NULL && events(header.from_service, header.to_port, header.opcode, header.token, words,
 		    payload < sizeof(words) ? payload : sizeof(words))) {
 			return;
 		}
 		events = apr_events_second;
-		if (events != NULL && events(header.from_service, header.from_port, header.opcode, header.token, words,
+		if (events != NULL && events(header.from_service, header.to_port, header.opcode, header.token, words,
 		    payload < sizeof(words) ? payload : sizeof(words))) {
 			return;
 		}
 		events = apr_events_third;
-		if (events != NULL && events(header.from_service, header.from_port, header.opcode, header.token, words,
+		if (events != NULL && events(header.from_service, header.to_port, header.opcode, header.token, words,
 		    payload < sizeof(words) ? payload : sizeof(words))) {
 			return;
 		}

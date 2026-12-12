@@ -1889,14 +1889,18 @@ static volatile uint32_t wsa_pcm_inflight, wsa_pcm_returned; /* periods sent / g
 static uint64_t wsa_pcm_frames, wsa_pcm_dropped;              /* frames taken in / dropped (busy or lost) */
 static volatile uint32_t wsa_pcm_done, wsa_pcm_errors, wsa_pcm_underflows;
 
-/* The DSP's events: the "done" of every write, and underflows (board/sound.c events(), its words). */
+/* The DSP's events: the "done" of every write, and underflows (board/sound.c events(), its words).
+ * The write-done and underflow branches are gated on this stream's own port, so session 2's
+ * counters are not session 1's when both play (the dest port carries the session, mainline
+ * q6asm.c); a refused write's answer comes back on the token-routed command path instead, so
+ * that branch stays token-gated only, as board/sound.c's. */
 static bool
-wsa_pcm_events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload, uint32_t length)
+wsa_pcm_events(uint8_t service, uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload, uint32_t length)
 {
 	if (service != WSA_APR_SVC_ASM) {
 		return false;
 	}
-	if (opcode == WSA_ASM_DATA_EVENT_WRITE_DONE_V2 && (token & WSA_PCM_WRITE_TOKEN)) {
+	if (opcode == WSA_ASM_DATA_EVENT_WRITE_DONE_V2 && port == WSA_STREAM_PORT && (token & WSA_PCM_WRITE_TOKEN)) {
 		if (length >= 16 && payload[3] != 0) {
 			OSIncrementAtomic((volatile SInt32 *)&wsa_pcm_errors);
 		}
@@ -1911,7 +1915,7 @@ wsa_pcm_events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_
 		OSBitOrAtomic(1u << (token & 31), &wsa_pcm_returned);
 		return true;
 	}
-	if (opcode == WSA_ASM_SESSION_EVENT_RX_UNDERFLOW) {
+	if (opcode == WSA_ASM_SESSION_EVENT_RX_UNDERFLOW && port == WSA_STREAM_PORT) {
 		OSIncrementAtomic((volatile SInt32 *)&wsa_pcm_underflows);
 		return true;
 	}

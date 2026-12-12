@@ -116,6 +116,7 @@ struct hakios_apr_answer {
 	uint32_t opcode, token, length;         /* length: of the payload, in bytes */
 	uint32_t words[64];
 };
+/* port is the packet's dest port (board/adsp.c): an ASM stream event's own port, session << 8 | 1 */
 typedef bool (*hakios_apr_events_t)(uint8_t service, uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload,
     uint32_t length);
 
