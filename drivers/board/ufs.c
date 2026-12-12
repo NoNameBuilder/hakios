@@ -1416,7 +1416,12 @@ ufs_check(void *arg, __unused wait_result_t wr)
 /* The port's own partition, by identity: on the first logical unit, beginning and sized as the
  * board file's storage { } says, in 4096-byte blocks. The GPT name is never consulted -- the
  * entry keeps its stock name (userdata) on the phone -- and it is published under the canonical
- * darwin names; every write gate below keeps its identity checks on top of this. */
+ * darwin names; every write gate below keeps its identity checks on top of this. A unit the
+ * loader does not know (0xffff: its device-path prefix match found nothing) is accepted here
+ * too: the span above is this partition's alone, reads through the loader are routed by part
+ * index to the media bound at list time, never by unit, and the native driver's own map still
+ * takes no part whose unit is not known -- so nothing is read from the wrong unit this way,
+ * and no write is offered (the loader's offer and the checks below still require unit 0). */
 static bool
 ufs_is_own_name(const char *name)
 {
@@ -1428,7 +1433,7 @@ ufs_at_own_place(uint32_t i)
 {
 	volatile struct loader_block_part *e = &ufs_page->part[i];
 
-	return UFS_OWN && (e->flags & BLOCK_PART_UNIT) == 0 && e->unit == 0 &&
+	return UFS_OWN && (e->flags & BLOCK_PART_UNIT) == 0 && (e->unit == 0 || e->unit == 0xffff) &&
 		e->start_lba == UFS_DARWIN_FIRST && e->blocks == UFS_DARWIN_BLOCKS && e->block_size == 4096;
 }
 
@@ -2026,6 +2031,19 @@ hakios_ufs_init(void)
 		made++;
 	}
 	ufs_ready = true;
+	if (UFS_OWN && ufs_own_entry() == BLOCK_MAX_PARTS) {
+		for (uint32_t i = 0; i < ufs_parts; i++) {
+			volatile struct loader_block_part *e = &ufs_page->part[i];
+
+			if (e->start_lba == UFS_DARWIN_FIRST || strcmp((const char *)e->name, "darwin") == 0 ||
+			    strcmp((const char *)e->name, "userdata") == 0) {
+				printf("ufs: darwin not published: %s unit %u flags %u start %llu blocks %llu block_size %u (want unit 0 or 0xffff, flags&1=0, start %llu, blocks %llu, block_size 4096)\n",
+				    (const char *)e->name, e->unit, e->flags,
+				    (unsigned long long)e->start_lba, (unsigned long long)e->blocks, e->block_size,
+				    (unsigned long long)UFS_DARWIN_FIRST, (unsigned long long)UFS_DARWIN_BLOCKS);
+			}
+		}
+	}
 	/* darwin, iOS's whole storage, as IOKit's disk0 (iokit/Kernel/BoardMedia.cpp: MobileGestalt's disk capacity) */
 	for (uint32_t i = 0; i < ufs_parts; i++) {
 		if (!(ufs_page->part[i].flags & BLOCK_PART_UNIT) && ufs_at_own_place(i)) {
