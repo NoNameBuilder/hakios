@@ -127,7 +127,9 @@ SOC_SCHEMA = {
     'usb': {'dwc3': (int, True), 'dwc3_size': (int, False), 'usb2_phy': (int, False), 'usb3_phy': (int, False),
             'gcc_usb30_gdscr': (int, False), 'gcc_usb30_bcr': (int, False), 'gcc_usb30_master_cbcr': (int, False), 'gcc_usb30_master_src': (int, False), 'gcc_usb30_mock_cbcr': (int, False), 'gcc_usb30_mock_src': (int, False), 'gcc_usb30_sleep_cbcr': (int, False), 'gcc_cfg_noc_usb3_cbcr': (int, False), 'gcc_aggre_usb3_cbcr': (int, False)},
     'sdhci': {'sdhc2': (int, True), 'sdhc2_size': (int, False),
+              'sdhc1': (int, False), 'sdhc1_size': (int, False),
               'gcc_sdcc2_ahb_cbcr': (int, False), 'gcc_sdcc2_apps_cbcr': (int, False), 'gcc_sdcc2_apps_src': (int, False),
+              'gcc_sdcc1_ahb_cbcr': (int, False), 'gcc_sdcc1_apps_cbcr': (int, False), 'gcc_sdcc1_apps_src': (int, False),
               'bus_width': (int, False), 'hc_irq': (int, False), 'cd_gpio': (int, False)},
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
@@ -717,7 +719,8 @@ def load_soc(path, problems):
     if isinstance(sdhci, dict):
         # (the sdhci driver maps 0x1f0000 of GCC -- gcc-sm7150's reg size -- and reads and writes
         # these registers through that map: sdhci.c, the GCC SDCC2 clocks)
-        for key in ('gcc_sdcc2_ahb_cbcr', 'gcc_sdcc2_apps_cbcr', 'gcc_sdcc2_apps_src'):
+        for key in ('gcc_sdcc2_ahb_cbcr', 'gcc_sdcc2_apps_cbcr', 'gcc_sdcc2_apps_src',
+                    'gcc_sdcc1_ahb_cbcr', 'gcc_sdcc1_apps_cbcr', 'gcc_sdcc1_apps_src'):
             if isinstance(sdhci.get(key), int) and (sdhci[key] & 3 or not 0 <= sdhci[key] < 0x1f0000):
                 problems.add(f'{shown(path)} [sdhci]', f'{key} is a register\'s offset in GCC: a multiple of 4 '
                              'below 0x1f0000 (the size the sdhci driver maps of GCC)')
@@ -1196,6 +1199,10 @@ def table_text(socs, boards):
                        f'.gcc_sdcc2_ahb_cbcr = {sdhci.get("gcc_sdcc2_ahb_cbcr", 0):#x}, '
                        f'.gcc_sdcc2_apps_cbcr = {sdhci.get("gcc_sdcc2_apps_cbcr", 0):#x}, '
                        f'.gcc_sdcc2_apps_src = {sdhci.get("gcc_sdcc2_apps_src", 0):#x}, '
+                       f'.sdhc1 = {sdhci.get("sdhc1", 0):#010x}, .sdhc1_size = {sdhci.get("sdhc1_size", 0):#x}, '
+                       f'.gcc_sdcc1_ahb_cbcr = {sdhci.get("gcc_sdcc1_ahb_cbcr", 0):#x}, '
+                       f'.gcc_sdcc1_apps_cbcr = {sdhci.get("gcc_sdcc1_apps_cbcr", 0):#x}, '
+                       f'.gcc_sdcc1_apps_src = {sdhci.get("gcc_sdcc1_apps_src", 0):#x}, '
                        f'.bus_width = {sdhci.get("bus_width", 0)}, .hc_irq = {sdhci.get("hc_irq", 0)}, '
                        f'.cd_gpio = {sdhci.get("cd_gpio", 0)} }},')
         scmi = soc.get('scmi_perf')

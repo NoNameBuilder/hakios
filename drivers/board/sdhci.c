@@ -34,6 +34,22 @@
  *   register the card with; the 400 kHz clock is only ever raised less,
  *   never to a data rate, until then.
  *
+ * emmc=1     the SDCC1 host's eMMC, identification only and read-only: the
+ *            GCC SDCC1 clocks on at the 400 kHz identification rate, host
+ *            reset, power on, then CMD0/CMD1 (sector mode)/CMD2/CMD3
+ *            (RCA 1)/CMD9/CMD7(/CMD16) as mmc_attach_mmc()/mmc_init_card()
+ *            (drivers/mmc/core/mmc.c) walk an eMMC, the CSD capacity said,
+ *            and sector 0 read back once by PIO and said (first 32 bytes,
+ *            the 510 signature -- a GPT protective MBR on a stock part).
+ *            The card is powered off on the way out, and the sector-read
+ *            API above is NOT pointed at it: that stays the microSD card's.
+ *   ponytail: HS200/HS400 speeds, bus width and tuning wait for a consumer
+ *   above identification (the eMMC's fast modes are 1.8 V work); no EXT_CSD
+ *   read, so the SEC_COUNT capacity that supersedes the CSD's waits with
+ *   it (CMD8 on an eMMC is SEND_EXT_CSD, a data command mainline reads
+ *   after select, drivers/mmc/core/mmc_ops.c). No writes ever: CMD24/25
+ *   are not in this driver.
+ *
  * Why probe only: there is no MMC/SD core in this tree -- no mmc host API,
  * no block layer under it, nothing for a card init (CMD0/CMD8/ACMD41) to
  * register with. Inventing that core is a second driver, not part of this one.
@@ -60,7 +76,8 @@
  * version registers (sdhci.h).
  *
  * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
- * (block 0), =4 (MBR) or =5 (GPT) asks for it, and every failure is
+ * (block 0), =4 (MBR), =5 (GPT) or emmc=1 (the eMMC's identification)
+ * asks for it, and every failure is
  * said and left there: the boot carries on.
  * At sdmmc=2 a failed command halts the sequence and says so; nothing is
  * reported as identified that was not.
@@ -152,6 +169,9 @@ static vm_offset_t tlmm;
 #define SD_CMD8_SEND_IF_COND	8	/* SD_SEND_IF_COND, R7 */
 #define SD_CMD9_SEND_CSD	9	/* MMC_SEND_CSD, R2 */
 #define SD_CMD16_SET_BLOCKLEN	16	/* MMC_SET_BLOCKLEN, R1 */
+#define MMC_CMD1_SEND_OP_COND	1	/* MMC_SEND_OP_COND, R3 (include/linux/mmc/mmc.h:32) */
+#define MMC_OCR_SECTOR_MODE	(1u << 30)	/* the (1 << 30) mmc_init_card() adds to its op-cond arg */
+#define MMC_RCA_EMMC		1u	/* card->rca = 1 for MMC (mmc.c, mmc_init_card) */
 #define SD_CMD17_READ_SINGLE	17	/* MMC_READ_SINGLE_BLOCK, R1 (mmc.h:53) */
 #define SDHCI_BLOCK_SIZE_COUNT	0x04	/* BLOCK_SIZE (low) | BLOCK_COUNT (high) (sdhci.h:30,33) */
 #define SDHCI_MAKE_BLKSZ(dma, blksz) (((dma) << 12) | ((blksz) & 0xfffu))
@@ -900,14 +920,190 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 	say("sdmmc: block0 read done: one 512-byte PIO block; no writes issued\n");
 }
 
+
+/* emmc=1: identify the SDCC1 eMMC and read sector 0, read-only. The walk is
+ * mmc_attach_mmc()'s mmc_send_op_cond() then mmc_init_card()'s (drivers/mmc/
+ * core/mmc.c: go idle, op-cond with the sector-mode bit (1 << 30) added,
+ * CID, set-relative-address to the eMMC's fixed RCA 1, CSD, select), with
+ * the register work of sdhci_send_command() as in sdhci_card_init() above.
+ * The op-cond poll is __mmc_poll_for_busy's shape, 4 ms period against a
+ * 1 s bound (MMC_OP_COND_PERIOD_US / MMC_OP_COND_TIMEOUT_MS, mmc_ops.c).
+ * Capacity is mmc_decode_csd()'s arithmetic (mmc.c: structure 1/2; C_SIZE
+ * at [62,12], C_SIZE_MULT at [47,3], capacity (1+C_SIZE) << (MULT+2) in
+ * read_blkbits units, block.c's set_capacity shift) -- said as the CSD's,
+ * because the SEC_COUNT in EXT_CSD that supersedes it for parts over
+ * about 2 GiB (mmc.c mmc_decode_ext_csd) is the deferred read above.
+ * Block length is set only for a byte-addressed part, as on the SD side.
+ * No card detect: the part is non-removable (live.dts qcom,nonremovable).
+ * The read API's state is left untouched: sd_state stays the microSD
+ * card's, by design -- pointing an MSC at the boot-critical eMMC is a
+ * decision for whoever writes that gadget. */
+static void
+sdhci_emmc_init(const struct hakios_board *board)
+{
+	vm_offset_t gcc, sdhc;
+	uint32_t size, resp[4], ocr_arg, rocr = 0, sectors = 0, csd_struct, capacity, blkbits;
+	bool sector_mode = false;
+
+	if (board->clocks.gcc == 0 || board->sdhci.gcc_sdcc1_ahb_cbcr == 0 ||
+	    board->sdhci.gcc_sdcc1_apps_cbcr == 0 || board->sdhci.gcc_sdcc1_apps_src == 0) {
+		say("emmc: disabled: the SoC file's sdhci { } does not describe the GCC SDCC1 clocks\n");
+		return;
+	}
+	gcc = ml_io_map(board->clocks.gcc, GCC_SIZE);
+	if (gcc == 0) {
+		say("emmc: the clock controller could not be mapped\n");
+		return;
+	}
+	size = board->sdhci.sdhc1_size != 0 ? board->sdhci.sdhc1_size : 0x1000;
+	sdhc = ml_io_map(board->sdhci.sdhc1, size);
+	if (sdhc == 0) {
+		say("emmc: the SDCC1 host could not be mapped\n");
+		return;
+	}
+	if (!rcgr_set_ident(gcc, board->sdhci.gcc_sdcc1_apps_src)) {
+		say("emmc: the SDCC1 identification clock did not take\n");
+		return;
+	}
+	if (!cbcr_on(gcc, board->sdhci.gcc_sdcc1_ahb_cbcr) ||
+	    !cbcr_on(gcc, board->sdhci.gcc_sdcc1_apps_cbcr)) {
+		say("emmc: a SDCC1 clock stays off\n");
+		return;
+	}
+	if (!sdhc_reset_all(sdhc)) {
+		say("emmc: halt: the host software reset never completed\n");
+		return;
+	}
+	if (!sdhc_clock_on(sdhc)) {
+		say("emmc: halt: the host internal clock never stabilised\n");
+		return;
+	}
+	sdhc_power(sdhc, true);
+	delay(10000);	/* 10 ms for the rail, as on the SD side */
+
+	/* CMD0: go to idle, no response (mmc_go_idle()) */
+	if (!sdhc_cmd(sdhc, SD_CMD0_GO_IDLE, 0, SDHCI_CMD_RESP_NONE, 0, resp)) {
+		sdhc_halt(sdhc, "CMD0 (go idle) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	delay(2000);
+
+	/* CMD1: send op-cond until the card leaves busy -- the sector-mode bit
+	 * (1 << 30) in every attempt, as mmc_init_card()'s call forms it, the
+	 * voltage window the host guarantee covers (R3: short, no CRC/index). */
+	ocr_arg = SD_OCR_VOLTAGE_32_34 | MMC_OCR_SECTOR_MODE;
+	for (unsigned tries = 0; ; tries++) {
+		if (!sdhc_cmd(sdhc, MMC_CMD1_SEND_OP_COND, ocr_arg,
+			      SDHCI_CMD_RESP_SHORT, 0, resp)) {
+			sdhc_halt(sdhc, "CMD1 (op cond) failed", rd(sdhc + SDHCI_INT_STATUS));
+			return;
+		}
+		rocr = resp[0];
+		if (rocr & SD_OCR_BUSY) {
+			break;
+		}
+		if (tries >= 250) {	/* 250 x 4 ms = MMC_OP_COND_TIMEOUT_MS */
+			sdhc_halt(sdhc, "CMD1: the card never left busy (1 s)",
+				  rd(sdhc + SDHCI_INT_STATUS));
+			return;
+		}
+		delay(4000);
+	}
+	sector_mode = (rocr & MMC_OCR_SECTOR_MODE) != 0;
+
+	/* CMD2: the CID, said raw (mmc_send_cid()) */
+	if (!sdhc_cmd(sdhc, SD_CMD2_SEND_CID, 0,
+		      SDHCI_CMD_RESP_LONG | SDHCI_CMD_CRC, 0, resp)) {
+		sdhc_halt(sdhc, "CMD2 (CID) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	say("emmc: CID %#08x %#08x %#08x %#08x\n", resp[0], resp[1], resp[2], resp[3]);
+
+	/* CMD3: hand the eMMC its fixed relative address, 1 (mmc_set_relative_addr()) */
+	if (!sdhc_cmd(sdhc, SD_CMD3_SEND_RCA, MMC_RCA_EMMC << 16,
+		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, 0, resp)) {
+		sdhc_halt(sdhc, "CMD3 (set RCA 1) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+
+	/* CMD9: the CSD, and the capacity mmc_decode_csd() makes of it.
+	 * Structure 0 is the one version that file refuses. */
+	if (!sdhc_cmd(sdhc, SD_CMD9_SEND_CSD, MMC_RCA_EMMC << 16,
+		      SDHCI_CMD_RESP_LONG | SDHCI_CMD_CRC, 0, resp)) {
+		sdhc_halt(sdhc, "CMD9 (CSD) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	csd_struct = sd_unstuff(resp, 126, 2);
+	if (csd_struct == 0) {
+		sdhc_halt(sdhc, "CMD9: unrecognised CSD structure 0", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	blkbits = sd_unstuff(resp, 80, 4);
+	capacity = (1u + sd_unstuff(resp, 62, 12)) << (sd_unstuff(resp, 47, 3) + 2u);
+	sectors = blkbits >= 9 ? capacity << (blkbits - 9u) : capacity >> (9u - blkbits);
+
+	/* CMD7: select the card (mmc_select_card()) */
+	if (!sdhc_cmd(sdhc, SD_CMD7_SELECT, MMC_RCA_EMMC << 16,
+		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, 0, resp)) {
+		sdhc_halt(sdhc, "CMD7 (select) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	/* CMD16: 512-byte blocks, only a byte-addressed part is told to --
+	 * a sector-addressed one already speaks in sectors */
+	if (!sector_mode) {
+		if (!sdhc_cmd(sdhc, SD_CMD16_SET_BLOCKLEN, 512,
+			      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, 0, resp)) {
+			sdhc_halt(sdhc, "CMD16 (block length 512) failed",
+				  rd(sdhc + SDHCI_INT_STATUS));
+			return;
+		}
+	}
+	say("emmc: identified: OCR %#x, CSD structure %u, %u sectors (%u MiB) by CSD%s "
+	    "(EXT_CSD SEC_COUNT deferred)\n",
+	    rocr, csd_struct, sectors, sectors >> 11,
+	    sector_mode ? ", sector addressed" : ", byte addressed, block length set to 512");
+
+	/* the read-only proof: sector 0 once, by the same PIO read the SD side
+	 * uses. Said as it comes back -- a stock eMMC's is a GPT protective
+	 * MBR (type 0xee), said, never parsed here. */
+	if (!sdhc_read_sector(sdhc, 0, sector_mode, sd_block0)) {
+		sdhc_halt(sdhc, "CMD17 (read block 0) data phase failed",
+			  rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	{
+		const uint32_t *words = (const uint32_t *)sd_block0;
+		uint32_t sig = sd_block0[510] | ((uint32_t)sd_block0[511] << 8);
+
+		say("emmc: block0 first 32 bytes: %#08x %#08x %#08x %#08x %#08x %#08x %#08x %#08x\n",
+		    words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
+		say("emmc: block0 signature %#x: %s\n", sig,
+		    sig == 0x55aau ? "MBR present (GPT protective expected on eMMC)" : "no MBR signature");
+	}
+	say("emmc: identification done: sector 0 read once by PIO; power off, no writes issued\n");
+	sdhc_power(sdhc, false);
+}
+
 void
 hakios_sdhci_init(void)
 {
 	const struct hakios_board *board;
 	static int32_t asked;
+	static int32_t asked_emmc;
 	vm_offset_t gcc, sdhc;
 	uint32_t size, version;
 
+	/* emmc=1 first: it describes a different host (SDCC1, the eMMC) and
+	 * leaves the sdmmc state alone, so the two never share a run. */
+	if (PE_parse_boot_argn("emmc", &asked_emmc, sizeof(asked_emmc)) && asked_emmc != 0) {
+		board = hakios_board();
+		if (board == NULL || board->sdhci.sdhc1 == 0) {
+			say("emmc: disabled: the SoC file does not say where the SDCC1 host is (sdhci { } sdhc1)\n");
+			return;
+		}
+		sdhci_emmc_init(board);
+		return;
+	}
 	if (!PE_parse_boot_argn("sdmmc", &asked, sizeof(asked)) || asked == 0) {
 		return;
 	}
