@@ -3267,6 +3267,33 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 	}
 }
 
+/* Assoc BW candidate, computed-only (builder bytes unchanged: HT
+ * clears SUP_WIDTH|SGI40 and VHT clears SUPP_WIDTH field above,
+ * hardcoding the mlme bw_limit<=20/<=80 shapes). Candidate follows
+ * those same quoted shapes with bw_limit = chan-cand width:
+ * add_ht_ie (mlme.c:1160) clears HT_CAP_SUP_WIDTH_20_40|SGI_40 iff
+ * bw_limit<=20; add_vht_ie (mlme.c:1216) clears
+ * VHT_CAP_SUPP_CHAN_WIDTH_MASK|SHORT_GI_160 iff bw_limit<=80,
+ * else keeps the fw supp-width field. Enum is bound to the chan
+ * cand mode the inverse way (chan_to_phymode ath10k mac.c:574):
+ * 11A/11G=0 NOHT, NA/NG_HT20=1, HT40=2, VHT80=3, 80_80=4, 160=5.
+ * ht out = SUP_WIDTH bit candidate; vht out = supp-width field
+ * candidate ((fw_vht_cap>>2)&3 when enum>=4, else 0). SGI40
+ * candidate = fw HT40_SGI bit when enum>=2 (same mlme clear).
+ * Missing inputs remain: channel NO_HT40PLUS/MINUS regdomain
+ * flags (add_ht_ie second clear) and chandef-usable downgrades. */
+static void
+assoc_bw_cand(unsigned *bw_enum, unsigned *ht_bit, unsigned *vht_field)
+{
+	unsigned mode = 0, bcf1 = 0, bcf2 = 0;
+
+	vdev_chan_cand(&mode, &bcf1, &bcf2);
+	*bw_enum = mode == 4 || mode == 5 ? 1 : mode == 6 || mode == 7 ? 2 :
+		mode == 10 ? 3 : mode == 14 ? 4 : mode == 15 ? 5 : 0;
+	*ht_bit = *bw_enum >= 2 ? 1 : 0;
+	*vht_field = *bw_enum >= 4 ? (unsigned)((htc_ctx.fw_vht_cap >> 2) & 3) : 0;
+}
+
 /* STA vdev 0 (ath10k_mac_vif_start -> ath10k_wmi_vdev_create/start,
  * mac.c/wmi-tlv.c): create (type STA=2, subtype NONE, addr = the ready-event
  * MAC), then start-request with the chosen AP's SSID and channel (72 B
@@ -3890,6 +3917,13 @@ htt_assoc_req(void)
 		put16(f + 6, 0);	/* tx highest */
 		f += 8;
 		say("wifi: vht assoc ie %u\n", 14);
+	}
+	{
+		unsigned bw_enum = 0, ht_bit = 0, vht_field = 0;
+
+		assoc_bw_cand(&bw_enum, &ht_bit, &vht_field);
+		say("wifi: assoc bw cand %u ht %u vht %u\n",
+			bw_enum, ht_bit, vht_field);
 	}
 	flen = (unsigned)(f - frame);
 	problem = htt_mgmt_tx(frame, flen, &idx);
