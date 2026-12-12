@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "bluetooth-wcn-uart";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -169,4 +169,23 @@
 		reset = <11>;
 		te = <10>;
 	};
+	// The Bluetooth controller (WCN3990, over SE3 UART). enable-ppid and sw-ctrl are 0: no BT_EN
+	// GPIO and no ready pin are named in any stock DT (the vendor bluetooth-power driver tolerates
+	// the missing GPIOs), so the rails alone power the controller and no ready wait is made.
+	bluetooth {
+		serial-engine = <0x88c000>;     // qupv3_se3_4uart (stock overlay fragment@27 status=ok; se3 bound to hsuart0)
+		wrapper = <0x8c0000>;           // qupv3_0
+		clocks = <0x17004 0x17008 0x173c0>;  // GCC halts m_ahb/s_ahb/SE3 (gcc-sm7150 == gcc-sdmmagpie)
+		clock-source = <0x173c4>;       // gcc_qupv3_wrap0_s3_clk_src cmd_rcgr
+		vote-register = <0x5200c>;      // enable_reg of the wrap0 branches
+		votes = <9 8 6 7 13>;           // core_2x, core, m_ahb, s_ahb, SE3 bits
+		uart-pins = <38 39 40 41>;      // CTS RTS TX RX (qup03)
+		uart-function = <1>;            // qup03 is the 1st function of these pins
+		enable-ppid = <0>;              // no BT_EN GPIO named (see above)
+		sw-ctrl = <0>;                  // no ready pin named (see above)
+		supplies = "ldoa10", "ldoc2", "ldoc10", "ldoc1";
+		supply-mv = <1900 1350 3400 1900>;  // window high ends of the four rails
+		rf-clock = "rfclka1";           // same write-1 @ addr+4 as the wifi XO
+	};
+
 };
