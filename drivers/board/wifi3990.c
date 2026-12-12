@@ -948,7 +948,7 @@ struct htc_ctx {
 	uint8_t ap_bssid[6], ap_ssid[32], ap_supp[8], ap_ext[16];
 	unsigned ap_ssid_len, ap_freq, ap_supp_len, ap_ext_len;
 	int32_t ap_rssi;
-	unsigned ap_printed, mgmt_rx, assoc_resp;
+	unsigned ap_printed, mgmt_rx, assoc_resp, ap_candidates;
 	/* vdev/peer (step B) */
 	bool vdev_started, peer_mapped;
 	uint32_t vdev_start_status;
@@ -981,6 +981,7 @@ struct htc_ctx {
 	bool dhcp_active, ifnet_attached;	/* client running / en0 link attached */
 	bool deauth_seen, reconnecting;		/* poll-thread reconnect state */
 	unsigned deauth_reason;
+	uint64_t roam_last_ms;			/* wifi_now_ms of last roam episode (cooldown) */
 	volatile bool ce_wake;			/* handler -> poll wake flag */
 	bool ce_irq_up;				/* CE1/CE2 lines attached */
 	unsigned ce_irq_count, ce_poll_count, ce1_intid, ce2_intid;
@@ -1279,6 +1280,7 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 		} else if (privacy || ssid_len == 0) {
 			return;	/* open, named APs only this round */
 		}
+		htc_ctx.ap_candidates++;	/* passed the privacy/ssid gate (roam scan count) */
 		if (htc_ctx.ap_have && memcmp(frame + 16, htc_ctx.ap_bssid, 6) != 0 &&
 		    rssi <= htc_ctx.ap_rssi) {
 			return;	/* not stronger than the stored best */
@@ -2485,6 +2487,8 @@ static const char *wpa_handshake(void);
 static const char *htt_auth(void);
 static const char *htt_assoc_req(void);
 static void wmi_vdev_delete(void);
+static const char *wmi_scan(void);
+static void wifi_roam(void);
 
 /* Lease renewal at T1 (0.5x lease, RFC 2131): unicast REQUEST to the
  * server (IP dst + option 54; the ethernet dst stays broadcast -- the
@@ -2549,17 +2553,68 @@ wifi_lease_tick(void)
 	}
 }
 
+static void ap_ssid_text(char *dst);	/* defined below (mgmt-rx AP store) */
+
+/* One join attempt against the stored ap_* (create -> peer -> auth ->
+ * assoc x3 -> peer-assoc/up -> keys): the old wifi_reconnect round body,
+ * minus the vdev delete (callers delete first: reconnect per round,
+ * roam before its scan). Returns NULL on join, else the problem text. */
+static const char *
+wifi_join_attempt(void)
+{
+	const char *problem;
+	unsigned assoc_tries;
+
+	htc_ctx.auth_seen = htc_ctx.assoc_seen = false;
+	htc_ctx.vdev_started = htc_ctx.peer_mapped = false;
+	problem = wmi_vdev_create_start();
+	if (problem == NULL) {
+		problem = wmi_peer_create();
+	}
+	if (problem == NULL) {
+		problem = htt_auth();
+	}
+	if (problem == NULL) {
+		for (assoc_tries = 0; assoc_tries < 3 && !htc_ctx.assoc_seen; assoc_tries++) {
+			problem = htt_assoc_req();
+			if (problem != NULL) {
+				break;
+			}
+			htc_wait(WAIT_ASSOCPOLL, 1000);
+		}
+		if (problem == NULL && !htc_ctx.assoc_seen) {
+			problem = "no association response";
+		}
+	}
+	if (problem == NULL && htc_ctx.assoc_status != 0) {
+		problem = "association was refused";
+	}
+	if (problem == NULL) {
+		htc_ctx.stage = WIFI_STAGE_ASSOC;
+		say("wifi3990: assoc aid %u status %u\n", htc_ctx.assoc_aid, htc_ctx.assoc_status);
+		problem = wmi_peer_assoc_up();
+	}
+	if (problem == NULL) {
+		htc_ctx.stage = WIFI_STAGE_UP;
+		if (htc_ctx.wpa_mode) {
+			problem = wpa_handshake();
+		}
+	}
+	return problem;
+}
+
 /* Reconnect after deauth/disassoc, on net.c's poll thread (CE1's owner
  * post-attach, so no second drainer races it; the en0 link is down, so
  * net_output refuses TX meanwhile). Rounds bounded as mlme:
  * IEEE80211_ASSOC_MAX_TRIES 3 (mlme.c). Each round: vdev delete (0x5002,
  * CE3-ordered ahead of the recreate), auth -> assoc -> peer-assoc ->
- * vdev-up -> keys -> DHCP, then link-on. Give-up token; never past cap. */
+ * vdev-up -> keys -> DHCP, then link-on. Give-up token; never past cap.
+ * Exhaustion hands off to wifi_roam (rescan + rejoin), still bounded. */
 static void
 wifi_reconnect(void)
 {
 	const char *problem;
-	unsigned round, assoc_tries;
+	unsigned round;
 	bool ok = false;
 
 	htc_ctx.deauth_seen = false;
@@ -2567,55 +2622,90 @@ wifi_reconnect(void)
 	for (round = 1; round <= 3 && !ok; round++) {
 		say("wifi: reconnect round %u\n", round);
 		wmi_vdev_delete();
-		htc_ctx.auth_seen = htc_ctx.assoc_seen = false;
-		htc_ctx.vdev_started = htc_ctx.peer_mapped = false;
-		problem = wmi_vdev_create_start();
-		if (problem == NULL) {
-			problem = wmi_peer_create();
-		}
-		if (problem == NULL) {
-			problem = htt_auth();
-		}
-		if (problem == NULL) {
-			for (assoc_tries = 0; assoc_tries < 3 && !htc_ctx.assoc_seen; assoc_tries++) {
-				problem = htt_assoc_req();
-				if (problem != NULL) {
-					break;
-				}
-				htc_wait(WAIT_ASSOCPOLL, 1000);
-			}
-			if (problem == NULL && !htc_ctx.assoc_seen) {
-				problem = "no association response";
-			}
-		}
-		if (problem == NULL && htc_ctx.assoc_status != 0) {
-			problem = "association was refused";
-		}
-		if (problem == NULL) {
-			htc_ctx.stage = WIFI_STAGE_ASSOC;
-			say("wifi3990: assoc aid %u status %u\n", htc_ctx.assoc_aid, htc_ctx.assoc_status);
-			problem = wmi_peer_assoc_up();
-		}
-		if (problem == NULL) {
-			htc_ctx.stage = WIFI_STAGE_UP;
-			if (htc_ctx.wpa_mode) {
-				problem = wpa_handshake();
-			}
-		}
+		problem = wifi_join_attempt();
 		if (problem != NULL) {
 			say("wifi: reconnect round %u failed: %s\n", round, problem);
 			continue;
 		}
 		ok = true;
 	}
-	htc_ctx.reconnecting = false;
 	if (!ok) {
 		say("wifi: reconnect give up after 3 rounds\n");
+		say("wifi: roam trigger reconnect exhausted\n");
+		wifi_roam();
+		htc_ctx.reconnecting = false;
 		return;
 	}
+	htc_ctx.reconnecting = false;
 	dhcp_client();		/* bound lease (soft fail keeps assoc+keys) */
 	say("wifi: reconnected round %u\n", round - 1);
 	hakios_net_link_state_unit(0, true);	/* link-on again (net.c KEV) */
+}
+
+/* Rescan-roam after reconnect exhaustion (poll thread, link down).
+ * Selection reuses the mgmt-rx AP store verbatim: wpa_mode keeps only
+ * privacy+RSN APs whose SSID matches the board ssid (profile first),
+ * open mode keeps named open APs; strongest rssi wins either way --
+ * the same policy as the initial scan. Trigger (b), low-rssi roam,
+ * not taken: ap_rssi is a scan-time snapshot and no post-assoc rssi
+ * sample source exists in this driver (CE1 data path carries none;
+ * the tree's sourced threshold idiom, apple80211.c wifi_rssi_
+ * threshold default -80 dBm, has no sample stream to judge here).
+ * Attempts capped at 2 (judged; no tree roam-attempt quote -- the
+ * fw roam_offload cfg counts are profiles, not attempts, and fw
+ * roam offload itself stays out of scope). Cooldown 60 s between
+ * roam episodes (judged; no tree roam-delay idiom): a flapping AP
+ * cannot spin scan loops, and a hit cooldown leaves the link down
+ * until the next deauth episode re-arms reconnect. */
+static void
+wifi_roam(void)
+{
+	const char *problem;
+	unsigned attempt;
+	uint64_t now = wifi_now_ms();
+
+	if (htc_ctx.roam_last_ms != 0 && now - htc_ctx.roam_last_ms < 60000) {
+		say("wifi: roam trigger cooldown: last roam %u s ago\n",
+		    (unsigned)((now - htc_ctx.roam_last_ms) / 1000));
+		return;
+	}
+	htc_ctx.roam_last_ms = now;
+	for (attempt = 1; attempt <= 2; attempt++) {
+		char text[33];
+
+		wmi_vdev_delete();	/* scan vdev-less, as the initial scan was */
+		htc_ctx.ap_have = false;
+		htc_ctx.ap_candidates = 0;
+		htc_ctx.ap_printed = 0;
+		htc_ctx.scan_done = false;
+		htc_ctx.scan_events = 0;
+		problem = wmi_scan();
+		if (problem == NULL && !htc_wait(WAIT_SCANDONE, 21000)) {
+			problem = "no scan complete event";
+		}
+		say("wifi: roam scan candidates %u\n", htc_ctx.ap_candidates);
+		if (problem == NULL && !htc_ctx.ap_have) {
+			problem = htc_ctx.wpa_mode ?
+			    "no WPA access point matching the configured ssid in the scan" :
+			    "no open access point found in the scan";
+		}
+		if (problem != NULL) {
+			say("wifi: roam attempt %u failed: %s\n", attempt, problem);
+			continue;
+		}
+		ap_ssid_text(text);
+		say("wifi: roam to %s ch %u rssi %d\n", text, htc_ctx.ap_freq, htc_ctx.ap_rssi);
+		problem = wifi_join_attempt();
+		if (problem != NULL) {
+			say("wifi: roam attempt %u failed: %s\n", attempt, problem);
+			continue;
+		}
+		dhcp_client();	/* bound lease (soft fail keeps assoc+keys) */
+		say("wifi: roamed attempt %u\n", attempt);
+		hakios_net_link_state_unit(0, true);	/* link-on again (net.c KEV) */
+		return;
+	}
+	say("wifi: roam give up after 2 attempts\n");	/* link stays off, driver alive */
 }
 
 /* CE1/CE2 interrupts (board wifi{} ce-irqs: the icnss node's GIC lines,
