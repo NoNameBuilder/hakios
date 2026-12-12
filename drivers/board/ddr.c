@@ -26,6 +26,7 @@
 #include "log.h"
 #include "mmio.h"
 #include "rpmh.h"
+#include "regulator.h"
 
 /*
  * The loader's log as well: this runs early, and the kernel's own log of a run keeps only its end. With
@@ -150,6 +151,9 @@ extern void hakios_rpmh_unlock(void);
 static uint32_t
 cmd_db_address(const char *name)
 {
+	if (hakios_board()->rpmh.cmd_db == 0) {
+		return hakios_regulator_cmd_db_address(name);   /* board-data fallback, address only */
+	}
 	const struct cmd_db_header *db = (const struct cmd_db_header *)ml_io_map_wcomb(hakios_board()->rpmh.cmd_db, CMD_DB_SIZE);
 	const struct cmd_db_entry *entry = hakios_cmd_db_find(db, CMD_DB_SIZE, name, CMD_DB_BCM, NULL);
 
@@ -242,7 +246,7 @@ hakios_ddr_init(bool with_cpufreq)
 	}
 	if (!hakios_board_has(HAKIOS_HAS_DDR_RPMH)) {
 		tell("ddr: no RPMh vote on this board (its board.dts lists no \"ddr-rpmh\")\n");
-	} else if (hakios_board()->rpmh.cmd_db == 0 || hakios_board()->rpmh.rsc == 0) {
+	} else if (hakios_board()->rpmh.rsc == 0) {   /* cmd_db==0: fallback addrs vote */
 		tell("ddr: no RPMh vote: the SoC file has no rpmh { }\n");
 	} else if (level == 1) {
 		ddr_look();
