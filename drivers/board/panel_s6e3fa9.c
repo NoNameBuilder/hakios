@@ -353,6 +353,55 @@ panel_brightness_apply(const struct hakios_board *board)
 	return true;
 }
 
+/* Read-only DSI host probe at panel-on (this tail only; no DSI config writes --
+ * the firmware-left clocks/timing are what is being read). Register offsets are
+ * mainline's dsi.xml.h layout shifted down 4 bytes for DSI-6G (DSI_6G_REG_SHIFT,
+ * dsi_cfg.h:38; the layout backlight.c already reads HW_VERSION/CTRL/STATUS at
+ * 0x000/0x004/0x008): CTRL 0x004 (ENABLE 1, VID_MODE_EN 2, CMD_MODE_EN 4,
+ * LANE0..3 0x10..0x80, CLK_EN 0x100), STATUS0 0x008, VID_CFG0 0x010, ACTIVE_H
+ * 0x024 / ACTIVE_V 0x028 (START [15:0], END [31:16]; mainline's timing setup
+ * writes end = start-of-active + hdisplay), TOTAL 0x02c (H_TOTAL [15:0],
+ * V_TOTAL [31:16]), LANE_STATUS 0x0a8 (stopstate bits 0..4), CLK_CTRL 0x11c,
+ * CLK_STATUS 0x120, VERSION 0x1f4. The controller base is the profile's
+ * (board->backlight.dsi: soc display dsi0 = 0xae94000, 0x400 bytes live.dts);
+ * the panel's native mode is 1080x2400 (mainline s6e3fa9 mode hdisplay/vdisplay). */
+static void
+panel_dsi_probe(const struct hakios_board *board)
+{
+	vm_offset_t dsi;
+	uint32_t hwver, ctrl, vidcfg, ah, av, tot, lanes = 0, i;
+	unsigned aw, ahgt;
+
+	if (board->backlight.dsi == 0) {
+		say("dsi: no controller base in the profile: probe skipped\n");
+		return;
+	}
+	dsi = ml_io_map(board->backlight.dsi, 0x400);
+	if (dsi == 0) {
+		say("dsi: controller at %#x could not be mapped: probe skipped\n", board->backlight.dsi);
+		return;
+	}
+	hwver = rd(dsi + 0x000);
+	ctrl = rd(dsi + 0x004);
+	vidcfg = rd(dsi + 0x010);
+	for (i = 0; i < 4; i++) {
+		if (ctrl & (0x10u << i)) {
+			lanes++;
+		}
+	}
+	ah = rd(dsi + 0x024);
+	av = rd(dsi + 0x028);
+	tot = rd(dsi + 0x02c);
+	aw = (ah >> 16) - (ah & 0xffff);
+	ahgt = (av >> 16) - (av & 0xffff);
+	say("dsi: ver %08x (%u.%u) stat-ver %08x ctrl %08x lanes %u vidcfg %08x\n",
+		hwver, hwver >> 28, (hwver >> 16) & 0xfff, rd(dsi + 0x1f4), ctrl, lanes, vidcfg);
+	say("dsi: active %ux%u total %ux%u (panel 1080x2400: %s)\n", aw, ahgt, tot & 0xffff, tot >> 16,
+		(aw == 1080 && ahgt == 2400) ? "matches" : "MISMATCH");
+	say("dsi: status0 %08x lane-status %08x clk-ctrl %08x clk-status %08x\n",
+		rd(dsi + 0x008), rd(dsi + 0x0a8), rd(dsi + 0x11c), rd(dsi + 0x120));
+}
+
 const char *
 hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 {
@@ -463,6 +512,7 @@ hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 	}
 	say("panel: dcs %s %u/%u sent\n", "on", hakios_panel_tx_on_count, hakios_panel_tx_on_count);
 	(void)panel_brightness_apply(board);   /* stock order: brightness packet at on (fail-soft, said there) */
+	panel_dsi_probe(board);   /* read-only host probe token (no DSI writes) */
 	panel_state = PANEL_ON;
 	say("panel: on\n");
 	return NULL;
