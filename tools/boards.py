@@ -177,7 +177,8 @@ BOARD_SCHEMA = {
             'gmu_name': (str, False), 'sqe_name': (str, False), 'gmu_legacy': (bool, False),
             'speeds_khz': ([int], True), 'speed_levels': ([int], True), 'default_speed': (int, True),
             'alt_model': (str, False), 'alt_bins': ([int], False)},
-    'mic': {'codec_reset': (int, False), 'codec_lpi_reset': (int, False)},
+    'mic': {'codec_reset': (int, False), 'codec_lpi_reset': (int, False), 'tx_slave_id': (int, False),
+            'micbias_mv': (int, False)},
     'camera': {'pmic_pins': ([int], True), 'pmic_reset': (int, True), 'sensors': ([CAMERA_SENSOR], True), 'test_sensor': (str, False),
                'darwin_sensor': (str, False), 'darwin_front': (str, False)},
     'screen': {'statusbar_leading_shift': (int, True), 'flip_region': (int, False)},
@@ -1214,7 +1215,7 @@ def table_text(socs, boards):
                        f'.axis = {{ {", ".join(map(str, axis))} }}, .sign = {{ {", ".join(map(str, sign))} }} }},')
         if board.get('mic'):
             mic = board['mic']
-            extra = f', .codec_lpi_reset = {mic["codec_lpi_reset"]}' if 'codec_lpi_reset' in mic else ''
+            extra = ''.join(f', .{key} = {mic[key]:#x}' for key in ('codec_lpi_reset', 'tx_slave_id', 'micbias_mv') if key in mic)
             out.append(f'\t\t.mic = {{ .wired = 1, .codec_reset = {mic.get("codec_reset", 0)}{extra} }},')
         own = board.get('storage')
         if own:
