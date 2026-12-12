@@ -25,6 +25,7 @@
  * The rest of a report tokened raw, and a stack that ends early.
  * The touch-function bitmask tokened at identify, glove bit said.
  * Wakeup reports tokened and never posted as contacts.
+ * The wet-mode and charger-mode bytes tokened at identify.
  * flipcover, stylus, proximity and jig still post nothing.
  * (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
@@ -1545,6 +1546,22 @@ touch_functions_tokened_with_glove_bit(void)
 }
 
 static int
+wetmode_and_charger_tokened(void)
+{
+	phone("phone-sec");
+	device.reg[0x3b] = 0x01;
+	device.reg[0x32] = 0x04;
+	stage_one_finger();
+	begin();
+	CHECK(logged("touch: wetmode 01"), "the wetmode token: %s", log_text);
+	CHECK(logged("touch: charger 04"), "the charger token: %s", log_text);
+	WAIT_FOR(posts >= 3, 3000);
+	CHECK(posts == 3, "%u posts: reading both stopped nothing", posts);
+	quiesce();
+	return failures != 0;
+}
+
+static int
 doubletap_wakeup_report_tokened_not_posted(void)
 {
 	phone("phone-sec");
@@ -1628,6 +1645,7 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "report_fields_tokened_raw", report_fields_tokened_raw },
 	{ "a_short_stack_posts_only_what_arrived", a_short_stack_posts_only_what_arrived },
 	{ "touch_functions_tokened_with_glove_bit", touch_functions_tokened_with_glove_bit },
+	{ "wetmode_and_charger_tokened", wetmode_and_charger_tokened },
 	{ "doubletap_wakeup_report_tokened_not_posted", doubletap_wakeup_report_tokened_not_posted },
 	{ "unknown_gesture_type_tokened_not_posted", unknown_gesture_type_tokened_not_posted },
 	{ "a_truncated_wakeup_stack_posts_nothing", a_truncated_wakeup_stack_posts_nothing },
