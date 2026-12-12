@@ -95,6 +95,8 @@ static uint64_t loader_l1[512] __attribute__((aligned(4096)));
 static uint64_t loader_l2[512] __attribute__((aligned(4096)));
 
 static uint32_t loader_log_ring_at;      /* where the next character goes in the ring */
+static uint64_t loader_log_total;        /* every character ever put (the drain reader's clock) */
+static uint64_t loader_log_read_at;      /* loader_log_drain's cursor, in total characters */
 static bool     loader_log_wrapped;
 static bool     loader_log_linear;       /* the pieces have been put in order: only appending from now on */
 static char     loader_log_scratch[LOADER_LOG_RING];
@@ -330,9 +332,77 @@ loader_log_line(const char *line)
 	__builtin_arm_wsr64("DAIF", daif);
 }
 
+/*
+ * Copy up to maxlen not-yet-drained log characters (oldest first) into dst
+ * and return how many: the read side of the log ring, for a board driver
+ * mirroring the kernel log somewhere the loader cannot follow (a USB
+ * serial gadget). Sequence space is loader_log_total: below
+ * LOADER_LOG_HEAD characters live in the linear head, above it in the
+ * ring; a cursor the ring has lapped is advanced to the oldest surviving
+ * character (the gap is the reader's to count, not recover). 0 once the
+ * log is linearized for return. Locking and DAIF mirror loader_log_putc.
+ */
+uint32_t
+loader_log_drain(char *dst, uint32_t maxlen)
+{
+	uint64_t daif, avail, oldest, off;
+	uint32_t n, run;
+	bool locked;
+
+	if (maxlen == 0) {
+		return 0;
+	}
+	daif = __builtin_arm_rsr64("DAIF");
+	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
+	locked = loader_log_lock_take();
+	if (loader_log_linear) {
+		n = 0;
+		goto out;
+	}
+	avail = loader_log_total - loader_log_read_at;
+	if (avail == 0) {
+		n = 0;
+		goto out;
+	}
+	if (loader_log_read_at >= LOADER_LOG_HEAD &&
+	    loader_log_total > LOADER_LOG_HEAD + LOADER_LOG_RING) {
+		oldest = loader_log_total - LOADER_LOG_RING;
+		if (loader_log_read_at < oldest) {
+			loader_log_read_at = oldest;
+			avail = loader_log_total - loader_log_read_at;
+		}
+	}
+	if (loader_log_read_at < LOADER_LOG_HEAD) {
+		off = loader_log_read_at;
+		run = LOADER_LOG_HEAD - (uint32_t)off;
+	} else {
+		off = LOADER_LOG_HEAD +
+		    (loader_log_read_at - LOADER_LOG_HEAD) % LOADER_LOG_RING;
+		run = LOADER_LOG_RING - (uint32_t)(off - LOADER_LOG_HEAD);
+	}
+	n = (uint32_t)avail;
+	if (n > maxlen) {
+		n = maxlen;
+	}
+	if (n > run) {
+		n = run;
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		dst[i] = loader_log[off + i];
+	}
+	loader_log_read_at += n;
+out:
+	if (locked) {
+		os_atomic_store(&loader_log_lock, 0, release);
+	}
+	__builtin_arm_wsr64("DAIF", daif);
+	return n;
+}
+
 static void
 loader_log_put_locked(char c)
 {
+	loader_log_total++;
 	if (!loader_log_linear && !loader_keep_replaying) {
 		loader_keep_char(c);
 	}
