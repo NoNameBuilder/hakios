@@ -149,6 +149,12 @@
 		//                              // (the sound card's dai-tdm node: qcom,msm-dai-tdm-pri-rx is 0, ...-tert-rx 2)
 	// };
 
+	// The WSA speaker amplifiers, for the feature "speaker-wsa88xx": wsa881x parts on the WSA macro's
+	// SoundWire master, each with its own shutdown pin (high: the amplifier runs).
+	// speaker-wsa {
+		// shutdown = <0 0>;           // the two amplifiers' shutdown pins, in order
+	// };
+
 	// The cameras, for the feature "camera-sm7325": the sensors on an SM7325's camera blocks, their
 	// supplies from a PM8008's regulators. Each sensor is one sensor@N { } table, in the order Darwin's
 	// side numbers them; Android's device tree has each as a qcom,cam-sensor node (cam-sensorN).

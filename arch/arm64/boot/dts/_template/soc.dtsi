@@ -137,6 +137,14 @@
 		swr-tx-pins = <0 1 2 14>;       // the TX SoundWire master's pins among them, its clock first, then its data
 		                                // lines (the lpi_pinctrl groups the swr-mstr node's pinctrl names)
 		swr-tx-slew = <0 2 4 6>;        // each pin's field in that slew register (the vendor's pinctrl-lpi.c)
+		// Optional, for the feature "speaker-wsa88xx" (the WSA amplifiers on their own SoundWire master):
+		// rx-macro = <0x...>;         // the playback codec macro (qcom,rx-macro on sm6150)
+		// wsa-macro = <0x...>;        // the amplifiers' codec macro (qcom,wsa-macro on sm6150)
+		// wsa-swr = <0x...>;          // the WSA SoundWire master (qcom,swr-mstr): its reg (sm6150: 0x62f10000)
+		// wsa-swr-hctl = <0x...>;     // optional: its qcom,swrm-hctl-reg; absent on sm6150 (SoundWire v1.5.1,
+		//                             // the HCTL gate is v1.6 and up), so sound=2 skips it when 0 here
+		// swr-wsa-pins = <0 0>;       // the WSA SoundWire master's TLMM pins, clock then data (sm6150: 49, 50)
+		// swr-wsa-function = <0 0>;   // ... each one's mux number (pinctrl-XXX.c PINGROUP position; sm7150 wsa: 3, 3)
 	};
 
 	// The way to the SoC's other processors, for the features "adsp" and "wifi-wcn6750".

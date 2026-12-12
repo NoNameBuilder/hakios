@@ -1201,15 +1201,23 @@ hakios_speaker_init(void)
  *              macro/master addresses said (nothing is written to any pin or block)
  *   sound=2    ... and the master started and asked who is on its bus: the shutdown pins driven high
  *              (as the stock tree's active state has them), the SoundWire pins to the profile's
- *              functions, the master on as in mic.c, every enumerated device's ID said; then the
- *              master off and every pin as it was found
+ *              functions, the master on as in mic.c, every enumerated device's ID said and matched
+ *              against the wsa881x slave IDs below; then the master off and every pin as it was found
  *
- * ponytail: probe + enumerate only. No WSA-slave register tables, port programming or RX/WSA-macro
- * clock sequence are sourced for any phone yet (the stock tree names the macros and pins but carries
- * no swr0 register base, no pin-function numbers and no slave IDs), so sound=2 refuses, with a line
- * saying so, until the SoC file gives wsa-swr, wsa-swr-hctl and swr-wsa-function; and it assumes the
- * LPASS macro clocks the boot chain or the DSP left running, as mic.c's votes are not repeated here.
- * Add the macro clock sequence and the slave programming when a phone's values are measured.
+ * Sourced on disk (linux-mainline + linux-android trees): swr0's base is 0x62f10000 (mainline
+ * sm7150.dtsi soundwire@62f10000; downstream sm6150-audio-overlay.dtsi swrm-io-base), its pins are
+ * TLMM gpio49/50 at mux 3 each (pinctrl-sm7150.c PINGROUP index, sm7150's; the profile still says
+ * them per SoC), and its slaves are wsa881x: downstream regs 0x20170211/12 and 0x21170213/14
+ * (sm6150-audio-overlay.dtsi), mainline SDW_SLAVE_ENTRY(0x0217, 0x2010/0x2110) in wsa881x.c.
+ * The master's HCTL register is an optional downstream prop (qcom,swrm-hctl-reg) absent from the
+ * sm6150 tree, and the bit-1 gate is only for SoundWire >= 1.6 (downstream swr-mstr-ctrl.c);
+ * swr0 is v1.5.1, so a profile without wsa-swr-hctl skips the gate and says so.
+ *
+ * ponytail: probe + enumerate only, still. The wsa881x register/port programming is sourced
+ * (mainline wsa881x.c) but rides a stream's clock/port preparation this probe does not do, and
+ * the RX/WSA macro clocks (mainline wsamacro clocks: mclk, npl, macro vote, dcodec vote, fsgen)
+ * are voted through the DSP as mic.c votes its TX clocks; that plumbing is not repeated here, so
+ * sound=2 assumes the boot chain or the DSP left them running. Add both with the playback path.
  */
 
 #define WSA_SWRM_COMP_CFG               0x0004
@@ -1289,13 +1297,17 @@ wsa_master_on(void)
 	uint32_t ssp = WSA_BUS_HZ * 2 / (WSA_ROWS * WSA_COLUMNS * WSA_FRAME_SYNC_HZ), cfg;
 	bool linked = false;
 
-	if (wsa_hctl_block.base == 0) {
-		wsa_hctl_block.base = ml_io_map(wsa_hctl_block.phys, wsa_hctl_block.size);
-	}
-	wsa_found_hctl = rd(wsa_hctl_block.base + WSA_HCTL_OFF);
 	wsa_master_taken = true;
-	if (!wsa_put(&wsa_hctl_block, "HCTL: bit 1 cleared", WSA_HCTL_OFF, wsa_found_hctl & ~2u, 0x3)) {
-		return false;
+	if (wsa_hctl_block.phys != 0) {
+		if (wsa_hctl_block.base == 0) {
+			wsa_hctl_block.base = ml_io_map(wsa_hctl_block.phys, wsa_hctl_block.size);
+		}
+		wsa_found_hctl = rd(wsa_hctl_block.base + WSA_HCTL_OFF);
+		if (!wsa_put(&wsa_hctl_block, "HCTL: bit 1 cleared", WSA_HCTL_OFF, wsa_found_hctl & ~2u, 0x3)) {
+			return false;
+		}
+	} else {
+		say("speaker-wsa: no wsa-swr-hctl in lpass { }: the HCTL gate is skipped (swr0 is SoundWire v1.5.1; the gate is v1.6 and up)\n");
 	}
 	spin_us(505);
 	if (!wsa_put(&wsa_swr_block, "COMP_SW_RESET", WSA_SWRM_COMP_SW_RESET, 1, 0) ||
@@ -1343,7 +1355,9 @@ wsa_master_off(void)
 	(void)wsa_put(&wsa_swr_block, "INTERRUPT_EN: none", WSA_SWRM_INTERRUPT_EN, 0, 0);
 	(void)wsa_put(&wsa_swr_block, "CPU1_INTERRUPT_EN: none", WSA_SWRM_CPU1_INTERRUPT_EN, 0, 0);
 	(void)wsa_put(&wsa_swr_block, "COMP_SW_RESET", WSA_SWRM_COMP_SW_RESET, 1, 0);
-	(void)wsa_put(&wsa_hctl_block, "HCTL, as it was found", WSA_HCTL_OFF, wsa_found_hctl, 0x3);
+	if (wsa_hctl_block.phys != 0) {
+		(void)wsa_put(&wsa_hctl_block, "HCTL, as it was found", WSA_HCTL_OFF, wsa_found_hctl, 0x3);
+	}
 	wsa_master_taken = false;
 }
 
@@ -1373,8 +1387,37 @@ wsa_swr_read(uint8_t device, uint16_t reg, uint8_t *value)
 	return false;
 }
 
-/* who is on the bus: every enumerated device's ID said. The amplifiers' own IDs are not known for
- * any board yet, so any nonzero ID counts; a count of 0 after the wait is the token that says none came. */
+/* the wsa881x slaves by their enumerator IDs, as the downstream tree's reg values: the low word
+ * (SLAVE_DEV_ID_1) carries part-high, the manufacturer and a per-slave last byte; the byte above
+ * it (SLAVE_DEV_ID_2's low byte) is the part's low byte (0x10 for both parts). Mainline wsa881x.c
+ * matches mfg 0x0217 with parts 0x2010 and 0x2110 (SDW_SLAVE_ENTRY); downstream lists four regs,
+ * two per part (sm6150-audio-overlay.dtsi). */
+static const struct {
+	uint32_t id1;
+	const char *name;
+} wsa881x_ids[] = {
+	{ 0x20170211, "wsa881x part 0x2010, first" },
+	{ 0x20170212, "wsa881x part 0x2010, second" },
+	{ 0x21170213, "wsa881x part 0x2110, first" },
+	{ 0x21170214, "wsa881x part 0x2110, second" },
+};
+
+static const char *
+wsa881x_name(uint64_t id)
+{
+	if (((id >> 32) & 0xff) != 0x10) {
+		return NULL;
+	}
+	for (unsigned i = 0; i < sizeof(wsa881x_ids) / sizeof(wsa881x_ids[0]); i++) {
+		if ((uint32_t)id == wsa881x_ids[i].id1) {
+			return wsa881x_ids[i].name;
+		}
+	}
+	return NULL;
+}
+
+/* who is on the bus: every enumerated device's ID said, wsa881x ones named. The return is the
+ * wsa881x count; 0 after the wait is the token that says none of the amplifiers answered. */
 static unsigned
 wsa_enumerate(void)
 {
@@ -1396,6 +1439,8 @@ wsa_enumerate(void)
 		sleep_ms(1);
 	}
 	found = 0;
+	unsigned matched = 0;
+
 	for (uint8_t d = 1; d <= 11; d++) {
 		uint64_t id = (uint64_t)wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_2(d)) << 32 |
 		    wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_1(d));
@@ -1403,17 +1448,26 @@ wsa_enumerate(void)
 
 		if ((id & 0xffffffffffffull) != 0) {
 			uint8_t scp_id = 0;
+			const char *amp = wsa881x_name(id);
 
-			say("speaker-wsa:   device %u: ID %#llx, status %u\n", d, id & 0xffffffffffffull, status);
+			say("speaker-wsa:   device %u: ID %#llx (part %02x%02x, mfg %02x%02x, last %02x), status %u%s%s\n", d,
+			    id & 0xffffffffffffull, (unsigned)((id >> 24) & 0xff), (unsigned)((id >> 32) & 0xff),
+			    (unsigned)((id >> 16) & 0xff), (unsigned)((id >> 8) & 0xff), (unsigned)(id & 0xff), status,
+			    amp == NULL ? "" : ": ", amp == NULL ? "not a wsa881x" : amp);
+			if (amp != NULL) {
+				/* mainline wsa881x_pconfig: the four sink ports it declares (not read back here) */
+				say("speaker-wsa:   device %u: wsa881x sink ports 1-4: DAC ch 0x1, COMP 0xf, BOOST 0x3, VI-sense 0x3\n", d);
+				matched++;
+			}
 			if (wsa_swr_read(d, 0x0050, &scp_id)) {   /* the SoundWire SCP DEVICE_ID_0, as mic.c reads it */
 				say("speaker-wsa:   device %u: SCP DEVICE_ID_0 (0x50) = %#x\n", d, scp_id);
 			}
 			found++;
 		}
 	}
-	say("speaker-wsa: %u SoundWire device(s) enumerated on swr0 after %u ms (slave status %#x)\n", found, waited,
-	    wsa_swr_rd(WSA_SWRM_MCP_SLV_STATUS));
-	return found;
+	say("speaker-wsa: %u SoundWire device(s) enumerated on swr0 after %u ms, %u of them wsa881x amplifiers (slave status %#x)\n",
+	    found, waited, matched, wsa_swr_rd(WSA_SWRM_MCP_SLV_STATUS));
+	return matched;
 }
 
 /* the four pins, in order: the SoundWire clock and data (the SoC file's), then the two shutdowns (the board's) */
@@ -1483,8 +1537,8 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 	    b->lpass.rx_macro, b->lpass.wsa_macro, b->lpass.wsa_swr, b->lpass.wsa_swr_hctl);
 	if (wsa_level < 2) {
 		say("speaker-wsa: look only (sound=1): no pin and no register written\n");
-	} else if (b->lpass.wsa_swr == 0 || b->lpass.wsa_swr_hctl == 0) {
-		say("speaker-wsa: no wsa-swr/wsa-swr-hctl in lpass { }: the master is not touched\n");
+	} else if (b->lpass.wsa_swr == 0) {
+		say("speaker-wsa: no wsa-swr in lpass { }: the master is not touched\n");
 	} else if (b->lpass.swr_wsa_function[0] == 0 || b->lpass.swr_wsa_function[1] == 0) {
 		say("speaker-wsa: the WSA SoundWire pins' functions are not measured (swr-wsa-function): the master is not touched\n");
 	} else {
