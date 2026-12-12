@@ -194,6 +194,12 @@ config VIBRATOR
 	help
 	  A PMIC's vibrator LDO as a motor burst at the board's voltage (board/vibrator.c, vibrator=).
 
+config NFC
+	bool "The NFC controller on SE2's I2C"
+	default y
+	help
+	  The PN547-family NFC controller probed on two borrowed pins (board/nfc.c, nfc=).
+
 endmenu
 
 menu "Parts of particular chips and phones"

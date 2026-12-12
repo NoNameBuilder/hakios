@@ -125,6 +125,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/board/imu.c	standard
 +bsd/dev/board/torch.c	standard
 +bsd/dev/board/vibrator.c	standard
++bsd/dev/board/nfc.c	standard
 +bsd/dev/board/board.c	standard
 +bsd/dev/board/backlight.c	standard
 +bsd/dev/board/lcdb.c	standard

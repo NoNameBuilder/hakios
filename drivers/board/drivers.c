@@ -27,6 +27,7 @@
 
 extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
+extern void hakios_nfc_init(void);
 extern void hakios_scmi_perf_init(void);
 extern void hakios_prof_start(void);            /* osfmk/arm64/prof.c */
 extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
@@ -179,6 +180,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_BT_WCN6750) {
 		hakios_bt_wcn6750_init();  /* boot-arg bt=N: a WCN6750 wired as redwood's, for bluetoothd */
+	}
+	if (CONFIG_NFC) {
+		hakios_nfc_init();  /* boot-arg nfc=1: the NFC controller probed */
 	}
 
 	/* storage that is not the phone's own */

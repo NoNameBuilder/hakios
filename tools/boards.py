@@ -132,6 +132,9 @@ SOC_SCHEMA = {
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
                 'domains': ([int], False), 'domain_cores': ([int], True)},
+    'nfc': {'scl': (int, True), 'sda': (int, True), 'irq': (int, True), 'ven': (int, True),
+            'firm': (int, True), 'clkreq': (int, True), 'esepwr': (int, True), 'pvdd': (int, True),
+            'address': (int, True)},
 }
 # a camera sensor's supply: a regulator of the sensors' PMIC at a set point (a PM8008's LDO1 to LDO7: it has no more;
 # an S2MPB03's LDO1 to LDO7, kind 3: board/s2mpb03.c), or one that a pin of the SoC switches
@@ -647,6 +650,13 @@ def load_soc(path, problems):
                 any(not 0 <= pin < 16 for pin in pins) or any(not 0 <= bit <= 30 or bit & 1 for bit in slew):
             problems.add(f'{shown(path)} [lpass]', 'swr_tx_pins are the TX SoundWire\'s clock and data pins of the LPASS '
                          '(two to four, 0 to 15), swr_tx_slew each one\'s field in the slew register (an even bit, 0 to 30)')
+    nfc = data.get('nfc')
+    if isinstance(nfc, dict):
+        pins = [nfc.get(k) for k in ('scl', 'sda', 'irq', 'ven', 'firm', 'clkreq', 'esepwr', 'pvdd')]
+        if all(isinstance(pin, int) for pin in pins) and (len(set(pins)) != len(pins) or
+                any(not 0 <= pin <= 255 for pin in pins) or not 0x08 <= nfc.get('address', 0) <= 0x77):
+            problems.add(f'{shown(path)} [nfc]', 'scl, sda, irq, ven, firm, clkreq, esepwr and pvdd are the NFC '
+                             'controller\'s eight distinct TLMM pins, 0 to 255, and address its 7-bit I2C address, 0x08 to 0x77')
     if isinstance(lpass, dict) and isinstance(lpass.get('tx_swr_hctl'), int) and lpass['tx_swr_hctl'] & 3:
         problems.add(f'{shown(path)} [lpass]', 'tx_swr_hctl is a register: its address is a multiple of 4')
     rpmh = data.get('rpmh')

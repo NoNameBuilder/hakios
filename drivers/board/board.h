@@ -343,6 +343,13 @@ struct hakios_board {
 		uint32_t serial_engine, wrapper;
 	} bt_wcn6750;
 
+	/* The NFC controller (soc: nfc { }): SE2's I2C pins, borrowed by hand for a probe
+	 * (board/nfc.c), and its control pins; address is the nq node's reg (0x28), the probe also
+	 * tries the pn547 node's 0x2b */
+	struct {
+		uint8_t scl, sda, irq, ven, firm, clkreq, esepwr, pvdd, address;
+	} nfc;
+
 	/* the speaker's two amplifiers (board: speaker { }): the I2C bus they share and what tells them apart */
 	struct {
 		uint8_t sda, scl;               /* the bus's two lines, pins of the SoC */
