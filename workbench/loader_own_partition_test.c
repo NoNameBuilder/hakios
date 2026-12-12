@@ -87,6 +87,8 @@ asked(void)
 /* one thing off: no, and why; put right again: yes */
 #define OFF(change, undo, why) do { change; CHECK(asked() == 0 && strstr(said, "no write will be served") != NULL, "%s: %s", why, said); \
 	undo; CHECK(asked() == 1, "(and right again it is the partition)"); } while (0)
+#define OFF_SILENT(change, undo, why) do { change; CHECK(asked() == 0 && said[0] == 0, "%s: %s", why, said); \
+	undo; CHECK(asked() == 1, "(and right again it is the partition)"); } while (0)
 
 /* ---- scenarios ---------------------------------------------------------------------------------- */
 
@@ -120,10 +122,10 @@ one_thing_off(void)
 	OFF(info.type_guid.d[7] ^= 1, info.type_guid.d[7] ^= 1, "the last byte of its type GUID");
 	OFF(info.type_guid.a ^= 0x80000000u, info.type_guid.a ^= 0x80000000u, "the first bit of its type GUID");
 	OFF(info.unique_guid.c ^= 1, info.unique_guid.c ^= 1, "its unique GUID");
-	OFF(info.start_lba++, info.start_lba--, "it begins a block later");
-	OFF(info.start_lba--, info.start_lba++, "it begins a block earlier");
-	OFF(info.end_lba++, info.end_lba--, "it ends a block later");
-	OFF(info.end_lba--, info.end_lba++, "it ends a block earlier");
+	OFF_SILENT(info.start_lba++, info.start_lba--, "it begins a block later");
+	OFF_SILENT(info.start_lba--, info.start_lba++, "it begins a block earlier");
+	OFF_SILENT(info.end_lba++, info.end_lba--, "it ends a block later");
+	OFF_SILENT(info.end_lba--, info.end_lba++, "it ends a block earlier");
 	OFF(part.unit = 1, part.unit = 0, "it is on the second logical unit");
 	OFF(part.unit = 0xffff, part.unit = 0, "its logical unit is not known");
 	OFF(part.block_size = 512, part.block_size = 4096, "its blocks are of another size");
@@ -132,19 +134,22 @@ one_thing_off(void)
 	OFF(media.read_only = 1, media.read_only = 0, "the firmware gives it out read only");
 }
 
-/* a partition of another name is not asked about at all: nothing is said of it */
+/* the GPT name is never consulted: at the port's own place any name (or none) is it, said
+ * with its name; off that place nothing is asked about at all: nothing is said */
 static void
 another_name(void)
 {
-	static const char *const names[] = { "darwin2", "darwi", "Darwin", "", "xdarwin", "userdat", "userdata2" };
+	static const char *const names[] = { "darwin2", "darwi", "Darwin", "", "xdarwin", "userdat", "userdata2", "data" };
 
 	PLAT = &platform_phone_video;
 	the_boards_own();
 	for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		memset(part.name, 0, sizeof(part.name));
 		strcpy(part.name, names[i]);
-		CHECK(asked() == 0 && said[0] == 0, "\"%s\" is not it, and nothing is said: %s", names[i], said);
+		CHECK(asked() == 1, "\"%s\" at the port's own place is it: %s", names[i], said);
+		CHECK(strcmp(names[i], "darwin") == 0 || strstr(said, "partition named") != NULL, "\"%s\" is said accepted under its own name: %s", names[i], said);
 	}
+	OFF_SILENT(info.start_lba++, info.start_lba--, "a block later, whatever it is called");
 }
 
 /* the stock GPT name: a partition named userdata with everything else the port's own is it,
@@ -158,7 +163,7 @@ userdata_named(void)
 	strcpy(part.name, "userdata");
 	CHECK(asked() == 1 && strstr(said, "darwin partition named userdata accepted") != NULL, "accepted as darwin: %s", said);
 	OFF(info.unique_guid.c ^= 1, info.unique_guid.c ^= 1, "its unique GUID, named userdata");
-	OFF(info.start_lba++, info.start_lba--, "a block later, named userdata");
+	OFF_SILENT(info.start_lba++, info.start_lba--, "a block later, named userdata");
 }
 
 /*

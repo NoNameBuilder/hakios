@@ -1414,9 +1414,9 @@ ufs_check(void *arg, __unused wait_result_t wr)
 }
 
 /* The port's own partition, by identity: on the first logical unit, beginning and sized as the
- * board file's storage { } says, in 4096-byte blocks. Its GPT name may be the stock userdata
- * (the name is never changed on the phone) or darwin; both are published under the canonical
- * darwin names, and every write gate below keeps its identity checks on top of this. */
+ * board file's storage { } says, in 4096-byte blocks. The GPT name is never consulted -- the
+ * entry keeps its stock name (userdata) on the phone -- and it is published under the canonical
+ * darwin names; every write gate below keeps its identity checks on top of this. */
 static bool
 ufs_is_own_name(const char *name)
 {
@@ -1436,7 +1436,7 @@ static uint32_t
 ufs_own_entry(void)
 {
 	for (uint32_t i = 0; i < ufs_parts; i++) {
-		if (ufs_at_own_place(i) && ufs_is_own_name((const char *)ufs_page->part[i].name)) {
+		if (ufs_at_own_place(i)) {
 			return i;
 		}
 	}
@@ -1459,7 +1459,7 @@ ufs_bench(__unused void *arg, __unused wait_result_t wr)
 	uint64_t base = 0;
 
 	for (uint32_t i = 0; i < ufs_parts; i++) {
-		if (ufs_is_own_name((const char *)ufs_page->part[i].name) || ufs_at_own_place(i)) {
+		if (ufs_at_own_place(i)) {
 			part = i;
 		}
 	}
@@ -1534,7 +1534,7 @@ hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint6
 		return ENXIO;
 	}
 	part = ufs_entry(name);
-	if (part == BLOCK_MAX_PARTS && strcmp(name, "darwin") == 0) {
+	if (part == BLOCK_MAX_PARTS && ufs_is_own_name(name)) {
 		part = ufs_own_entry();
 	}
 	for (const char *slot = "_a"; part == BLOCK_MAX_PARTS && slot[0] != 0; slot = slot[1] == 'a' ? "_b" : "") {
@@ -1994,10 +1994,11 @@ hakios_ufs_init(void)
 			continue;               /* the units are for this kernel's own driver to be checked against */
 		}
 		{
-			const char *shown = ufs_at_own_place(i) && ufs_is_own_name((const char *)ufs_page->part[i].name) ? "darwin" : (const char *)ufs_page->part[i].name;
+			const char *shown = ufs_at_own_place(i) ? "darwin" : (const char *)ufs_page->part[i].name;
 
-			if (ufs_at_own_place(i) && strcmp((const char *)ufs_page->part[i].name, "userdata") == 0) {
-				printf("ufs: darwin partition named userdata accepted (LBA %llu..%llu of unit %u): published as /dev/ufs_darwin and /dev/rufs_darwin\n",
+			if (ufs_at_own_place(i) && strcmp((const char *)ufs_page->part[i].name, "darwin") != 0) {
+				printf("ufs: darwin partition named %s accepted (LBA %llu..%llu of unit %u): published as /dev/ufs_darwin and /dev/rufs_darwin\n",
+					(const char *)ufs_page->part[i].name,
 					(unsigned long long)ufs_page->part[i].start_lba,
 					(unsigned long long)(ufs_page->part[i].start_lba + ufs_page->part[i].blocks - 1), ufs_page->part[i].unit);
 			}
@@ -2020,14 +2021,14 @@ hakios_ufs_init(void)
 			printf("ufs: no node for %s\n", name);
 			continue;
 		}
-		snprintf(name, sizeof(name), "rufs_%s", ufs_at_own_place(i) && ufs_is_own_name((const char *)ufs_page->part[i].name) ? "darwin" : (const char *)ufs_page->part[i].name);
+		snprintf(name, sizeof(name), "rufs_%s", ufs_at_own_place(i) ? "darwin" : (const char *)ufs_page->part[i].name);
 		(void)devfs_make_node(makedev(ufs_cmajor, i), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "%s", name);
 		made++;
 	}
 	ufs_ready = true;
 	/* darwin, iOS's whole storage, as IOKit's disk0 (iokit/Kernel/BoardMedia.cpp: MobileGestalt's disk capacity) */
 	for (uint32_t i = 0; i < ufs_parts; i++) {
-		if (!(ufs_page->part[i].flags & BLOCK_PART_UNIT) && (strncmp((const char *)ufs_page->part[i].name, "darwin", 7) == 0 || ufs_at_own_place(i))) {
+		if (!(ufs_page->part[i].flags & BLOCK_PART_UNIT) && ufs_at_own_place(i)) {
 			(void)hakios_media_publish("disk0", ufs_page->part[i].blocks * ufs_page->part[i].block_size,
 			    ufs_page->part[i].block_size, ufs_bmajor, (int)i);
 			break;
@@ -2057,7 +2058,7 @@ hakios_ufs_init(void)
 		for (uint32_t i = 0; offered != 0 && i < ufs_parts; i++) {
 			const char *why = NULL;
 
-			if (!ufs_is_own_name((const char *)ufs_page->part[i].name)) {
+			if (!ufs_at_own_place(i)) {
 				continue;
 			}
 			if (i != offered - 1) {
