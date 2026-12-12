@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.hakios.wifiapply</string>
+	<!-- boot auto-apply for the WCN3990: wifi wait polls /dev/hakios-wifi until the
+	     driver's DHCP binds, then puts ip/mask on en0 + the default route (src/wifi.c);
+	     without the radio (or no profile) it exits silently after its bounded wait.
+	     Separate from wifi.plist, which is the lx ath11k path's net_test job. -->
+	<key>ProgramArguments</key>
+	<array>
+		<string>/hakios/bin/wifi</string>
+		<string>--wait</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/var/log/com.hakios.wifiapply.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/com.hakios.wifiapply.log</string>
+</dict>
+</plist>

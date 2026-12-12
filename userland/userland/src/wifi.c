@@ -1,10 +1,13 @@
 /*
  * wifi: the WCN3990's state as the kernel driver sees it (/dev/hakios-wifi,
  * board/wifi3990.c), printed; with --apply, the bound lease put on en0 by
- * hand (the kernel's own DHCP bound it driver-side; nothing here connects
- * them at boot -- that is a later step).
+ * hand (the kernel's own DHCP bound it driver-side; --wait, run by the
+ * boot job launchd/wifiapply.plist, connects them at boot).
  *
- * usage: wifi [--apply]
+ * usage: wifi [--apply|--wait]
+ * --wait polls the node (bounded 120 s, silent exit 1 with no radio or
+ * profile) until the lease is bound, then applies: the boot job
+ * (launchd/wifiapply.plist) runs it at load.
  *
  * Exit codes: 0 state printed and bound (or applied); 1 no node (the radio
  * has not reached vdev-up, or there is no such radio); 2 the node is there
@@ -196,28 +199,19 @@ apply_route(const uint8_t *gw)
 }
 #endif
 
-int
-main(int argc, char **argv)
+/* -1 no node, -2 short read, 0 state in *st */
+static int
+read_state(struct hakios_wifi_state *st)
 {
-	struct hakios_wifi_state st;
-	unsigned char *p = (unsigned char *)&st;
+	unsigned char *p = (unsigned char *)st;
 	size_t have = 0;
-	int apply = 0, device;
+	int device = open("/dev/hakios-wifi", O_RDONLY);
 
-	setvbuf(stdout, NULL, _IONBF, 0);
-	if (argc == 2 && strcmp(argv[1], "--apply") == 0) {
-		apply = 1;
-	} else if (argc != 1) {
-		printf("usage: wifi [--apply]\n");
-		return 3;
-	}
-	device = open("/dev/hakios-wifi", O_RDONLY);
 	if (device < 0) {
-		printf("wifi: no /dev/hakios-wifi (%s)\n", strerror(errno));
-		return 1;
+		return -1;
 	}
-	while (have < sizeof(st)) {
-		ssize_t n = read(device, p + have, sizeof(st) - have);
+	while (have < sizeof(*st)) {
+		ssize_t n = read(device, p + have, sizeof(*st) - have);
 
 		if (n <= 0) {
 			break;
@@ -225,8 +219,55 @@ main(int argc, char **argv)
 		have += (size_t)n;
 	}
 	close(device);
-	if (have != sizeof(st)) {
-		printf("wifi: short read from /dev/hakios-wifi (%zu of %zu)\n", have, sizeof(st));
+	return have == sizeof(*st) ? 0 : -2;
+}
+
+static int
+apply_state(const struct hakios_wifi_state *st)
+{
+	if (apply_addr("en0", st->ip, st->mask) != 0 || apply_route(st->gw) != 0) {
+		printf("wifi: apply failed: %s\n", strerror(errno));
+		return 3;
+	}
+	printf("wifi: applied %u.%u.%u.%u via %u.%u.%u.%u\n", st->ip[0], st->ip[1],
+	    st->ip[2], st->ip[3], st->gw[0], st->gw[1], st->gw[2], st->gw[3]);
+	printf("wifi: dns %u.%u.%u.%u not applied (configd owns resolver config)\n", st->dns[0],
+	    st->dns[1], st->dns[2], st->dns[3]);
+	return 0;
+}
+
+int
+main(int argc, char **argv)
+{
+	struct hakios_wifi_state st;
+	int apply = 0, wait = 0, rc;
+
+	setvbuf(stdout, NULL, _IONBF, 0);
+	if (argc == 2 && strcmp(argv[1], "--apply") == 0) {
+		apply = 1;
+	} else if (argc == 2 && strcmp(argv[1], "--wait") == 0) {
+		wait = 1;
+	} else if (argc != 1) {
+		printf("usage: wifi [--apply|--wait]\n");
+		return 3;
+	}
+	if (wait) {	/* the boot job: poll until the driver binds, then apply */
+		for (unsigned tries = 0; tries < 240; tries++) {
+			if (read_state(&st) == 0 && (st.flags & WIFI_FLAG_BOUND)) {
+				print_state(&st);
+				return apply_state(&st);
+			}
+			usleep(500000);	/* node lands at vdev-up, lease after */
+		}
+		return 1;	/* no radio/profile in 120 s: silent skip */
+	}
+	rc = read_state(&st);
+	if (rc == -1) {
+		printf("wifi: no /dev/hakios-wifi (%s)\n", strerror(errno));
+		return 1;
+	}
+	if (rc != 0) {
+		printf("wifi: short read from /dev/hakios-wifi\n");
 		return 1;
 	}
 	print_state(&st);
@@ -237,13 +278,5 @@ main(int argc, char **argv)
 	if (!apply) {
 		return 0;
 	}
-	if (apply_addr("en0", st.ip, st.mask) != 0 || apply_route(st.gw) != 0) {
-		printf("wifi: apply failed: %s\n", strerror(errno));
-		return 3;
-	}
-	printf("wifi: applied ip/mask on en0, default via %u.%u.%u.%u (route RTM_ADD)\n", st.gw[0],
-	    st.gw[1], st.gw[2], st.gw[3]);
-	printf("wifi: dns %u.%u.%u.%u not applied (configd owns resolver config)\n", st.dns[0],
-	    st.dns[1], st.dns[2], st.dns[3]);
-	return 0;
+	return apply_state(&st);
 }

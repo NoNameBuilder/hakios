@@ -652,7 +652,7 @@ PY
 	# and not by what select-system.py extracted here (--root-volume; seven jobs turn on the difference,
 	# fairplayd among them).
 	# (launchd/JOB.plist, in the image as LaunchDaemons/LABEL.plist: the name launchd's own jobs have)
-	for job in demo wifi thermald; do cp launchd/$job.plist root/LaunchDaemons/com.hakios.$job.plist; done
+	for job in demo wifi wifiapply thermald; do cp launchd/$job.plist root/LaunchDaemons/com.hakios.$job.plist; done
 	VOLUME=""
 	[ -n "$FLASHBOOT" ] && [ -f $DARWIN_FW/rootfs.slt ] && VOLUME="--root-volume $DARWIN_FW/rootfs.slt"
 	[ -n "$DARWIN_JOBS" ] && OSLOG=${OSLOG-com.apple.backboardd} ./mkjobs.py ${REST:+--rest} $VOLUME $DARWIN_FW/rootfs root/LaunchDaemons $DARWIN_JOBS
