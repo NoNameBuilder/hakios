@@ -413,6 +413,24 @@ nfc_node(void)
 	return true;
 }
 
+/* CORE_INIT_RSP v1 fixed header (mainline nci_core_init_rsp_1, nci.h:330-334):
+ * status, nfcc_features le32, num_supported_rf_interfaces, then the interfaces
+ * and the rsp_2 tail. The feature word bits are the spec NfccFeatures
+ * (nci_packets.pdl:240-258, on disk in tmp/nfcfield2: bit0 discovery-frequency-
+ * config, bit4 active-communication-mode, bit17 switched-off-state, bit18
+ * switched-on-substates); mainline stores it whole (rsp.c:74) and branches on
+ * none of it. Parse only; the token is the caller in nci_look. */
+static bool
+nfc_init_feat(const uint8_t *frame, int length, unsigned *feat, unsigned *num_if)
+{
+	if (length < 9 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x01 || frame[2] < 6 || length < 3 + (int)frame[2]) {
+		return false;
+	}
+	*feat = frame[4] | (frame[5] << 8) | (frame[6] << 16) | ((unsigned)frame[7] << 24);
+	*num_if = frame[8];
+	return true;
+}
+
 /* nfc=2: CORE_RESET, then CORE_INIT or the reset notification, as Android's in-kernel check does
  * (nq-nci.c nfcc_hw_check :927-1060, get_nfcc_hw_info :816-925): ven 10 ms three ways round,
  * reset command 20 00 01 00 (keep-config), the irq-polled response, and the hw tail that check
@@ -428,7 +446,7 @@ nci_look(unsigned *slave_out)
 	static uint8_t frame[64];
 	bool taken;
 	unsigned slave = W->address, other = (W->address == 0x28 ? 0x2b : 0x28);
-	unsigned plen, total, manufact, nci_ver = 0;
+	unsigned plen, total, manufact, nci_ver = 0, feat = 0, num_if = 0;
 	int length;
 
 	bus.sda = W->sda;
@@ -488,6 +506,11 @@ nci_look(unsigned *slave_out)
 		}
 		total = 3 + frame[2];
 		manufact = total >= 5 ? frame[total - 5] : 0;
+		if (nfc_init_feat(frame, length, &feat, &num_if)) {
+			say("nfc: core ver %02x feat %08x ifaces %u\n", nci_ver, feat, num_if);
+		} else {
+			say("nfc: core ver %02x feat truncated (len %d): discovery continues\n", nci_ver, length);
+		}
 	} else {	/* NCI 2.x parts answer the reset with a notification instead */
 		if (!irq_ready()) {
 			say("nfc: NCI look: no reset notification within 90 ms\n");
@@ -504,15 +527,14 @@ nci_look(unsigned *slave_out)
 		total = 3 + frame[2];
 		manufact = length >= 7 ? frame[6] : 0;
 	}
-	if (total < 7 || total > (unsigned)length) {
-		say("nfc: NCI look: hw info tail missing (len %d)\n", length);
-		say_hex(frame, length);
-		return false;
-	}
 	*slave_out = slave;
-	say("nfc: NCI %02x mfr %02x chip %02x rom %02x fw %02x.%02x at %#x\n",
-	    nci_ver, manufact, frame[total - 4], frame[total - 3],
-	    frame[total - 2], frame[total - 1], slave);
+	if (total >= 7 && total <= (unsigned)length) {
+		say("nfc: NCI %02x mfr %02x chip %02x rom %02x fw %02x.%02x at %#x\n",
+			nci_ver, manufact, frame[total - 4], frame[total - 3],
+			frame[total - 2], frame[total - 1], slave);
+	} else {
+		say("nfc: NCI look: hw info tail missing (len %d): discovery continues\n", length);
+	}
 	say_hex(frame, length);
 	return true;
 }
