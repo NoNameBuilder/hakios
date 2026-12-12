@@ -351,6 +351,14 @@ struct hakios_board {
 		uint8_t scl, sda, irq, ven, firm, clkreq, esepwr, pvdd, address;
 	} nfc;
 
+	/* The grip sensor (soc: grip { }): an ABOV A96T3X6 SAR MCU on two borrowed I2C pins
+	 * (board/grip.c); its irq is a PMIC pin the probe does not read, so it is not carried */
+	struct {
+		uint8_t scl, sda, address;
+		const char *io_supply;          /* regulator by its name in RPMh's command database */
+		uint32_t io_mv;                 /* what the supply is asked for, in millivolts */
+	} grip;
+
 	/* the speaker's two amplifiers (board: speaker { }): the I2C bus they share and what tells them apart */
 	struct {
 		uint8_t sda, scl;               /* the bus's two lines, pins of the SoC */

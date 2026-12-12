@@ -137,6 +137,8 @@ SOC_SCHEMA = {
     'nfc': {'scl': (int, True), 'sda': (int, True), 'irq': (int, True), 'ven': (int, True),
             'firm': (int, True), 'clkreq': (int, True), 'esepwr': (int, True), 'pvdd': (int, True),
             'address': (int, True)},
+    'grip': {'scl': (int, True), 'sda': (int, True), 'address': (int, True),
+             'io_supply': (str, True), 'io_mv': (int, True)},
 }
 # a camera sensor's supply: a regulator of the sensors' PMIC at a set point (a PM8008's LDO1 to LDO7: it has no more;
 # an S2MPB03's LDO1 to LDO7, kind 3: board/s2mpb03.c), or one that a pin of the SoC switches
@@ -662,6 +664,15 @@ def load_soc(path, problems):
                 any(not 0 <= pin <= 255 for pin in pins) or not 0x08 <= nfc.get('address', 0) <= 0x77):
             problems.add(f'{shown(path)} [nfc]', 'scl, sda, irq, ven, firm, clkreq, esepwr and pvdd are the NFC '
                              'controller\'s eight distinct TLMM pins, 0 to 255, and address its 7-bit I2C address, 0x08 to 0x77')
+    grip = data.get('grip')
+    if isinstance(grip, dict):
+        pins = [grip.get(k) for k in ('scl', 'sda')]
+        if all(isinstance(pin, int) for pin in pins) and (len(set(pins)) != len(pins) or
+                any(not 0 <= pin <= 255 for pin in pins) or not 0x08 <= grip.get('address', 0) <= 0x77 or
+                not grip.get('io_supply') or not 0 < grip.get('io_mv', 0) <= 10000):
+            problems.add(f'{shown(path)} [grip]', 'scl and sda are the grip sensor\'s two distinct TLMM pins, 0 to 255, '
+                             'address its 7-bit I2C address, 0x08 to 0x77, io_supply its regulator\'s command-database '
+                             'name and io_mv what the supply is asked for, in millivolts')
     if isinstance(lpass, dict) and isinstance(lpass.get('tx_swr_hctl'), int) and lpass['tx_swr_hctl'] & 3:
         problems.add(f'{shown(path)} [lpass]', 'tx_swr_hctl is a register: its address is a multiple of 4')
     rpmh = data.get('rpmh')
@@ -1299,6 +1310,10 @@ def table_text(socs, boards):
                     fallback += f', .fallback_levels = {{ {rows} }}, .fallback_level_count = {{ {counts} }}'
             out.append(f'\t\t.rpmh = {{ .cmd_db = {rpmh["cmd_db"]:#010x}, .cmd_db_size = {rpmh["cmd_db_size"]:#x}, '
                        f'.rsc = {rpmh["rsc"]:#010x}, .tcs_offset = {rpmh["tcs_offset"]:#x}{fallback} }},')
+        grip = soc.get('grip')
+        if grip:
+            out.append(f'\t\t.grip = {{ .scl = {grip["scl"]}, .sda = {grip["sda"]}, .address = {grip["address"]:#04x}, '
+                       f'.io_supply = {c_string(grip["io_supply"])}, .io_mv = {grip["io_mv"]} }},')
         keys = board.get('buttons')
         if keys:
             names = ''.join(f', .{key} = {c_string(keys[key])}' for key in ('pon_name', 'volume_up_name') if key in keys)

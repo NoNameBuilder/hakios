@@ -207,6 +207,12 @@ config NFC
 	help
 	  The PN547-family NFC controller probed on two borrowed pins (board/nfc.c, nfc=).
 
+config GRIP
+	bool "The ABOV A96T3X6 grip sensor on borrowed I2C pins"
+	default y
+	help
+	  The grip (hand-presence SAR) MCU probed on two borrowed pins (board/grip.c, grip=).
+
 endmenu
 
 menu "Parts of particular chips and phones"
