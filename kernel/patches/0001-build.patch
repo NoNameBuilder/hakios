@@ -84,10 +84,10 @@ index a4d25040f..aad72993d 100644
  kern_debug.o_INCFLAGS += -I$(SRCROOT)/osfmk
  
 diff --git a/bsd/conf/files b/bsd/conf/files
-index 60d8aa614..8344dfbfe 100644
+index 60d8aa614..cc9fd6adc 100644
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -108,6 +108,72 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+@@ -108,6 +108,75 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
  
  bsd/dev/monotonic.c         optional config_cpu_counters
@@ -149,6 +149,9 @@ index 60d8aa614..8344dfbfe 100644
 +bsd/dev/board/qmi.c	standard
 +bsd/dev/board/wlfw.c	standard
 +bsd/dev/board/wifi3990.c	standard
++bsd/dev/board/dwc3.c	standard
++bsd/dev/board/sdhci.c	standard
++bsd/dev/board/typec.c	standard
 +bsd/dev/board/wifi3990_platform.c	standard
 +bsd/dev/board/mpss.c	standard
 +bsd/dev/board/ipa.c	standard
@@ -160,7 +163,7 @@ index 60d8aa614..8344dfbfe 100644
  
  bsd/libkern/crc32.c			standard
  bsd/libkern/random.c			standard
-@@ -155,6 +221,19 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+@@ -155,6 +224,19 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
@@ -180,7 +183,7 @@ index 60d8aa614..8344dfbfe 100644
  
  bsd/miscfs/routefs/routefs_ops.c	optional routefs
  
-@@ -380,6 +459,7 @@ bsd/security/audit/audit_syscalls.c		standard
+@@ -380,6 +462,7 @@ bsd/security/audit/audit_syscalls.c		standard
  bsd/security/audit/audit_worker.c		optional config_audit
  
  bsd/pthread/pthread_shims.c		standard
@@ -188,7 +191,7 @@ index 60d8aa614..8344dfbfe 100644
  bsd/pthread/pthread_priority.c		standard
  bsd/pthread/pthread_workqueue.c		standard
  
-@@ -403,6 +483,7 @@ bsd/kern/kern_debug.c			standard
+@@ -403,6 +486,7 @@ bsd/kern/kern_debug.c			standard
  bsd/kern/kern_symfile.c			standard
  bsd/kern/kern_descrip.c			standard
  bsd/kern/kern_guarded.c			standard
