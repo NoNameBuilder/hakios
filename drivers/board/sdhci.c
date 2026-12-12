@@ -5,6 +5,13 @@
  *            version and capability registers read and said. Nothing else:
  *            no card is initialised, no command is sent, no interrupt taken.
  *
+ * sdmmc=6    as sdmmc=5, plus a guarded write test: only a blank card
+ *            (no MBR signature, no EFI PART, sector 0 all zero) gets a
+ *            pattern written to sector 0, read back and compared, then
+ *            zeroed again. Any other card: refused, nothing written.
+ *            The write API itself (hakios_sdhci_write_sectors) is
+ *            general; blank-card policy lives in this probe path.
+ *
  * sdmmc=5    as sdmmc=4, plus: when the MBR carries a protective 0xee
  *            entry, LBA 1 is read and said as a GPT header (signature,
  *            revision, header size, my-LBA, entries-LBA/count/size,
@@ -76,9 +83,9 @@
  * version registers (sdhci.h).
  *
  * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
- * (block 0), =4 (MBR), =5 (GPT) or emmc=1 (the eMMC's identification)
- * asks for it, and every failure is
- * said and left there: the boot carries on.
+ * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1 (the eMMC's
+ * identification) asks for it, and every failure is said and left there:
+ * the boot carries on.
  * At sdmmc=2 a failed command halts the sequence and says so; nothing is
  * reported as identified that was not.
  */
@@ -173,6 +180,7 @@ static vm_offset_t tlmm;
 #define MMC_OCR_SECTOR_MODE	(1u << 30)	/* the (1 << 30) mmc_init_card() adds to its op-cond arg */
 #define MMC_RCA_EMMC		1u	/* card->rca = 1 for MMC (mmc.c, mmc_init_card) */
 #define SD_CMD17_READ_SINGLE	17	/* MMC_READ_SINGLE_BLOCK, R1 (mmc.h:53) */
+#define SD_CMD24_WRITE_SINGLE	24	/* MMC_WRITE_BLOCK, R1 (mmc.h:63) */
 #define SDHCI_BLOCK_SIZE_COUNT	0x04	/* BLOCK_SIZE (low) | BLOCK_COUNT (high) (sdhci.h:30,33) */
 #define SDHCI_MAKE_BLKSZ(dma, blksz) (((dma) << 12) | ((blksz) & 0xfffu))
 #define SDHCI_TRNS_BLK_CNT_EN	0x02u
@@ -180,6 +188,7 @@ static vm_offset_t tlmm;
 #define SDHCI_BUFFER_PORT	0x20	/* SDHCI_BUFFER, the data port (sdhci.h:78) */
 #define SDHCI_DATA_INHIBIT	0x00000002u
 #define SDHCI_DATA_AVAILABLE	0x00000800u
+#define SDHCI_SPACE_AVAILABLE	0x00000400u	/* buffer write-ready (sdhci.h:88) */
 #define SDHCI_INT_DATA_END	0x00000002u
 #define SD_BLOCK_LEN		512u
 #define SD_CMD41_APP_OP_COND	41	/* SD_APP_OP_COND, R3 */
@@ -473,6 +482,88 @@ sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
 }
 
 
+
+/* one single-block PIO write (CMD24) of buf to sector lba, the mirror of
+ * sdhc_read_sector() and of mainline's sdhci_write_block_pio()
+ * (drivers/mmc/host/sdhci.c:575-613): block size/count first (count 1,
+ * so no CMD12 stop is ever sent -- single-block, as on the read side),
+ * the command carries the data-present bit, the transfer mode is
+ * BLK_CNT_EN with the READ bit clear (sdhci_set_transfer_mode() sets
+ * SDHCI_TRNS_READ only for reads, :1490-1491), and each word is packed
+ * little-endian (bytes in memory order, as upstream packs scratch)
+ * and written to the data port only while PRESENT_STATE says space
+ * is available (sdhci_transfer_pio() polls SDHCI_SPACE_AVAILABLE for
+ * writes, :624-628; here per word). The argument is formed exactly as
+ * the read side forms it (CCS: sector address, SDSC: lba * len).
+ * Ends at the data-end interrupt; the error poll covers the data
+ * timeout/CRC bits (SDHCI_INT_DATA_TIMEOUT/CRC, sdhci.h:186-187,
+ * inside INT_ERROR_MASK). False on any error bit, timeout or
+ * unnameable lba; the caller halts. No DMA (the header). */
+static bool
+sdhc_write_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, const uint8_t *buf)
+{
+	uint32_t resp[4], status, word, arg;
+	unsigned w;
+
+	if (ccs) {
+		if (lba > 0xffffffffull) {
+			return false;
+		}
+		arg = (uint32_t)lba;
+	} else {
+		if (lba > 0xffffffffull / SD_BLOCK_LEN) {
+			return false;
+		}
+		arg = (uint32_t)(lba * SD_BLOCK_LEN);
+	}
+
+	wr(sdhc + SDHCI_BLOCK_SIZE_COUNT,
+	   SDHCI_MAKE_BLKSZ(0, SD_BLOCK_LEN) | (1u << 16));
+	for (w = 0; w <= 100000; w += 100) {
+		if (!(rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_DATA_INHIBIT)) {
+			break;
+		}
+		delay(100);
+	}
+	if (w > 100000) {
+		return false;
+	}
+	if (!sdhc_cmd(sdhc, SD_CMD24_WRITE_SINGLE, arg,
+		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA,
+		      SDHCI_TRNS_BLK_CNT_EN, resp)) {
+		return false;
+	}
+	for (unsigned off = 0; off < SD_BLOCK_LEN; off += 4) {
+		for (w = 0; w <= 100000; w += 100) {
+			status = rd(sdhc + SDHCI_INT_STATUS);
+			if (status & SDHCI_INT_ERROR_MASK) {
+				return false;
+			}
+			if (rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_SPACE_AVAILABLE) {
+				break;
+			}
+			delay(100);
+		}
+		if (w > 100000) {
+			return false;
+		}
+		word = (uint32_t)buf[off] | ((uint32_t)buf[off + 1] << 8) |
+		       ((uint32_t)buf[off + 2] << 16) | ((uint32_t)buf[off + 3] << 24);
+		wr(sdhc + SDHCI_BUFFER_PORT, word);
+	}
+	for (w = 0; w <= 100000; w += 100) {
+		status = rd(sdhc + SDHCI_INT_STATUS);
+		if (status & SDHCI_INT_ERROR_MASK) {
+			return false;
+		}
+		if (status & SDHCI_INT_DATA_END) {
+			return true;
+		}
+		delay(100);
+	}
+	return false;
+}
+
 /* what a successful identification (sdmmc>=2) leaves behind for the read
  * API: the mapped host, the card's RCA/CCS and its sector count from the
  * CSD decode. ready is the API's gate -- no identified card, no reads. */
@@ -522,6 +613,52 @@ hakios_sdhci_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf)
 				       buf + (uint64_t)i * SD_BLOCK_LEN)) {
 			say("sdmmc: halt: read sector %llu failed (INT_STATUS %#x): "
 			    "card power off, read API closed\n",
+			    lba + i, rd(sd_state.sdhc + SDHCI_INT_STATUS));
+			sdhc_power(sd_state.sdhc, false);
+			sd_state.ready = false;
+			return -1;
+		}
+	}
+	return 0;
+}
+
+
+/* write count sectors from buf at lba, CMD24 per sector (no CMD25/CMD12:
+ * the single-block loop is this driver's read choice too, sdhc_read_sector).
+ * The read API's contract mirrored: 0 on success, -1 said and refused for
+ * no identified card / bad argument / past-card-end / unnameable lba
+ * (card left powered on refusals; halted and closed on hardware failure).
+ * This API is general -- *which* sectors may be written is the caller's
+ * policy (an MSC WRITE(10) bounds-checks against hakios_sdhci_sector_count();
+ * the sdmmc=6 probe below writes only a blank card's sector 0). */
+int
+hakios_sdhci_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf)
+{
+	if (!sd_state.ready) {
+		say("sdmmc: write refused: no card identified (sdmmc>=2 first)\n");
+		return -1;
+	}
+	if (buf == NULL || count == 0) {
+		say("sdmmc: write refused: bad argument (buf %p, count %u)\n", buf, count);
+		return -1;
+	}
+	if (sd_state.sectors != 0 &&
+	    (lba >= sd_state.sectors || (uint64_t)count > sd_state.sectors - lba)) {
+		say("sdmmc: write refused: lba %llu count %u past card end (%u sectors)\n",
+		    lba, count, sd_state.sectors);
+		return -1;
+	}
+	if (sd_state.ccs ? (lba + count - 1 > 0xffffffffull) :
+	    (lba + count - 1 > 0xffffffffull / SD_BLOCK_LEN)) {
+		say("sdmmc: write refused: lba %llu count %u unnameable in a CMD24 argument\n",
+		    lba, count);
+		return -1;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		if (!sdhc_write_sector(sd_state.sdhc, lba + i, sd_state.ccs,
+					buf + (uint64_t)i * SD_BLOCK_LEN)) {
+			say("sdmmc: halt: write sector %llu failed (INT_STATUS %#x): "
+			    "card power off, read/write API closed\n",
 			    lba + i, rd(sd_state.sdhc + SDHCI_INT_STATUS));
 			sdhc_power(sd_state.sdhc, false);
 			sd_state.ready = false;
@@ -689,6 +826,92 @@ sdhc_gpt_say(uint8_t *buf)
  * are, because PIO needs no contiguity (SDMA is not programmed -- the
  * ponytail in the header) and 512 bytes is a needless stack guest */
 static uint8_t sd_block0[SD_BLOCK_LEN];
+
+/* the sdmmc=6 write-test's readback landing pad (the pattern stays in
+ * sd_block0 while this receives the card's answer) */
+static uint8_t sd_verify[SD_BLOCK_LEN];
+
+
+/* sdmmc=6: the only write this probe path ever issues, and only to a
+ * blank card: sector 0 all zero, no MBR signature, no EFI PART at LBA 1.
+ * Anything else is refused with nothing written. A blank card gets a
+ * known pattern in sector 0, a byte-for-byte readback comparison, and
+ * zeroes again -- sector 0 ends exactly as blank as it started, and no
+ * other sector is ever touched. (The general write API above has no
+ * such policy; this guard is the probe's, per the header.) False only
+ * when a read/write failed at the API (already halted and said). */
+static bool
+sdhc_write_test(void)
+{
+	static const char part_sig[] = "EFI PART";
+	uint32_t sig;
+	unsigned i;
+	bool efi;
+
+	if (hakios_sdhci_read_sectors(0, 1, sd_block0) != 0) {
+		return false;
+	}
+	sig = sd_block0[510] | ((uint32_t)sd_block0[511] << 8);
+	if (sig == 0x55aau) {
+		say("sdmmc: write-test refused, card not blank (MBR signature %#x)\n", sig);
+		return true;
+	}
+	for (i = 0; i < SD_BLOCK_LEN; i++) {
+		if (sd_block0[i] != 0) {
+			break;
+		}
+	}
+	if (i != SD_BLOCK_LEN) {
+		say("sdmmc: write-test refused, card not blank "
+		    "(sector 0 nonzero at byte %u: %#x)\n", i, sd_block0[i]);
+		return true;
+	}
+	if (hakios_sdhci_read_sectors(1, 1, sd_verify) != 0) {
+		return false;
+	}
+	efi = true;
+	for (i = 0; i < 8; i++) {
+		if (sd_verify[i] != (uint8_t)part_sig[i]) {
+			efi = false;
+			break;
+		}
+	}
+	if (efi) {
+		say("sdmmc: write-test refused, card not blank (EFI PART at LBA 1)\n");
+		return true;
+	}
+	for (i = 0; i < SD_BLOCK_LEN; i++) {
+		sd_block0[i] = (uint8_t)(0xa5u + i);
+	}
+	say("sdmmc: write-test: blank card confirmed; writing pattern to sector 0 "
+	    "(512 bytes, byte i = 0xA5+i)\n");
+	if (hakios_sdhci_write_sectors(0, 1, sd_block0) != 0) {
+		return false;
+	}
+	if (hakios_sdhci_read_sectors(0, 1, sd_verify) != 0) {
+		return false;
+	}
+	for (i = 0; i < SD_BLOCK_LEN; i++) {
+		if (sd_verify[i] != sd_block0[i]) {
+			break;
+		}
+	}
+	if (i == SD_BLOCK_LEN) {
+		say("sdmmc: write-test: readback match (sector 0, 512 bytes compared)\n");
+	} else {
+		say("sdmmc: write-test: readback MISMATCH at byte %u "
+		    "(wrote %#x, read %#x)\n", i, sd_block0[i], sd_verify[i]);
+	}
+	for (i = 0; i < SD_BLOCK_LEN; i++) {
+		sd_block0[i] = 0;
+	}
+	if (hakios_sdhci_write_sectors(0, 1, sd_block0) != 0) {
+		return false;
+	}
+	say("sdmmc: write-test: sector 0 zeroed again (card left blank); "
+	    "no other sector written\n");
+	return true;
+}
 
 /* sdmmc=2: identify the card, and stop there. The sequence is the SD
  * attach's in drivers/mmc/core/sd.c and sd_ops.c (mmc_go_idle,
@@ -897,7 +1120,11 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 				say("sdmmc: gpt: no protective 0xee entry: the MBR above is the whole parse\n");
 			}
 		}
-		say("sdmmc: block0 read done: one 512-byte PIO block; no writes issued\n");
+		if (level >= 6 && !sdhc_write_test()) {
+			return;	/* the API already said and halted */
+		}
+		say("sdmmc: block0 read done: one 512-byte PIO block%s\n",
+		    level >= 6 ? "; guarded write test above (sector 0 left blank)" : "; no writes issued");
 		return;
 	}
 	/* sdmmc=3: read block 0 by PIO and say what came back. The signature
