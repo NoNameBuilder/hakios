@@ -1292,6 +1292,15 @@ ce1_drain(void)
 					htc_ctx.htt_rx_ind++;
 				} else if (plen >= 1 && p[0] == 7) {
 					htc_ctx.htt_tx_compl++;
+				} else if (plen >= 10 && p[0] == 3) {	/* PEER_MAP */
+					htc_ctx.htt_peer_map++;
+					if (p[1] == 0 && htc_ctx.ap_have &&
+					    memcmp(p + 4, htc_ctx.ap_bssid, 6) == 0) {
+						htc_ctx.peer_mapped = true;
+						htc_ctx.peer_id_map = get16(p + 2);
+					}
+				} else if (plen >= 1 && p[0] == 14) {	/* MGMT_TX_COMPLETION */
+					htc_ctx.htt_mgmt_done++;
 				} else {
 					htc_ctx.htt_other++;
 				}
@@ -1302,7 +1311,8 @@ ce1_drain(void)
 }
 
 enum htc_wait { WAIT_HTCREADY, WAIT_CONNRESP, WAIT_SVCRDY, WAIT_WMIREADY,
-    WAIT_HTTRESP, WAIT_HTTPVER, WAIT_SCANDONE };
+    WAIT_HTTRESP, WAIT_HTTPVER, WAIT_SCANDONE, WAIT_VDEVSTART, WAIT_PEERMAP,
+    WAIT_ASSOCPOLL };
 
 static bool
 htc_wait(enum htc_wait what, unsigned ms)
@@ -1337,6 +1347,15 @@ htc_wait(enum htc_wait what, unsigned ms)
 			break;
 		case WAIT_SCANDONE:
 			if (htc_ctx.scan_done) return true;
+			break;
+		case WAIT_VDEVSTART:
+			if (htc_ctx.vdev_started) return true;
+			break;
+		case WAIT_PEERMAP:
+			if (htc_ctx.peer_mapped) return true;
+			break;
+		case WAIT_ASSOCPOLL:
+			if (htc_ctx.htt_mgmt_done > 0 || htc_ctx.assoc_resp > 0) return true;
 			break;
 		}
 		if (i >= ms) {
@@ -1744,6 +1763,121 @@ wmi_scan(void)
 	return htc_send_msg(htc_ctx.wmi_eid, 3, scan_buf, (unsigned)(p - scan_buf));
 }
 
+/* STA vdev 0 (ath10k_mac_vif_start -> ath10k_wmi_vdev_create/start,
+ * mac.c/wmi-tlv.c): create (type STA=2, subtype NONE, addr = the ready-event
+ * MAC), then start-request with the chosen AP's SSID and channel (72 B
+ * wmi_tlv_vdev_start_cmd + 24 B wmi_channel + empty array). There is no
+ * vdev-created TLV event; the start response (event 0x5001 tag40, status 0)
+ * is the completion mainline waits on. Beacon/dtim/rate/power fields stay
+ * zero (a STA does not beacon; ath10k_wmi_put_wmi_channel gets no regulatory
+ * powers here -- no sourced dBm values, firmware default). */
+static uint8_t vdev_buf[256];
+
+static void
+ap_ssid_text(char *dst)
+{
+	unsigned i;
+
+	for (i = 0; i < htc_ctx.ap_ssid_len; i++) {
+		dst[i] = htc_ctx.ap_ssid[i] >= 0x20 && htc_ctx.ap_ssid[i] < 0x7f ?
+		    (char)htc_ctx.ap_ssid[i] : '.';
+	}
+	dst[htc_ctx.ap_ssid_len] = 0;
+}
+
+static const char *
+wmi_vdev_create_start(void)
+{
+	uint8_t *p;
+	const char *problem;
+	char text[33];
+
+	bzero(vdev_buf, sizeof(vdev_buf));
+	p = vdev_buf;
+	put32(p, 0x5001);	/* WMI_TLV_VDEV_CREATE_CMDID */
+	p += 4;
+	put16(p, 86);		/* TAG_STRUCT_VDEV_CREATE_CMD */
+	put16(p + 2, 18);
+	p += 4;
+	put32(p, 0);		/* vdev_id */
+	put32(p + 4, 2);	/* WMI_VDEV_TYPE_STA */
+	put32(p + 8, 0);	/* subtype NONE */
+	memcpy(p + 12, htc_ctx.mac, 6);
+	p += 18;
+	problem = htc_send_msg(htc_ctx.wmi_eid, 3, vdev_buf, (unsigned)(p - vdev_buf));
+	if (problem != NULL) {
+		return problem;
+	}
+	say("wifi3990: vdev create submitted\n");
+
+	bzero(vdev_buf, sizeof(vdev_buf));
+	p = vdev_buf;
+	put32(p, 0x5003);	/* WMI_TLV_VDEV_START_REQUEST_CMDID */
+	p += 4;
+	put16(p, 88);		/* TAG_STRUCT_VDEV_START_REQUEST_CMD */
+	put16(p + 2, 72);
+	p += 4;
+	put32(p + 20, htc_ctx.ap_ssid_len);	/* ssid.ssid_len */
+	memcpy(p + 24, htc_ctx.ap_ssid, htc_ctx.ap_ssid_len);
+	p += 72;
+	put16(p, 80);		/* TAG_STRUCT_CHANNEL */
+	put16(p + 2, 24);
+	p += 4;
+	put32(p, htc_ctx.ap_freq);	/* mhz */
+	put32(p + 4, htc_ctx.ap_freq);	/* band_center_freq1 (20 MHz) */
+	put32(p + 12, htc_ctx.ap_freq >= 5000 ? 0 : 1);	/* mode: 11A / 11G; flags 0 */
+	p += 24;
+	put16(p, 18);		/* ARRAY_STRUCT (empty, as the gen) */
+	put16(p + 2, 0);
+	p += 4;
+	problem = htc_send_msg(htc_ctx.wmi_eid, 3, vdev_buf, (unsigned)(p - vdev_buf));
+	if (problem != NULL) {
+		return problem;
+	}
+	if (!htc_wait(WAIT_VDEVSTART, 3000)) {
+		return "no vdev start response";
+	}
+	if (htc_ctx.vdev_start_status != 0) {
+		return "the vdev start was refused";
+	}
+	ap_ssid_text(text);
+	say("wifi3990: vdev started ssid %s ch%u\n", text, htc_ctx.ap_freq);
+	return NULL;
+}
+
+/* Peer for the AP (ath10k_peer_create, mac.c; mainline creates it at station
+ * assoc -- here one step earlier so the mgmt tx path has a peer, roadmap
+ * order): cmd 0x6001 tag97 {vdev_id, peer_addr=bssid, peer_type BSS=1}.
+ * Completion is the HTT peer-map indication (ath10k_wait_for_peer_created,
+ * txrx.c, 3 s), counted on CE1. */
+static const char *
+wmi_peer_create(void)
+{
+	uint8_t *p;
+	const char *problem;
+
+	bzero(vdev_buf, sizeof(vdev_buf));
+	p = vdev_buf;
+	put32(p, 0x6001);	/* WMI_TLV_PEER_CREATE_CMDID */
+	p += 4;
+	put16(p, 97);		/* TAG_STRUCT_PEER_CREATE_CMD */
+	put16(p + 2, 14);
+	p += 4;
+	put32(p, 0);		/* vdev_id */
+	memcpy(p + 4, htc_ctx.ap_bssid, 6);
+	put32(p + 10, 1);	/* WMI_TLV_PEER_TYPE_BSS */
+	p += 14;
+	problem = htc_send_msg(htc_ctx.wmi_eid, 3, vdev_buf, (unsigned)(p - vdev_buf));
+	if (problem != NULL) {
+		return problem;
+	}
+	if (!htc_wait(WAIT_PEERMAP, 3000)) {
+		return "no peer map for the access point";
+	}
+	say("wifi3990: peer created id %u\n", htc_ctx.peer_id_map);
+	return NULL;
+}
+
 static void
 htif_cause_token(void)
 {
@@ -1852,6 +1986,17 @@ htc_wmi_exchange(void)
 	say("wifi3990: scan done events %u mgmt-rx %u\n", htc_ctx.scan_events, htc_ctx.mgmt_rx);
 	if (htc_ctx.ap_have) {
 		say("wifi3990: ap best ch%u rssi%d\n", htc_ctx.ap_freq, htc_ctx.ap_rssi);
+	} else {
+		problem = "no open access point found in the scan";
+		goto out;
+	}
+	problem = wmi_vdev_create_start();
+	if (problem != NULL) {
+		goto out;
+	}
+	problem = wmi_peer_create();
+	if (problem != NULL) {
+		goto out;
 	}
 out:
 	htif_cause_token();
