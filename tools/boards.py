@@ -597,13 +597,13 @@ def bluetooth_problems(where, bt, problems):
         problems.add(where, 'clocks, clock_source and vote_register are distinct aligned GCC offsets below 0x60000')
     if len(bt['votes']) != 5 or len(set(bt['votes'])) != 5 or any(not 0 <= n < 32 for n in bt['votes']):
         problems.add(where, 'votes are five distinct bit numbers, 0 to 31')
-    pins = bt['uart_pins'] + [bt['sw_ctrl']]
-    if len(bt['uart_pins']) != 4 or len(set(pins)) != 5 or any(not 0 <= n <= 255 for n in pins):
-        problems.add(where, 'uart_pins (CTS RTS TX RX) and sw_ctrl are five distinct TLMM pins, 0 to 255')
+    pins = bt['uart_pins'] + ([bt['sw_ctrl']] if bt['sw_ctrl'] != 0 else [])
+    if len(bt['uart_pins']) != 4 or len(set(pins)) != len(pins) or any(not 0 <= n <= 255 for n in pins):
+        problems.add(where, 'uart_pins (CTS RTS TX RX) and sw_ctrl (0: no ready pin named) are distinct TLMM pins, 0 to 255')
     if not 1 <= bt['uart_function'] <= 15:
         problems.add(where, 'uart_function is a TLMM alternate function, 1 to 15')
-    if not 0 < bt['enable_ppid'] <= 0xfff or bt['enable_ppid'] & 0xff < 0x88:
-        problems.add(where, 'enable_ppid is a PMIC GPIO PPID (sid << 8 | base >> 8)')
+    if bt['enable_ppid'] != 0 and (not 0 < bt['enable_ppid'] <= 0xfff or bt['enable_ppid'] & 0xff < 0x88):
+        problems.add(where, 'enable_ppid is a PMIC GPIO PPID (sid << 8 | base >> 8), or 0: no BT_EN GPIO named, the rails alone power the controller')
     names = bt['supplies'] + [bt['rf_clock']]
     if not 1 <= len(bt['supplies']) <= 8 or len(names) != len(set(names)) or any(not re.fullmatch(r'[A-Za-z0-9_]{1,8}', n) for n in names):
         problems.add(where, 'supplies and rf_clock are distinct command database names, 1 to 8 characters; at most eight supplies')

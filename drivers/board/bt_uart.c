@@ -175,6 +175,10 @@ inspect(void)
 	for (unsigned i = 0; i < 5; i++) {
 		unsigned pin = i == 4 ? W->sw_ctrl : W->uart_pins[i];
 
+		if (i == 4 && pin == 0) {
+			hakios_say("bt-uart: no sw-ctrl pin named (bluetooth { } sw-ctrl = 0)\n");
+			continue;
+		}
 		saved_pins[i] = rd(GPIO_CFG(pin));
 		hakios_say("bt-uart: gpio%u cfg %#x level %u\n", pin, saved_pins[i], gpio_get(pin));
 	}
@@ -186,6 +190,12 @@ inspect(void)
 	if (!mapped) {
 		hakios_say("bt-uart: unsupported SPMI arbiter version %#x; stopping\n", arb.version);
 		return false;
+	}
+	/* enable-ppid = 0: the board names no BT_EN GPIO (the rails alone power the
+	 * controller, as the vendor bluetooth-power driver allows); power_on skips BT_EN. */
+	if (W->enable_ppid == 0) {
+		hakios_say("bt-uart: no BT_EN GPIO named (bluetooth { } enable-ppid = 0)\n");
+		return resources();
 	}
 	for (unsigned n = 0; n < arb.channels; n++) {
 		if (SPMI_ID_OF(hakios_spmi_channel_map(&arb, n)) == W->enable_ppid &&
@@ -243,22 +253,30 @@ power_on(void)
 	}
 	/* Controller power/reset timing from the vendor Bluetooth power sequence. */
 	sleep_ms(5);
-	enable_changed = true;
-	hakios_say("bt-uart: BT_EN low for 10 ms\n");
-	if (!pmic_write(0x44, 0) || !pmic_write(0x40, 1) || !pmic_write(0x46, 0x80)) {
-		return false;
+	if (enable_write != 0) {
+		enable_changed = true;
+		hakios_say("bt-uart: BT_EN low for 10 ms\n");
+		if (!pmic_write(0x44, 0) || !pmic_write(0x40, 1) || !pmic_write(0x46, 0x80)) {
+			return false;
+		}
+		sleep_ms(10);
+		if (!pmic_write(0x44, 0x80)) {
+			return false;
+		}
+		hakios_say("bt-uart: BT_EN high\n");
+	} else {
+		hakios_say("bt-uart: no BT_EN GPIO: the rails alone power the controller\n");
 	}
-	sleep_ms(10);
-	if (!pmic_write(0x44, 0x80)) {
-		return false;
-	}
-	hakios_say("bt-uart: BT_EN high\n");
 	pins_changed = true;
-	gpio_configure(W->sw_ctrl, 0, PULL_NONE, 2, false);
-	for (unsigned i = 0; i < 200 && !gpio_get(W->sw_ctrl); i++) {
-		sleep_ms(1);
+	if (W->sw_ctrl != 0) {
+		gpio_configure(W->sw_ctrl, 0, PULL_NONE, 2, false);
+		for (unsigned i = 0; i < 200 && !gpio_get(W->sw_ctrl); i++) {
+			sleep_ms(1);
+		}
+		hakios_say("bt-uart: sw-ctrl %s after wait (200 ms maximum)\n", gpio_get(W->sw_ctrl) ? "high" : "low");
+	} else {
+		hakios_say("bt-uart: no sw-ctrl pin: no controller-ready wait\n");
 	}
-	hakios_say("bt-uart: sw-ctrl %s after wait (200 ms maximum)\n", gpio_get(W->sw_ctrl) ? "high" : "low");
 	sleep_ms(100);
 	return true;
 }
@@ -762,6 +780,9 @@ bt_cleanup(void)
 	}
 	if (pins_changed) {
 		for (unsigned i = 0; i < 5; i++) {
+			if (i == 4 && W->sw_ctrl == 0) {
+				continue;
+			}
 			wr(GPIO_CFG(i == 4 ? W->sw_ctrl : W->uart_pins[i]), saved_pins[i]);
 		}
 		pins_changed = false;
