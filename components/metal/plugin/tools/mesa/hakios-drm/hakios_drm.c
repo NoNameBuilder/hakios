@@ -302,9 +302,14 @@ syncobj_add(struct syncobj *s, uint64_t point, uint32_t fence)
 		syncobj_poll(s);
 	}
 	if (s->pending == PENDING) {
-		/* (full: the oldest is waited for, its point taken as reached) */
-		fence_done(s->on_the_way[0].fence, now_ns() + 10000000000LL);
-		if (s->on_the_way[0].point > s->reached) s->reached = s->on_the_way[0].point;
+		/* (full: the oldest is waited for up to 10 s, and is reached only if its fence
+		 * actually signalled. Marking it anyway would report a point reached that no
+		 * fence reached, and waits for it would succeed early; unsignalled it is dropped
+		 * unmarked, and waits for it time out (-ETIME in drmSyncobjTimelineWait below) --
+		 * the same unknown-is-not-done rule as the command-queue waiter.) */
+		if (fence_done(s->on_the_way[0].fence, now_ns() + 10000000000LL) &&
+		    s->on_the_way[0].point > s->reached)
+			s->reached = s->on_the_way[0].point;
 		memmove(&s->on_the_way[0], &s->on_the_way[1], (PENDING - 1) * sizeof(s->on_the_way[0]));
 		s->pending--;
 	}
