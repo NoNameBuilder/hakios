@@ -18,8 +18,10 @@
  * the port's own partition -- and in it only whole blocks from UFS_WRITE_FIRST on, past the Darwin
  * volume and both cryptexes that the build writes from the computer (tools/darwin-write.py); that
  * is where the data volume of Darwin is kept between runs (init/var_store.c). The partition
- * has to be the one the port was set up with (its name, size, place and logical unit here; its
- * GUIDs as well on the loader's side), and the loader refuses the same things over again and reads
+ * has to be the one the port was set up with (its size, place and logical unit here, and its
+ * GPT name darwin or the stock userdata: the name is never changed on the phone, and a partition
+ * named userdata sitting where the port's own sits, of its size, is published under the canonical
+ * darwin names below; its GUIDs as well on the loader's side), and the loader refuses the same things over again and reads
  * every write back before it answers. Without ufs_write=1 nothing writes at all.
  *
  * One request at a time (the page has one), so requests are serialized by a mutex and split into
@@ -1411,6 +1413,36 @@ ufs_check(void *arg, __unused wait_result_t wr)
 	    ufs_requests, ufs_errors, ufs_bytes, ufs_wait_us / 1000);
 }
 
+/* The port's own partition, by identity: on the first logical unit, beginning and sized as the
+ * board file's storage { } says, in 4096-byte blocks. Its GPT name may be the stock userdata
+ * (the name is never changed on the phone) or darwin; both are published under the canonical
+ * darwin names, and every write gate below keeps its identity checks on top of this. */
+static bool
+ufs_is_own_name(const char *name)
+{
+	return strcmp(name, "darwin") == 0 || strcmp(name, "userdata") == 0;
+}
+
+static bool
+ufs_at_own_place(uint32_t i)
+{
+	volatile struct loader_block_part *e = &ufs_page->part[i];
+
+	return UFS_OWN && (e->flags & BLOCK_PART_UNIT) == 0 && e->unit == 0 &&
+		e->start_lba == UFS_DARWIN_FIRST && e->blocks == UFS_DARWIN_BLOCKS && e->block_size == 4096;
+}
+
+static uint32_t
+ufs_own_entry(void)
+{
+	for (uint32_t i = 0; i < ufs_parts; i++) {
+		if (ufs_at_own_place(i) && ufs_is_own_name((const char *)ufs_page->part[i].name)) {
+			return i;
+		}
+	}
+	return BLOCK_MAX_PARTS;
+}
+
 /*
  * ufs_bench=1: what one request through the loader costs, by size. The partition "darwin" is
  * read from the front, a different stretch for every size so that nothing the storage itself may
@@ -1427,7 +1459,7 @@ ufs_bench(__unused void *arg, __unused wait_result_t wr)
 	uint64_t base = 0;
 
 	for (uint32_t i = 0; i < ufs_parts; i++) {
-		if (strcmp((const char *)ufs_page->part[i].name, "darwin") == 0) {
+		if (ufs_is_own_name((const char *)ufs_page->part[i].name) || ufs_at_own_place(i)) {
 			part = i;
 		}
 	}
@@ -1502,6 +1534,9 @@ hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint6
 		return ENXIO;
 	}
 	part = ufs_entry(name);
+	if (part == BLOCK_MAX_PARTS && strcmp(name, "darwin") == 0) {
+		part = ufs_own_entry();
+	}
 	for (const char *slot = "_a"; part == BLOCK_MAX_PARTS && slot[0] != 0; slot = slot[1] == 'a' ? "_b" : "") {
 		char slotted[48];
 
@@ -1535,7 +1570,7 @@ static bool
 ufs_native_map(bool all_units)
 {
 	uint8_t *mine = kalloc_data(4096, Z_WAITOK), *theirs = kalloc_data(BLOCK_MAX_UNITS * 4096, Z_WAITOK);
-	uint32_t units[BLOCK_MAX_UNITS], n = 0, mask = 0, darwin = ufs_entry("darwin");
+	uint32_t units[BLOCK_MAX_UNITS], n = 0, mask = 0, darwin = ufs_own_entry();
 	bool good = mine != NULL && theirs != NULL;
 
 	memset(ufs_lun, 0xff, sizeof(ufs_lun));
@@ -1772,7 +1807,7 @@ ufs_native_check(void)
 		going = ufs_compare(part, 0, 8 << 20, 0, "first 8 MB (geometry, metadata)");
 	}
 	/* darwin: 32 spread megabytes, 256 scattered blocks, 32 pieces that begin and end inside a block */
-	if (going && (part = ufs_entry("darwin")) < BLOCK_MAX_PARTS && ufs_lun[part] != 0xff) {
+	if (going && (part = ufs_own_entry()) < BLOCK_MAX_PARTS && ufs_lun[part] != 0xff) {
 		struct ufs_span s[256];
 		uint64_t bytes = ufs_part_bytes(part), seed = 0x9e3779b97f4a7c15ULL, total = 0;
 
@@ -1842,7 +1877,7 @@ ufs_native_bench(void)
 {
 	static const uint32_t sizes[] = { 4096, 32768, 131072, 524288 };
 	static const uint32_t threads[] = { 1, 2, 4, 8, 16, 31 };
-	uint32_t part = ufs_entry("darwin");
+	uint32_t part = ufs_own_entry();
 
 	if (part >= BLOCK_MAX_PARTS || ufs_lun[part] == 0xff) {
 		printf("ufs: native bench: no darwin\n");
@@ -1958,7 +1993,16 @@ hakios_ufs_init(void)
 		if (ufs_page->part[i].flags & BLOCK_PART_UNIT) {
 			continue;               /* the units are for this kernel's own driver to be checked against */
 		}
-		snprintf(name, sizeof(name), "ufs_%s", ufs_page->part[i].name);
+		{
+			const char *shown = ufs_at_own_place(i) && ufs_is_own_name((const char *)ufs_page->part[i].name) ? "darwin" : (const char *)ufs_page->part[i].name;
+
+			if (ufs_at_own_place(i) && strcmp((const char *)ufs_page->part[i].name, "userdata") == 0) {
+				printf("ufs: darwin partition named userdata accepted (LBA %llu..%llu of unit %u): published as /dev/ufs_darwin and /dev/rufs_darwin\n",
+					(unsigned long long)ufs_page->part[i].start_lba,
+					(unsigned long long)(ufs_page->part[i].start_lba + ufs_page->part[i].blocks - 1), ufs_page->part[i].unit);
+			}
+			snprintf(name, sizeof(name), "ufs_%s", shown);
+		}
 		/* a/b slot pairs share one reference name in the loader's table (ufs_survey.c:
 		 * "bluetooth_a" and "bluetooth_b" are both "bluetooth"): the first slot's node
 		 * stands for both, instead of a second node failing with EEXIST. */
@@ -1976,14 +2020,14 @@ hakios_ufs_init(void)
 			printf("ufs: no node for %s\n", name);
 			continue;
 		}
-		snprintf(name, sizeof(name), "rufs_%s", ufs_page->part[i].name);
+		snprintf(name, sizeof(name), "rufs_%s", ufs_at_own_place(i) && ufs_is_own_name((const char *)ufs_page->part[i].name) ? "darwin" : (const char *)ufs_page->part[i].name);
 		(void)devfs_make_node(makedev(ufs_cmajor, i), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "%s", name);
 		made++;
 	}
 	ufs_ready = true;
 	/* darwin, iOS's whole storage, as IOKit's disk0 (iokit/Kernel/BoardMedia.cpp: MobileGestalt's disk capacity) */
 	for (uint32_t i = 0; i < ufs_parts; i++) {
-		if (!(ufs_page->part[i].flags & BLOCK_PART_UNIT) && strncmp((const char *)ufs_page->part[i].name, "darwin", 7) == 0) {
+		if (!(ufs_page->part[i].flags & BLOCK_PART_UNIT) && (strncmp((const char *)ufs_page->part[i].name, "darwin", 7) == 0 || ufs_at_own_place(i))) {
 			(void)hakios_media_publish("disk0", ufs_page->part[i].blocks * ufs_page->part[i].block_size,
 			    ufs_page->part[i].block_size, ufs_bmajor, (int)i);
 			break;
@@ -2013,7 +2057,7 @@ hakios_ufs_init(void)
 		for (uint32_t i = 0; offered != 0 && i < ufs_parts; i++) {
 			const char *why = NULL;
 
-			if (strncmp((const char *)ufs_page->part[i].name, "darwin", 7) != 0) {
+			if (!ufs_is_own_name((const char *)ufs_page->part[i].name)) {
 				continue;
 			}
 			if (i != offered - 1) {

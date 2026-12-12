@@ -21,11 +21,13 @@ data iOS keeps between runs. This tool never writes there.
 
 What it takes to write:
   - darwin is what darwin.json says, read at the time of the write: the GPT of its logical unit (header and
-    table CRCs right; its entry named darwin with those GUIDs and LBAs; no other entry over any of it),
-    /dev/block/by-name/darwin being that partition, whose number, name, start and size in sysfs and whose
-    size by blockdev say the same. Anything else: no write.
+    table CRCs right; its entry -- partition 32, named darwin or keeping the stock userdata (the GPT name
+    is never changed on the phone) -- with those GUIDs and LBAs; no other entry over any of it),
+    /dev/block/by-name/darwin or /dev/block/by-name/userdata, whichever the phone has, being that
+    partition, whose number, name, start and size in sysfs and whose size by blockdev say the same.
+    Anything else: no write.
   - the blocks lie inside the system part. Anything else: no write.
-  - the write goes to /dev/block/by-name/darwin only, by dd with seek and count in blocks of 4096, from a
+  - the write goes to that by-name node only, by dd with seek and count in blocks of 4096, from a
     copy of the image on the phone whose sha256 has been checked; in the same shell, right before dd,
     the name is checked again to be darwin's node, of darwin's size. Never the whole unit or anything else.
   - afterwards the blocks are read back and their sha256 has to be the image's.
@@ -48,9 +50,11 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import boards  # noqa: E402
 
 NAME = 'darwin'
+GPT_NAMES = ('darwin', 'userdata')   # the GPT entry keeps its stock name; identity is GUIDs + LBAs at PARTN
 BS = 4096
 SYSTEM_END = 2042368            # where the kernel's part begins: UFS_WRITE_FIRST of bsd/dev/board/ufs.c
-DEV = '/dev/block/by-name/darwin'
+DEV = '/dev/block/by-name/darwin'   # identity() repoints this at by-name/userdata on a phone that was never renamed
+DEV_USERDATA = '/dev/block/by-name/userdata'
 TMP = '/data/local/tmp/darwin-write.img'
 LOG = os.path.join(ROOT, 'logs', 'darwin-write.log')
 
@@ -153,13 +157,13 @@ def check_gpt(raw):
             continue
         name = e[56:128].decode('utf-16le', errors='replace').rstrip('\0')
         first, last = struct.unpack_from('<QQ', e, 32)
-        if name == NAME:
+        if name in GPT_NAMES:
             found.append((i + 1, str(uuid.UUID(bytes_le=e[:16])).upper(), str(uuid.UUID(bytes_le=e[16:32])).upper(),
                           first, last))
         elif first <= LAST and last >= FIRST:
             bad.append('entry %d (%s, LBA %d..%d) overlaps darwin' % (i + 1, name, first, last))
     if len(found) != 1:
-        return bad + ['%d entries named darwin' % len(found)]
+        return bad + ['%d entries named darwin/userdata' % len(found)]
     num, typ, uniq, first, last = found[0]
     for what, got, want in (('number', num, PARTN), ('type', typ, TYPE), ('unique GUID', uniq, UNIQUE),
                             ('first LBA', first, FIRST), ('last LBA', last, LAST)):
@@ -170,6 +174,10 @@ def check_gpt(raw):
 
 def identity():
     """darwin's identity, read now. Raises Refused on anything that is not as it was."""
+    global DEV
+    linked = phone('for d in %s %s; do if [ -e $d ]; then echo $d; exit 0; fi; done; echo none\n' % (DEV, DEV_USERDATA)).strip()
+    if linked in (DEV, DEV_USERDATA):
+        DEV = linked
     out = phone('''
 echo "node=$(readlink -f %(dev)s)"
 echo "lun=$(readlink -f /sys/class/block/%(unit)s/device)"
@@ -183,10 +191,12 @@ echo "ss=$(blockdev --getss %(unitdev)s)"
     facts = dict(line.split('=', 1) for line in out.split('\n') if '=' in line)
     bad = []
     want = {'node': NODE, 'partition': str(PARTN), 'start': str(FIRST * BS // 512), 'size': str(BLOCKS * BS // 512),
-            'name': NAME, 'bytes': str(BLOCKS * BS), 'ss': str(BS)}
+            'bytes': str(BLOCKS * BS), 'ss': str(BS)}
     for k, v in want.items():
         if facts.get(k) != v:
             bad.append('%s is %r, not %r' % (k, facts.get(k), v))
+    if facts.get('name') not in GPT_NAMES:
+        bad.append('name is %r, not darwin or userdata' % (facts.get('name'),))
     lun = facts.get('lun', '')
     if 'ufshc' not in lun or not lun.endswith(':%d' % LUN):
         bad.append('%s is %r, not logical unit %d of the UFS controller' % (UNIT_NAME, lun, LUN))
@@ -209,8 +219,8 @@ echo "ss=$(blockdev --getss %(unitdev)s)"
                 bad += check_gpt(hdr + table)
     if bad:
         raise Refused('darwin is not what it was: ' + '; '.join(bad))
-    return 'darwin is %s, entry %d of logical unit %d, LBA %d..%d (%d blocks of %d), %s, %s' % (
-        NODE, PARTN, LUN, FIRST, LAST, BLOCKS, BS, TYPE, UNIQUE)
+    return 'darwin is %s, entry %d of logical unit %d, LBA %d..%d (%d blocks of %d), %s, %s, GPT name %s via %s' % (
+        NODE, PARTN, LUN, FIRST, LAST, BLOCKS, BS, TYPE, UNIQUE, facts.get('name'), DEV)
 
 
 def blocks_ok(block, count):

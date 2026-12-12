@@ -136,7 +136,7 @@ one_thing_off(void)
 static void
 another_name(void)
 {
-	static const char *const names[] = { "darwin2", "darwi", "Darwin", "userdata", "", "xdarwin" };
+	static const char *const names[] = { "darwin2", "darwi", "Darwin", "", "xdarwin", "userdat", "userdata2" };
 
 	PLAT = &platform_phone_video;
 	the_boards_own();
@@ -145,6 +145,20 @@ another_name(void)
 		strcpy(part.name, names[i]);
 		CHECK(asked() == 0 && said[0] == 0, "\"%s\" is not it, and nothing is said: %s", names[i], said);
 	}
+}
+
+/* the stock GPT name: a partition named userdata with everything else the port's own is it,
+ * said; with one field off it is asked and refused, like darwin itself */
+static void
+userdata_named(void)
+{
+	PLAT = &platform_phone_video;
+	the_boards_own();
+	memset(part.name, 0, sizeof(part.name));
+	strcpy(part.name, "userdata");
+	CHECK(asked() == 1 && strstr(said, "darwin partition named userdata accepted") != NULL, "accepted as darwin: %s", said);
+	OFF(info.unique_guid.c ^= 1, info.unique_guid.c ^= 1, "its unique GUID, named userdata");
+	OFF(info.start_lba++, info.start_lba--, "a block later, named userdata");
 }
 
 /*
@@ -188,6 +202,7 @@ main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "the_partition", the_partition }, { "one_thing_off", one_thing_off }, { "another_name", another_name },
 		{ "board_names_none", board_names_none }, { "another_board", another_board },
+			{ "userdata_named", userdata_named },
 	};
 
 	if (argc < 2) {

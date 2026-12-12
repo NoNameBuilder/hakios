@@ -19,7 +19,8 @@ struct platform {
 	uint32_t small_cores;            /* a bit for each of the slower cores, by number: "small-core" in the device tree */
 	uint64_t fb_base;                /* the framebuffer the firmware reports (GOP): it tells this device apart */
 	/*
-	 * The one partition of the phone's storage a write may reach, named "darwin": the port's own. Its
+	 * The one partition of the phone's storage a write may reach, the port's own, named "darwin" in
+	 * its GPT or keeping the stock "userdata" there (recognised by the GUIDs and LBAs below). Its
 	 * GPT entry as it was when the port was set up (the board file's storage { }); last_lba 0: the
 	 * board names none, and nothing is ever written.
 	 */

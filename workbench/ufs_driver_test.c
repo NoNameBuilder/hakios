@@ -59,6 +59,7 @@ enum { BOOT, UNIT0, DARWIN, SUPER, PARTS };
 #define DARWIN_FIRST    25374720ull
 #define DARWIN_BLOCKS   5242875ull
 #define WRITE_FIRST     2042368ull
+static const char *darwin_gpt_name = "darwin";   /* (the GPT name the loader's table carries for the port's own partition) */
 
 static _Alignas(16384) uint8_t page_memory[2 * MAP_PAGE + sizeof(struct loader_block)];
 static struct loader_block *const page = (struct loader_block *)(void *)(page_memory + (PAGE_PA & (MAP_PAGE - 1)));
@@ -272,7 +273,7 @@ loader(const char *arguments)
 	page->buffer_pa = BUFFER_PA;
 	partition(BOOT, "boot", 512, 64, 2048, 0);
 	partition(UNIT0, "unit0", 4096, 30617600, 0, BLOCK_PART_UNIT);
-	partition(DARWIN, "darwin", 4096, DARWIN_BLOCKS, DARWIN_FIRST, 0);
+	partition(DARWIN, darwin_gpt_name, 4096, DARWIN_BLOCKS, DARWIN_FIRST, 0);
 	partition(SUPER, "super", 4096, 32, 4096, 0);
 	page->write_part_plus_one = DARWIN + 1;         /* what a loader started with ufs_write=1 offers */
 	page->write_first = WRITE_FIRST;
@@ -1075,6 +1076,51 @@ a_request_that_waits(void)
 	    sizeof(data)) && ufs_async == 0, "served at once, not queued");
 }
 
+/* the stock GPT name: a partition named userdata sitting exactly where the port's own sits is
+ * accepted as darwin and published under the canonical names only (Design A); writes past
+ * WRITE_FIRST go, before it they do not, and the loader is asked for no wrong write */
+static void
+named_userdata_is_darwin(void)
+{
+	static uint8_t data[4096];
+	size_t done = 9;
+
+	darwin_gpt_name = "userdata";
+	loader("ufs_write=1");
+	hakios_ufs_init();
+	CHECK(logged("ufs: darwin partition named userdata accepted"), "said: %s", log_text);
+	CHECK(logged("ufs: /dev/rufs_darwin takes writes, whole blocks from 2042368 on"), "and writes are offered: %s", log_text);
+	CHECK(fake_disk_open("ufs_darwin", FREAD) == 0 && fake_dev_open("rufs_darwin", FREAD) == 0, "the canonical devices are there");
+	CHECK(fake_disk_open("ufs_userdata", FREAD) == -1 && fake_dev_open("rufs_userdata", FREAD) == -1, "no device under the GPT name: canonical only");
+	CHECK(fake_disk_open("ufs_darwin_var", FREAD) == 0 && fake_dev_open("rufs_darwin_var", FREAD) == 0, "and the data volume's devices");
+	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
+	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == 0 && done == 4096, "a write from WRITE_FIRST on goes");
+	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST - 1), &done) == EROFS && done == 0, "the block before WRITE_FIRST: refused");
+	CHECK(writes_asked == 1 && wrong_writes == 0 && asked[0].part == DARWIN, "one write asked, to the port's own partition: %u asked, %u wrong", writes_asked, wrong_writes);
+}
+
+/* a partition named userdata anywhere else is not darwin: identity, not the name, decides. It is
+ * read under its GPT name, and no write is offered into it */
+static void
+named_userdata_wrong_place_is_not_darwin(void)
+{
+	static uint8_t data[4096];
+	size_t done = 9;
+
+	darwin_gpt_name = "userdata";
+	loader("ufs_write=1");
+	page->part[DARWIN].start_lba = DARWIN_FIRST + 8;
+	hakios_ufs_init();
+	CHECK(!logged("named userdata accepted"), "not accepted: %s", log_text);
+	CHECK(logged("it does not begin where it did"), "and why: %s", log_text);
+	CHECK(!logged("takes writes, whole blocks"), "nothing takes writes: %s", log_text);
+	CHECK(fake_disk_open("ufs_userdata", FREAD) == 0 && fake_disk_open("ufs_darwin", FREAD) == -1, "read under its GPT name, not darwin's");
+	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
+	CHECK(fake_dev_pwrite("rufs_userdata", data, 4096, AT(WRITE_FIRST), &done) == EROFS && done == 0, "a write into it: refused");
+	CHECK(writes_asked == 0 && wrong_writes == 0, "and the loader was asked nothing");
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -1094,6 +1140,7 @@ main(int argc, char **argv)
 		{ "a_request_that_waits", a_request_that_waits, 1 }, { "reference_names", reference_names, 1 }, { "the_writes_own_checks", the_writes_own_checks, 1 },
 		{ "reads_short_of_a_block", reads_short_of_a_block, 1 }, { "reads_that_follow", reads_that_follow, 1 }, { "its_devices", its_devices, 1 },
 		{ "the_report", the_report, 1 }, { "the_report_read_only", the_report_read_only, 1 }, { "one_past_the_last", one_past_the_last, 1 },
+			{ "named_userdata_is_darwin", named_userdata_is_darwin, 1 }, { "named_userdata_wrong_place_is_not_darwin", named_userdata_wrong_place_is_not_darwin, 1 },
 	};
 
 	if (argc < 2) {
