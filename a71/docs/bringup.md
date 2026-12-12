@@ -678,6 +678,13 @@ Update 2026-12-12 superseding cand83 stopping point above; `## Sources` below un
 - Unflashed; separate user exact-sha go required (`tmp/cand88pack/report.md` §7), no go carries over.
 - Supersedes line 671 above: "build in flight, pins TBD" is stale.
 
+## Update 2026-12-12 (queue closed / cand89 gates-ready)
+
+- Queue closed: `767286e06` [PLATFORM] tlmm: TLMM_INTR defines+helpers (sec_ts prerequisite) -> `117c44e9b` [PLATFORM] scm: hakios_scm_io read/write (sec_ts prerequisite) -> `dd709e025` [TOUCH] sec_ts: Samsung sec touchscreen IRQ/polling + pdc.h (src87 lineage) -> `ecd9e28fb` [MODEM] guard modem init for SM7325 || SM7150 -> `c9faff69f` [GPU] adreno_profile: Adreno-618 refusal (`tmp/queueclosed/report.md`); link/device NONE.
+- Remaining delta only: generated `board_table.h`/`kconfig.h` (+ `wlfw_wcn3990.h` absent-real/src87-disk-only) / keep-real ft trio differ expected / `drivers.c` modemguard-ahead-of-src87 intentional.
+- cand89 real-lineage build gates-ready (`tmp/cand89gates`), unflashed; separate own-go exact-sha required, no go carries over.
+- Hakios ahead1 NO-push (DSI-read v2, line 670 pin); device `panel:id` pending.
+
 ## Sources
 
 `hardware-baseline.md` (all hardware values above),
