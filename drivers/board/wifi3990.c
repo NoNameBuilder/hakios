@@ -869,6 +869,16 @@ struct htc_ctx {
 	unsigned htt_eid, htt_major, htt_minor, htt_rx_ind, htt_tx_compl, htt_other;
 	bool scan_done;
 	unsigned scan_events;
+	/* scan results (step A): best open AP from mgmt-rx beacon/probe-resp */
+	bool ap_have;
+	uint8_t ap_bssid[6], ap_ssid[32], ap_supp[8], ap_ext[16];
+	unsigned ap_ssid_len, ap_freq, ap_supp_len, ap_ext_len;
+	int32_t ap_rssi;
+	unsigned ap_printed, mgmt_rx, assoc_resp;
+	/* vdev/peer (step B) */
+	bool vdev_started, peer_mapped;
+	uint32_t vdev_start_status;
+	unsigned peer_id_map, htt_peer_map, htt_mgmt_done;
 };
 static struct htc_ctx htc_ctx;
 static uint8_t htc_seq[9];	/* per-endpoint HTC seq_no (ath10k_htc_prepare_tx_skb) */
@@ -1021,6 +1031,111 @@ wmi_parse_ready(const uint8_t *p, unsigned len)
 	return false;
 }
 
+/* WMI mgmt-rx (ath10k_wmi_tlv_op_pull_mgmt_rx_ev): tag44 hdr (channel,
+ * snr, rate, phy_mode, buf_len, status, rssi[4]) + tag17 frame. During a
+ * scan the firmware delivers beacon/probe-resp frames here (there is no
+ * scan-result WMI event in TLV; mac80211 gets them as mgmt rx too). Keep
+ * the strongest open AP (privacy bit 0x10 clear, named SSID) for the join:
+ * bssid + ssid + freq + rssi[0] + supported/ext rates IEs copied verbatim
+ * for the assoc request. Prints capped at 8 (ponytail: no AP table). */
+static void
+mgmt_rx_parse(const uint8_t *p, unsigned len)
+{
+	const uint8_t *hdr = NULL, *frame = NULL;
+	unsigned hdr_len = 0, frame_len = 0, off = 0;
+
+	while (off + 4 <= len) {
+		unsigned tag = get16(p + off), tl = get16(p + off + 2);
+
+		if (off + 4 + tl > len) {
+			return;
+		}
+		if (tag == 44) {	/* STRUCT_MGMT_RX_HDR */
+			hdr = p + off + 4;
+			hdr_len = tl;
+		} else if (tag == 17) {	/* ARRAY_BYTE: the 802.11 frame */
+			frame = p + off + 4;
+			frame_len = tl;
+		}
+		off += 4 + tl;
+	}
+	if (hdr == NULL || hdr_len < 40 || frame == NULL || frame_len < 24) {
+		return;
+	}
+	htc_ctx.mgmt_rx++;
+	{
+		unsigned fc = get16(frame);
+		unsigned subtype = (fc >> 4) & 0xf;
+		unsigned freq = get32(hdr);
+		int32_t rssi = (int32_t)get32(hdr + 24);
+		uint8_t ssid[32], supp[8], ext[16];
+		unsigned ssid_len = 0, supp_len = 0, ext_len = 0, i, io;
+		bool privacy;
+
+		if (((fc >> 2) & 3) != 0) {
+			return;	/* not management */
+		}
+		if (subtype == 0) {	/* assoc response */
+			htc_ctx.assoc_resp++;
+			return;
+		}
+		if (subtype != 8 && subtype != 5) {	/* beacon / probe resp only */
+			return;
+		}
+		if (frame_len < 36) {
+			return;
+		}
+		privacy = (get16(frame + 32) & 0x10) != 0;	/* capab privacy */
+		for (io = 34; io + 2 <= frame_len;) {
+			unsigned id = frame[io], ilen = frame[io + 1];
+
+			if (io + 2 + ilen > frame_len) {
+				break;
+			}
+			if (id == 0 && ssid_len == 0) {
+				ssid_len = ilen < 32 ? ilen : 32;
+				memcpy(ssid, frame + io + 2, ssid_len);
+			} else if (id == 1 && supp_len == 0) {
+				supp_len = ilen < 8 ? ilen : 8;
+				memcpy(supp, frame + io + 2, supp_len);
+			} else if (id == 50 && ext_len == 0) {
+				ext_len = ilen < 16 ? ilen : 16;
+				memcpy(ext, frame + io + 2, ext_len);
+			}
+			io += 2 + ilen;
+		}
+		if (privacy || ssid_len == 0) {
+			return;	/* open, named APs only this round */
+		}
+		if (htc_ctx.ap_have && memcmp(frame + 16, htc_ctx.ap_bssid, 6) != 0 &&
+		    rssi <= htc_ctx.ap_rssi) {
+			return;	/* not stronger than the stored best */
+		}
+		memcpy(htc_ctx.ap_bssid, frame + 16, 6);	/* addr3 = bssid */
+		memcpy(htc_ctx.ap_ssid, ssid, ssid_len);
+		htc_ctx.ap_ssid_len = ssid_len;
+		memcpy(htc_ctx.ap_supp, supp, supp_len);
+		htc_ctx.ap_supp_len = supp_len;
+		memcpy(htc_ctx.ap_ext, ext, ext_len);
+		htc_ctx.ap_ext_len = ext_len;
+		htc_ctx.ap_freq = freq;
+		htc_ctx.ap_rssi = rssi;
+		htc_ctx.ap_have = true;
+		if (htc_ctx.ap_printed < 8) {
+			char text[33];
+
+			for (i = 0; i < ssid_len; i++) {
+				text[i] = ssid[i] >= 0x20 && ssid[i] < 0x7f ? (char)ssid[i] : '.';
+			}
+			text[ssid_len] = 0;
+			say("wifi3990: ap %s %02x:%02x:%02x:%02x:%02x:%02x ch%u rssi%d\n",
+			    text, frame[16], frame[17], frame[18], frame[19], frame[20],
+			    frame[21], freq, rssi);
+			htc_ctx.ap_printed++;
+		}
+	}
+}
+
 /* one CE2 packet: ath10k_htc_rx_completion_handler (htc.c) -- the HTC header's len
  * counts payload+trailer; the trailer (flags bit1) is credit reports, stripped. */
 static void
@@ -1115,6 +1230,24 @@ htc_rx_ce2(const uint8_t *buf, unsigned nbytes)
 						htc_ctx.scan_done = true;
 					}
 					say("wifi3990: wmi: scan event type %#x\n", etype);
+				}
+				off += 4 + tl;
+			}
+		} else if (event == 0x7001) {	/* WMI_TLV_MGMT_RX_EVENTID */
+			mgmt_rx_parse(payload + 4, plen - 4);
+		} else if (event == 0x5001) {	/* WMI_TLV_VDEV_START_RESP_EVENTID */
+			const uint8_t *t = payload + 4;
+			unsigned tlen = plen - 4, off = 0;
+
+			while (off + 4 <= tlen) {
+				unsigned tag = get16(t + off), tl = get16(t + off + 2);
+
+				if (off + 4 + tl > tlen) {
+					break;
+				}
+				if (tag == 40 && tl >= 16) {	/* VDEV_START_RESPONSE_EVENT */
+					htc_ctx.vdev_start_status = get32(t + off + 4 + 12);
+					htc_ctx.vdev_started = htc_ctx.vdev_start_status == 0;
 				}
 				off += 4 + tl;
 			}
@@ -1716,7 +1849,10 @@ htc_wmi_exchange(void)
 		problem = "no scan complete event";
 		goto out;
 	}
-	say("wifi3990: scan done events %u\n", htc_ctx.scan_events);
+	say("wifi3990: scan done events %u mgmt-rx %u\n", htc_ctx.scan_events, htc_ctx.mgmt_rx);
+	if (htc_ctx.ap_have) {
+		say("wifi3990: ap best ch%u rssi%d\n", htc_ctx.ap_freq, htc_ctx.ap_rssi);
+	}
 out:
 	htif_cause_token();
 	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u other %u), ce2 dropped %u\n",
