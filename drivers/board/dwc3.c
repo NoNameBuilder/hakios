@@ -18,10 +18,9 @@
  * DEPSTARTCFG, SETEPCONFIG and SETTRANSFRESOURCE for ep0/ep1, DALEPENA,
  * DCTL RUN_STOP, then the SETUP/DATA/STATUS control phases.
  *   ponytail: bulk endpoints when a UDC core exists; interrupt delivery
- *   when a driver first registers one with the GIC; PHY init (the QUSB2/QMP
- *   register sequences) when a PHY driver exists -- their bases are already
- *   in usb { } for it, and until then a super-speed link depends on the
- *   firmware having left the PHYs alive.
+ *   when a driver first registers one with the GIC. The PHYs are init'd
+ *   in this file for usb=2 (dwc3_phy_init, below); the rails feeding
+ *   them are assumed up from the loader, there being no regulator API.
  *
  * What is turned on, in the order Linux's dwc3-qcom probe turns it on
  * (drivers/usb/dwc3/dwc3-qcom.c: reset assert, deassert, clocks on):
@@ -495,6 +494,7 @@ dwc3_gadget_start(const struct hakios_board *board, vm_offset_t dwc3)
 	thread_t thread;
 
 	g_dwc3 = dwc3;
+	(void)board;   /* the profile is read in dwc3_power_on / dwc3_phy_init */
 	if (kmem_alloc_contig(kernel_map, &cached, GAD_PAGE, 0, 0, 0,
 	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 		say("usb: gadget: no page in one piece for the event buffer\n");
@@ -564,12 +564,250 @@ running:
 		say("usb: gadget: EP0 setup did not arm\n");
 		return;
 	}
-	say("usb: gadget: EP0 armed (super-speed, %u-byte packets); the PHYs at %#x and %#x are not "
-	    "driven (no PHY driver yet)\n", GAD_EP0_MPS, board->usb.usb2_phy, board->usb.usb3_phy);
+	say("usb: gadget: EP0 armed (super-speed, %u-byte packets)\n", GAD_EP0_MPS);
 	if (kernel_thread_start(gadget_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	} else {
 		say("usb: gadget: no poll thread: EP0 will not answer\n");
+	}
+}
+
+/* ---- usb=2: the PHYs -- QUSB2 (HS) and QMP USB3/DP (SS) --------------------
+ *
+ * dwc3-qcom.c's order is glue resets+clocks first (dwc3_power_on above),
+ * then dwc3_core_probe calls phy_init on both PHYs before the core runs
+ * (dwc3_core_init_phy); dwc3_phy_init slots the same way -- after
+ * dwc3_power_on, before dwc3_gadget_start sets RUN_STOP. The QSCRATCH
+ * UTMI-as-PIPE select stays undone: super-speed only (header).
+ *
+ * Values are Linux's sm7150 tables flattened to absolute offsets from
+ * each PHY base: QMP (phy-qcom-qmp-combo.c sm7150_usb3dpphy_cfg -- bank
+ * offsets qmp_combo_offsets_v3, flow qmp_combo_com_init +
+ * qmp_combo_usb_power_on, default mode USB3DP) and QUSB2 v2
+ * (phy-qcom-qusb2.c qusb2_v2_phy_cfg + qusb2_phy_init, which sm7150's
+ * compatible selects). GCC offsets are gcc-sm7150.c's (branches
+ * :2487-2560, resets :2916-2920) -- silicon constants in the driver;
+ * the PHY bases come from usb { }, as the DWC3 clock offsets did not
+ * (they are board-profiled; these are not board choices).
+ *   ponytail: regulator enables (no regulator API in this tree -- the
+ *   loader's rails are assumed up, as the GDSC raise assumed its domain),
+ *   QUSB2 efuse tuning + its power_on PLL-override/autoresume bits, QMP
+ *   Type-C orientation (normal lane; no typec driver here), the stock
+ *   DT seqs' DP/link-training entries. Add when a rail/efuse map exists
+ *   or HS fallback / DP is actually driven.
+ */
+
+#define GCC_USB3_PRIM_CLKREF_CLK_CBCR      0x8c010   /* gcc-sm7150.c:2489 */
+#define GCC_USB3_PRIM_PHY_AUX_CLK_CBCR     0x0f050   /* gcc-sm7150.c:2502 */
+#define GCC_USB3_PRIM_PHY_AUX_CLK_SRC_CMD  0x0f060   /* gcc-sm7150.c:920 (cmd_rcgr) */
+#define GCC_USB3_PRIM_PHY_COM_AUX_CLK_CBCR 0x0f054   /* gcc-sm7150.c:2520 */
+#define GCC_USB3_PRIM_PHY_PIPE_CLK_CBCR    0x0f058   /* gcc-sm7150.c:2538 (halt-check skipped) */
+#define GCC_USB_PHY_CFG_AHB2PHY_CLK_CBCR   0x06a004  /* gcc-sm7150.c:2550 */
+#define GCC_USB3_PHY_PRIM_BCR              0x50000   /* gcc-sm7150.c:2918 */
+#define GCC_USB3_DP_PHY_PRIM_BCR           0x50008   /* gcc-sm7150.c:2916 */
+#define GCC_QUSB2PHY_PRIM_BCR              0x26000   /* gcc-sm7150.c:2920 */
+
+#define QMP_COM_MODE_CTRL   0x00    /* QPHY_V3_DP_COM_PHY_MODE_CTRL (dp-com-v3.h:10) */
+#define QMP_COM_SW_RESET    0x04
+#define QMP_COM_POWER_DOWN  0x08
+#define QMP_COM_SWI_CTRL    0x0c
+#define QMP_COM_TYPEC_CTRL  0x10
+#define QMP_COM_RESET_OVRD  0x1c
+#define QMP_PCS             0x1c00  /* qmp_combo_offsets_v3.usb3_pcs */
+#define QMP_PCS_SW_RESET    0x000   /* QPHY_V4_PCS_SW_RESET (pcs-v4.h:10) */
+#define QMP_PCS_STATUS1     0x014
+#define QMP_PCS_POWER_DOWN  0x040
+#define QMP_PCS_START_CTRL  0x044
+#define QMP_PHYSTATUS       (1u << 6)   /* phy-qcom-qmp.h:74 */
+
+#define QUSB2_POWER_DOWN    0x210   /* qusb2_v2_regs_layout[PORT_POWERDOWN] */
+#define QUSB2_PLL_STATUS    0x1a0   /* regs[PLL_STATUS]; CORE_READY_STATUS is bit 0 */
+
+struct phy_reg_val {
+	uint32_t off, val;
+};
+
+#define PHY_TBL_LEN(t) (sizeof(t) / sizeof((t)[0]))
+
+static const struct phy_reg_val dwc3_qmp_serdes_tbl[] = {
+	{ 0x1048, 0x07 }, { 0x1080, 0x14 }, { 0x1034, 0x08 }, { 0x1138, 0x30 },
+	{ 0x103c, 0x02 }, { 0x108c, 0x08 }, { 0x115c, 0x16 }, { 0x1164, 0x01 },
+	{ 0x113c, 0x80 }, { 0x10b0, 0x82 }, { 0x10b8, 0xab }, { 0x10bc, 0xea },
+	{ 0x10c0, 0x02 }, { 0x1060, 0x06 }, { 0x1068, 0x16 }, { 0x1070, 0x36 },
+	{ 0x10dc, 0x00 }, { 0x10d8, 0x3f }, { 0x10f8, 0x01 }, { 0x10f4, 0xc9 },
+	{ 0x1148, 0x0a }, { 0x10a0, 0x00 }, { 0x109c, 0x34 }, { 0x1098, 0x15 },
+	{ 0x1090, 0x04 }, { 0x1154, 0x00 }, { 0x1094, 0x00 }, { 0x10f0, 0x00 },
+	{ 0x1040, 0x0a }, { 0x1010, 0x01 }, { 0x101c, 0x31 }, { 0x1020, 0x01 },
+	{ 0x1014, 0x00 }, { 0x1018, 0x00 }, { 0x1024, 0x85 }, { 0x1028, 0x07 },
+};
+
+static const struct phy_reg_val dwc3_qmp_tx_tbl[] = {
+	{ 0x1260, 0x10 }, { 0x12a4, 0x12 }, { 0x128c, 0x16 }, { 0x1248, 0x09 },
+	{ 0x1244, 0x06 },
+};
+
+static const struct phy_reg_val dwc3_qmp_rx_tbl[] = {
+	{ 0x1430, 0x0b }, { 0x14d4, 0x0f }, { 0x14d8, 0x4e }, { 0x14dc, 0x18 },
+	{ 0x14f8, 0x77 }, { 0x14fc, 0x80 }, { 0x1504, 0x03 }, { 0x150c, 0x16 },
+	{ 0x1564, 0x05 }, { 0x14c0, 0x03 }, { 0x1434, 0x75 },
+};
+
+static const struct phy_reg_val dwc3_qmp_pcs_tbl[] = {
+	{ 0x1cc8, 0x83 }, { 0x1ccc, 0x09 }, { 0x1cd0, 0xa2 }, { 0x1cd4, 0x40 },
+	{ 0x1cc4, 0x02 }, { 0x1c80, 0xd1 }, { 0x1c84, 0x1f }, { 0x1c88, 0x47 },
+	{ 0x1c64, 0x1b }, { 0x1dd8, 0xba }, { 0x1c0c, 0x9f }, { 0x1c10, 0x9f },
+	{ 0x1c14, 0xb7 }, { 0x1c18, 0x4e }, { 0x1c1c, 0x65 }, { 0x1c20, 0x6b },
+	{ 0x1c24, 0x15 }, { 0x1c28, 0x0d }, { 0x1c2c, 0x15 }, { 0x1c30, 0x0d },
+	{ 0x1c34, 0x15 }, { 0x1c38, 0x0d }, { 0x1c3c, 0x15 }, { 0x1c40, 0x1d },
+	{ 0x1c44, 0x15 }, { 0x1c48, 0x0d }, { 0x1c4c, 0x15 }, { 0x1c50, 0x0d },
+	{ 0x1c5c, 0x02 }, { 0x1ca0, 0x04 }, { 0x1c8c, 0x44 }, { 0x1c70, 0xe7 },
+	{ 0x1c74, 0x03 }, { 0x1c78, 0x40 }, { 0x1c7c, 0x00 }, { 0x1cb8, 0x75 },
+	{ 0x1cb0, 0x86 }, { 0x1cbc, 0x13 }, { 0x1cac, 0x04 },
+};
+
+static const struct phy_reg_val dwc3_qmp_pcs_usb_tbl[] = {
+	{ 0x1f18, 0xf8 }, { 0x1f38, 0x07 },
+};
+
+static const struct phy_reg_val dwc3_qusb2_tbl[] = {
+	{ 0x004, 0x03 }, { 0x18c, 0x7c }, { 0x02c, 0x80 }, { 0x184, 0x0a },
+	{ 0x0b4, 0x19 }, { 0x194, 0x40 }, { 0x198, 0x20 }, { 0x214, 0x21 },
+	{ 0x220, 0x00 }, { 0x224, 0x58 }, { 0x240, 0x30 }, { 0x244, 0x29 },
+	{ 0x248, 0xca }, { 0x24c, 0x04 }, { 0x250, 0x03 }, { 0x23c, 0x00 },
+};
+
+static void
+phy_setbits(vm_offset_t base, uint32_t off, uint32_t val)
+{
+	wr(base + off, rd(base + off) | val);
+}
+
+static void
+phy_clrbits(vm_offset_t base, uint32_t off, uint32_t val)
+{
+	wr(base + off, rd(base + off) & ~val);
+}
+
+static void
+phy_write_tbl(vm_offset_t base, const struct phy_reg_val *tbl, uint32_t n, uint32_t delta)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		wr(base + tbl[i].off + delta, tbl[i].val);
+	}
+}
+
+/* the QMP USB3 PHY: com init, then serdes/lanes/pcs, out of reset, polled ready */
+static bool
+dwc3_qmp_init(const struct hakios_board *board, vm_offset_t gcc)
+{
+	vm_offset_t phy;
+
+	phy = ml_io_map(board->usb.usb3_phy, 0x3000);   /* live.dts ssphy reg size */
+	if (phy == 0) {
+		say("usb: phy: the QMP USB3 PHY could not be mapped\n");
+		return false;
+	}
+	/* both BCRs asserted then released (qmp_combo_com_init's reset bulk) */
+	wr(gcc + GCC_USB3_PHY_PRIM_BCR, rd(gcc + GCC_USB3_PHY_PRIM_BCR) | 1u);
+	wr(gcc + GCC_USB3_DP_PHY_PRIM_BCR, rd(gcc + GCC_USB3_DP_PHY_PRIM_BCR) | 1u);
+	delay(1000);
+	wr(gcc + GCC_USB3_PHY_PRIM_BCR, rd(gcc + GCC_USB3_PHY_PRIM_BCR) & ~1u);
+	wr(gcc + GCC_USB3_DP_PHY_PRIM_BCR, rd(gcc + GCC_USB3_DP_PHY_PRIM_BCR) & ~1u);
+	delay(1000);
+	/* aux source: TCXO (parent_map_3 source 0, its only freq) at pre_div 1 */
+	if (!rcgr_set(gcc, GCC_USB3_PRIM_PHY_AUX_CLK_SRC_CMD, 1u)) {
+		say("usb: phy: the QMP aux clock did not take\n");
+		return false;
+	}
+	if (!cbcr_on(gcc, GCC_USB3_PRIM_PHY_AUX_CLK_CBCR) ||
+	    !cbcr_on(gcc, GCC_USB3_PRIM_PHY_COM_AUX_CLK_CBCR) ||
+	    !cbcr_on(gcc, GCC_USB3_PRIM_CLKREF_CLK_CBCR)) {
+		say("usb: phy: a QMP clock stays off\n");
+		return false;
+	}
+	/* common block (qmp_combo_com_init, USB3DP mode: its cfg default) */
+	phy_setbits(phy, QMP_COM_POWER_DOWN, 1u);            /* SW_PWRDN */
+	phy_setbits(phy, QMP_COM_RESET_OVRD, 0xfu);          /* SW reset mux+reset, DP and USB3 */
+	wr(phy + QMP_COM_TYPEC_CTRL, 1u << 1);               /* SW_PORTSELECT_MUX, normal lane */
+	wr(phy + QMP_COM_MODE_CTRL, 0x3u);                   /* USB3_MODE | DP_MODE */
+	phy_clrbits(phy, QMP_COM_RESET_OVRD, 0xfu);          /* both PCS blocks out of reset */
+	phy_clrbits(phy, QMP_COM_SWI_CTRL, 0x03u);
+	phy_clrbits(phy, QMP_COM_SW_RESET, 1u);
+	phy_setbits(phy, QMP_PCS + QMP_PCS_POWER_DOWN, 1u);  /* SW_PWRDN */
+	/* serdes tuning, the pipe branch on, then both lanes and the PCS blocks */
+	phy_write_tbl(phy, dwc3_qmp_serdes_tbl, PHY_TBL_LEN(dwc3_qmp_serdes_tbl), 0);
+	wr(gcc + GCC_USB3_PRIM_PHY_PIPE_CLK_CBCR, rd(gcc + GCC_USB3_PRIM_PHY_PIPE_CLK_CBCR) | 1u);
+	phy_write_tbl(phy, dwc3_qmp_tx_tbl, PHY_TBL_LEN(dwc3_qmp_tx_tbl), 0);
+	phy_write_tbl(phy, dwc3_qmp_tx_tbl, PHY_TBL_LEN(dwc3_qmp_tx_tbl), 0x400);  /* lane 2: txb */
+	phy_write_tbl(phy, dwc3_qmp_rx_tbl, PHY_TBL_LEN(dwc3_qmp_rx_tbl), 0);
+	phy_write_tbl(phy, dwc3_qmp_rx_tbl, PHY_TBL_LEN(dwc3_qmp_rx_tbl), 0x400);  /* lane 2: rxb */
+	phy_write_tbl(phy, dwc3_qmp_pcs_tbl, PHY_TBL_LEN(dwc3_qmp_pcs_tbl), 0);
+	phy_write_tbl(phy, dwc3_qmp_pcs_usb_tbl, PHY_TBL_LEN(dwc3_qmp_pcs_usb_tbl), 0);
+	delay(20);                                           /* has_pwrdn_delay */
+	phy_clrbits(phy, QMP_PCS + QMP_PCS_SW_RESET, 1u);    /* out of reset */
+	phy_setbits(phy, QMP_PCS + QMP_PCS_START_CTRL, 0x3u); /* SERDES_START | PCS_START */
+	for (unsigned w = 0; w <= 10000; w += 200) {
+		if (!(rd(phy + QMP_PCS + QMP_PCS_STATUS1) & QMP_PHYSTATUS)) {
+			say("usb: phy: QMP USB3 PHY ready (PCS_STATUS %#x)\n",
+			    rd(phy + QMP_PCS + QMP_PCS_STATUS1));
+			return true;
+		}
+		delay(200);
+	}
+	say("usb: phy: the QMP USB3 PHY did not come ready (PCS_STATUS %#x)\n",
+	    rd(phy + QMP_PCS + QMP_PCS_STATUS1));
+	return false;
+}
+
+/* the QUSB2 PHY: config clock, reset, v2 table, PLL lock polled */
+static bool
+dwc3_qusb2_init(const struct hakios_board *board, vm_offset_t gcc)
+{
+	vm_offset_t phy;
+
+	phy = ml_io_map(board->usb.usb2_phy, 0x400);   /* live.dts qusb reg size */
+	if (phy == 0) {
+		say("usb: phy: the QUSB2 PHY could not be mapped\n");
+		return false;
+	}
+	if (!cbcr_on(gcc, GCC_USB_PHY_CFG_AHB2PHY_CLK_CBCR)) {
+		say("usb: phy: the QUSB2 config clock stays off\n");
+		return false;
+	}
+	wr(gcc + GCC_QUSB2PHY_PRIM_BCR, rd(gcc + GCC_QUSB2PHY_PRIM_BCR) | 1u);
+	delay(100);
+	wr(gcc + GCC_QUSB2PHY_PRIM_BCR, rd(gcc + GCC_QUSB2PHY_PRIM_BCR) & ~1u);
+	delay(100);
+	phy_setbits(phy, QUSB2_POWER_DOWN, 0x23u);   /* v2 cfg disable_ctrl, before tuning */
+	phy_write_tbl(phy, dwc3_qusb2_tbl, PHY_TBL_LEN(dwc3_qusb2_tbl), 0);
+	phy_clrbits(phy, QUSB2_POWER_DOWN, 1u);      /* POWER_DOWN clear: PHY on */
+	delay(150);
+	for (unsigned w = 0; w <= 10000; w += 100) {
+		if (rd(phy + QUSB2_PLL_STATUS) & 1u) {   /* CORE_READY_STATUS */
+			say("usb: phy: QUSB2 PHY ready (PLL_STATUS %#x)\n",
+			    rd(phy + QUSB2_PLL_STATUS) & 0xffu);
+			return true;
+		}
+		delay(100);
+	}
+	say("usb: phy: the QUSB2 PLL did not lock (PLL_STATUS %#x)\n",
+	    rd(phy + QUSB2_PLL_STATUS) & 0xffu);
+	return false;
+}
+
+/* both PHYs, each fail-soft: a missing base is said and skipped */
+static void
+dwc3_phy_init(const struct hakios_board *board, vm_offset_t gcc)
+{
+	if (board->usb.usb2_phy != 0) {
+		(void)dwc3_qusb2_init(board, gcc);
+	} else {
+		say("usb: phy: disabled: the SoC file does not say where the QUSB2 PHY is (usb { })\n");
+	}
+	if (board->usb.usb3_phy != 0) {
+		(void)dwc3_qmp_init(board, gcc);
+	} else {
+		say("usb: phy: disabled: the SoC file does not say where the QMP USB3 PHY is (usb { })\n");
 	}
 }
 
@@ -650,6 +888,9 @@ hakios_dwc3_init(void)
 	if (!dwc3_power_on(board, &gcc, &dwc3)) {
 		return;
 	}
+	if (asked >= 2) {   /* usb=1 stays read-only: clocks, reset, registers said */
+		dwc3_phy_init(board, gcc);
+	}
 	gctl = rd(dwc3 + DWC3_GCTL);
 	say("usb: DWC3 at %#x: version %#x, GHWPA0 %#x GHWPA1 %#x GHWPA2 %#x, GSTS %#x, GCTL %#x "
 	    "(port capability %u: %s), DSTS %#x, GSBUSCFG0 %#x, GUSB2PHYCFG0 %#x, GUSB3PIPECTL0 %#x\n",
@@ -665,7 +906,7 @@ hakios_dwc3_init(void)
 		dwc3_gadget_start(board, dwc3);
 		return;
 	}
-	say("usb: probe done: clocks on and registers read; usb=2 brings up EP0 only (no bulk "
-	    "endpoints, and no PHY driver for the QUSB2 at %#x or the QMP USB3 at %#x)\n",
+	say("usb: probe done: clocks on and registers read; usb=2 also inits the PHYs at %#x and "
+	    "%#x and brings up EP0 only (no bulk endpoints)\n",
 	    board->usb.usb2_phy, board->usb.usb3_phy);
 }
