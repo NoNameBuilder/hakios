@@ -70,6 +70,11 @@
 	sdhci {
 		sdhc2 = <0x08804000>;             // the SDCC2 host controller (hc_mem)
 		sdhc2-size = <0x00001000>;        // the hc_mem window
+		sdhc1 = <0x007c4000>;             // the SDCC1 host controller (hc_mem; stock eMMC, live.dts sdhci@7c4000)
+		sdhc1-size = <0x00001000>;        // the hc_mem window (cmdq_mem/cmdq_ice windows not mapped: not driven)
+		gcc-sdcc1-ahb-cbcr = <0x012008>;  // gcc_sdcc1_ahb_clk.halt_reg (gcc-sm7150.c)
+		gcc-sdcc1-apps-cbcr = <0x01200c>; // gcc_sdcc1_apps_clk.halt_reg
+		gcc-sdcc1-apps-src = <0x012028>;  // gcc_sdcc1_apps_clk_src.cmd_rcgr
 		gcc-sdcc2-ahb-cbcr = <0x014008>;  // gcc_sdcc2_ahb_clk.halt_reg
 		gcc-sdcc2-apps-cbcr = <0x014004>; // gcc_sdcc2_apps_clk.halt_reg
 		gcc-sdcc2-apps-src = <0x01400c>;  // gcc_sdcc2_apps_clk_src.cmd_rcgr
