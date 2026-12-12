@@ -29,6 +29,8 @@
 0003-iokit.patch                iokit/
 
 # Mach: scheduling, IPC policy, panics and what is logged about them.
+# launchd compat: 3403 mach_ports_register expansion + IKOT_TASK_CONTROL OOL exemptions.
+0011-ipc-launchd-compat.patch   osfmk/ipc/ipc_policy.c osfmk/ipc/ipc_kmsg.c osfmk/ipc/mach_msg.c
 0004-mach.patch                 osfmk/ipc/ osfmk/kern/ bsd/kern/sys_work_interval.c libkern/c++/OSKext.cpp
 
 # Virtual memory: the shared region and the dyld pager for a cache rewritten without PAC.

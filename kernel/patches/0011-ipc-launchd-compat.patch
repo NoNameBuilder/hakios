@@ -1,0 +1,100 @@
+diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
+--- a/osfmk/ipc/ipc_kmsg.c
++++ b/osfmk/ipc/ipc_kmsg.c
+@@ -2932,6 +2932,39 @@ ipc_kmsg_copyin_body(
+ 		}
+ 	}
+ 
++	/*
++	 * hakios: old launchd mach_ports_register (msg id 3403) sends one
++	 * OOL_PORTS_DESCRIPTOR; the generated server requires 3 inline port
++	 * descriptors (size 84). Expand in place, moving the copied-in refs
++	 * (count<=3) and padding with MACH_PORT_NULL. The defs routine
++	 * has no trailing fields, so any trailing udata/padding in the
++	 * old stub's send_size is dropped: size is normalized below.
++	 */
++	if (hdr->msgh_id == 3403 && dsc_count == 1 &&
++	    hdr->msgh_size >= ikm_kdata_size(hdr) &&
++	    hdr->msgh_size <= ikm_kdata_size(hdr) + 2 * KERNEL_DESC_SIZE) {
++		mach_msg_kdescriptor_t *d = &kbase->msgb_dsc_array[0];
++
++		if (mach_msg_kdescriptor_type(d) == MACH_MSG_OOL_PORTS_DESCRIPTOR &&
++		    d->kdesc_port_array.count <= 3) {
++			mach_port_array_t a = d->kdesc_port_array.address;
++			mach_msg_size_t n = d->kdesc_port_array.count;
++
++			memset(&d[1], 0, 2 * sizeof(*d));
++			for (mach_msg_size_t i = 0; i < 3; i++) {
++				d[i].kdesc_port.name = (i < n) ? a[i].port
++				    : CAST_MACH_NAME_TO_PORT(MACH_PORT_NULL);
++				d[i].kdesc_port.disposition = MACH_MSG_TYPE_PORT_SEND;
++				d[i].kdesc_port.type = MACH_MSG_PORT_DESCRIPTOR;
++			}
++			mach_port_array_free(a, n);
++			kbase->msgb_dsc_count = 3;
++			hdr->msgh_size = ikm_kdata_size(hdr);
++			/* signed at old size in copyin_header; re-sign like :2224 */
++			ipc_kmsg_init_trailer_and_sign(kmsg, current_task());
++		}
++	}
++
+ 	assert(psize == 0);
+ 	return MACH_MSG_SUCCESS;
+ }
+diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
+--- a/osfmk/ipc/ipc_policy.c
++++ b/osfmk/ipc/ipc_policy.c
+@@ -894,7 +894,16 @@ ipc_validate_kmsg_header_from_user(
+ 	if (ipc_sec_is_policy_enforced(IPC_SEC_POLICY_RESTRICT_OOL_PORT_ARRAYS) &&
+ 	    send_uctx->send_dsc_port_arrays_count &&
+ 	    ipc_should_apply_policy(current_policy, IPC_POLICY_ENHANCED_V2)) {
+-		if (!ip_is_port_array_allowed(dest_port)) {
++		/*
++		 * hakios: launchd (Darwin 16.5) sends an OOL port array to its
++		 * own task-control port before spawn; dest IKOT_TASK_CONTROL is
++		 * the sender's own control port here. Exempt only that dest type:
++		 * denying it produced a guard exception and a kernel-synthesized
++		 * signal 9 / namespace 23 death of launchd. All other dest types
++		 * keep the existing restriction.
++		 */
++		if (!ip_is_port_array_allowed(dest_port) &&
++		    ip_type(dest_port) != IKOT_TASK_CONTROL) {
+ 			ipc_triage_policy_violation_and_expect_deny(
+ 				IPC_SEC_POLICY_RESTRICT_OOL_PORT_ARRAYS,
+ 				NULL,
+@@ -906,7 +915,9 @@ ipc_validate_kmsg_header_from_user(
+ 			return MACH_SEND_INVALID_OPTIONS;
+ 		}
+ 
+-		if (send_uctx->send_dsc_port_arrays_count > 1) {
++		/* hakios: same launchd-to-self task-control exemption as above. */
++		if (send_uctx->send_dsc_port_arrays_count > 1 &&
++		    ip_type(dest_port) != IKOT_TASK_CONTROL) {
+ 			ipc_triage_policy_violation_and_expect_deny(
+ 				IPC_SEC_POLICY_RESTRICT_OOL_PORT_ARRAYS,
+ 				NULL,
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -660,6 +660,8 @@ mach_msg_trap_send(
+ 	vm_map_t          map = current_map();
+ 	ipc_kmsg_t        kmsg;
+ 	mach_msg_return_t mr;
++	/* hakios: room for 1->3 OOL expansion of msg id 3403 in copyin_body */
++	mach_msg_size_t   alloc_dsc = send_uctx->send_dsc_count;
+ 
+ 	assert(options & MACH64_SEND_MSG);
+ 
+@@ -701,8 +703,11 @@ mach_msg_trap_send(
+ 	 * Now that we have validated send_msg_size, send_aux_size and
+ 	 * send_dsc_count, copy in the message.
+ 	 */
++	if (send_uctx->send_header.msgh_id == 3403 && alloc_dsc < 3) {
++		alloc_dsc = 3;
++	}
+ 	kmsg = ipc_kmsg_alloc(send_uctx->send_msg_size, send_uctx->send_aux_size,
+-	    send_uctx->send_dsc_count, IPC_KMSG_ALLOC_USER);
++	    alloc_dsc, IPC_KMSG_ALLOC_USER);
+ 	if (kmsg == IKM_NULL) {
+ 		return MACH_SEND_NO_BUFFER;
+ 	}
