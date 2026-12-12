@@ -1745,9 +1745,14 @@ wsa_pcm_session(void)
  * recording cannot both run, their opens refuse or drop -- unshare the slice when both must),
  * ASM write packets are board/sound.c's period_write() verbatim in shape (address, map handle,
  * bytes, period), and the DSP's write-done events are sound.c events()'s, taken through the
- * events-second slot (board/mic.c's) while this session is up. No ADM route and no AFE port is
- * started, as in the probe: samples reach the DSP's session; whether they reach the WSA DMA RX
- * port is that still-missing route's business, not this node's.
+ * events-second slot (board/mic.c's) while this session is up. sound=5 adds the two legs the
+ * probe/sound=4 lack, in board/sound.c's playback order with board/mic.c's codec-DMA port:
+ * an ADM playback device path to the WSA DMA RX port (0xB000: mainline q6afe.c's
+ * AFE_PORT_ID_WSA_CODEC_DMA_RX_0), the ASM session matrix-routed to its COPP, then the AFE
+ * port configured (CODEC_DMA_CONFIG: 48 kHz, 16 bits, 2 channels, mask 3) and started;
+ * their closes are in wsa_pcm_session_close() below, in mic.c dsp_off()'s order. Session 2
+ * stays shared with the microphones': no session allocator idiom exists in this tree
+ * (board/sound.c hardcodes 1, board/mic.c 2), so a distinct id waits until both can run.
  *
  * /dev/hakios-speaker (board/mic.c's node, board/torch.c's one-word read): write() takes whole
  * s16le stereo frames at 48 kHz (the format set below), copies them into 20 ms periods and sends
@@ -1771,6 +1776,20 @@ wsa_pcm_session(void)
 #define WSA_PCM_PERIODS                         8
 #define WSA_PCM_PERIOD_FRAMES                   960             /* 20 ms */
 #define WSA_PCM_PERIOD_BYTES                    (WSA_PCM_PERIOD_FRAMES * 4)
+#define WSA_APR_SVC_ADM                         8
+#define WSA_ADM_CMD_DEVICE_OPEN_V5              0x00010326u
+#define WSA_ADM_CMDRSP_DEVICE_OPEN_V5           0x00010329u
+#define WSA_ADM_CMD_DEVICE_CLOSE_V5             0x00010327u
+#define WSA_ADM_CMD_MATRIX_MAP_ROUTINGS_V5      0x00010325u
+#define WSA_ADM_PATH_PLAYBACK                   1
+#define WSA_ADM_MATRIX_AUDIO_RX                 0
+#define WSA_ADM_TOPOLOGY_NONE                   0x00010312u
+#define WSA_AFE_PORT_CMD_DEVICE_START           0x000100e5u
+#define WSA_AFE_PORT_CMD_DEVICE_STOP            0x000100e6u
+#define WSA_AFE_PORT_CMD_SET_PARAM_V2           0x000100efu
+#define WSA_AFE_MODULE_AUDIO_DEV_INTERFACE      0x0001020cu
+#define WSA_AFE_PARAM_ID_CODEC_DMA_CONFIG       0x000102b8u
+#define WSA_DMA_RX_PORT                         0xB000u   /* AFE_PORT_ID_WSA_CODEC_DMA_RX_0 (mainline q6afe.c:317) */
 
 static LCK_GRP_DECLARE(wsa_pcm_lock_group, "hakios-speaker");
 static LCK_MTX_DECLARE(wsa_pcm_lock, &wsa_pcm_lock_group);  /* the node, its periods and counters */
@@ -1779,6 +1798,8 @@ static uintptr_t wsa_pcm_memory;
 static uint64_t wsa_pcm_address;          /* as the DSP is to know it */
 static uint32_t wsa_pcm_handle;
 static bool wsa_pcm_taken, wsa_pcm_mapped, wsa_pcm_stream_open;
+static uint32_t wsa_pcm_copp;
+static bool wsa_pcm_copp_open, wsa_pcm_port_on;
 static bool wsa_pcm_live;                 /* a live session is up and the thread is parked on it */
 static volatile bool wsa_pcm_stop;        /* the last close: the parked thread takes everything down */
 static unsigned wsa_pcm_opens, wsa_pcm_period, wsa_pcm_fill;  /* fill: frames in the current period */
@@ -1974,6 +1995,48 @@ wsa_pcm_node_make(void)
 	return true;
 }
 
+/* A parameter of the WSA DMA RX port (board/sound.c afe_port_param(): the header is the port, then the size). */
+static bool
+wsa_pcm_afe_port_param(const char *what, uint32_t module, uint32_t param, const void *data, uint16_t size)
+{
+	uint8_t packet[16 + sizeof(struct wsa_afe_param) + 64];
+	struct wsa_afe_param *p = (struct wsa_afe_param *)(packet + 16);
+
+	if (size > 64) {
+		return false;
+	}
+	bzero(packet, sizeof(packet));
+	*(uint16_t *)packet = WSA_DMA_RX_PORT;
+	*(uint16_t *)(packet + 2) = (uint16_t)(sizeof(*p) + size);
+	p->module = module;
+	p->param = param;
+	p->size = size;
+	memcpy(packet + 16 + sizeof(*p), data, size);
+	return wsa_command(what, WSA_APR_SVC_AFE, 0, WSA_AFE_PORT_CMD_SET_PARAM_V2, packet,
+		16 + (uint32_t)sizeof(*p) + size, 0, NULL);
+}
+
+/* The WSA DMA RX port (0xB000): 2 channels of 16 bits at 48 kHz, mask 3 (mainline
+ * q6afe_cdc_dma_port_prepare()'s default (1 << channels) - 1), then started (board/mic.c
+ * dsp_port_on(): on before it is asked for, so an unanswered start is stopped below). */
+static bool
+wsa_pcm_afe_on(void)
+{
+	struct {
+		uint32_t version, rate;
+		uint16_t bits, format, channels, mask;
+	} __attribute__((packed)) config = { 1, WSA_PCM_RATE, WSA_PCM_BITS, 0, WSA_PCM_CHANNELS, 3 };
+	uint16_t start[2] = { WSA_DMA_RX_PORT, 0 };
+
+	if (!wsa_pcm_afe_port_param("the port 0xB000 (WSA DMA RX): 2 channels of 16 bits at 48 kHz",
+		WSA_AFE_MODULE_AUDIO_DEV_INTERFACE, WSA_AFE_PARAM_ID_CODEC_DMA_CONFIG, &config, sizeof(config))) {
+		return false;
+	}
+	wsa_pcm_port_on = true;
+	return wsa_command("the port 0xB000, started", WSA_APR_SVC_AFE, 0, WSA_AFE_PORT_CMD_DEVICE_START, start,
+		sizeof(start), 0, NULL);
+}
+
 /* The live session, taken down (board/mic.c path-off's order: stream, unmap, events, memory). */
 static void
 wsa_pcm_session_close(void)
@@ -1984,6 +2047,18 @@ wsa_pcm_session_close(void)
 		(void)wsa_command("the stream, closed", WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_CLOSE, NULL, 0, 0,
 			NULL);
 		wsa_pcm_stream_open = false;
+	}
+	if (wsa_pcm_copp_open) {
+		(void)wsa_command("the device path, closed", WSA_APR_SVC_ADM, (uint16_t)wsa_pcm_copp,
+			WSA_ADM_CMD_DEVICE_CLOSE_V5, NULL, 0, 0, NULL);
+		wsa_pcm_copp_open = false;
+	}
+	if (wsa_pcm_port_on) {
+		uint16_t stop[2] = { WSA_DMA_RX_PORT, 0 };
+
+		(void)wsa_command("the port 0xB000, stopped", WSA_APR_SVC_AFE, 0, WSA_AFE_PORT_CMD_DEVICE_STOP, stop,
+			sizeof(stop), 0, NULL);
+		wsa_pcm_port_on = false;
 	}
 	if (wsa_pcm_mapped) {
 		(void)wsa_command("our periods, unmapped", WSA_APR_SVC_ASM, 0, WSA_ASM_CMD_SHARED_MEM_UNMAP_REGIONS, &handle,
@@ -2005,7 +2080,7 @@ wsa_pcm_session_close(void)
  * opened unanswered-for, closed all the same -- when the DSP is not up (the probe's REFUSED, and no
  * node: node creation is the caller's next step only on true here). */
 static bool
-wsa_pcm_session_live(void)
+wsa_pcm_session_live(bool with_port)
 {
 	struct hakios_apr_answer answer;
 	struct {
@@ -2026,6 +2101,19 @@ wsa_pcm_session_live(void)
 		uint16_t is_signed, reserved;
 		uint8_t map[8];
 	} __attribute__((packed)) format = { 20, WSA_PCM_CHANNELS, WSA_PCM_BITS, WSA_PCM_RATE, 1, 0, { 1, 2 } };
+	struct {
+		uint16_t flags, mode, endpoint1, endpoint2;
+		uint32_t topology;
+		uint16_t channels, bits;
+		uint32_t rate;
+		uint8_t map[8];
+	} __attribute__((packed)) adm_open = { 0, WSA_ADM_PATH_PLAYBACK, WSA_DMA_RX_PORT, 0xffff, WSA_ADM_TOPOLOGY_NONE,
+										   WSA_PCM_CHANNELS, WSA_PCM_BITS, WSA_PCM_RATE, { 1, 2 } };
+	struct {
+		uint32_t matrix, sessions;
+		uint16_t session, copps;
+		uint16_t copp[2];
+	} __attribute__((packed)) route = { WSA_ADM_MATRIX_AUDIO_RX, 1, WSA_ASM_SESSION, 1, { 0, 0 } };
 	uint32_t run[3] = { 0, 0, 0 };
 	uint32_t bytes = 0;
 	bool opened = false, ok = false;
@@ -2056,12 +2144,33 @@ wsa_pcm_session_live(void)
 		wsa_pcm_handle = answer.words[0];
 		say("speaker-wsa: our %u pages at %#llx are the DSP's handle %#x\n", WSA_PCM_PERIODS, (unsigned long long)wsa_pcm_address,
 			wsa_pcm_handle);
-		ok = wsa_command("a PCM stream opened for writing: 16-bit linear PCM, no processing", WSA_APR_SVC_ASM,
-			WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_OPEN_WRITE_V3, &write, sizeof(write), 0, NULL);
-		opened = ok || wsa_unanswered;
+		if (ok && with_port) {
+			ok = wsa_command("a device path to the WSA DMA RX port: playback, 2 channels of 16 bits at 48 kHz",
+				WSA_APR_SVC_ADM, WSA_DMA_RX_PORT, WSA_ADM_CMD_DEVICE_OPEN_V5, &adm_open, sizeof(adm_open),
+				WSA_ADM_CMDRSP_DEVICE_OPEN_V5, &answer);
+			if (ok && answer.words[0] != 0) {
+				say("speaker-wsa: the device path: REFUSED: %s\n", hakios_apr_status_name(answer.words[0]));
+				ok = false;
+			}
+			if (ok) {
+				wsa_pcm_copp_open = true;
+				wsa_pcm_copp = answer.words[1] & 0xffff;
+				route.copp[0] = (uint16_t)wsa_pcm_copp;
+				say("speaker-wsa: the device path to port %#x is open: COPP %u\n", WSA_DMA_RX_PORT, wsa_pcm_copp);
+			}
+		}
+		if (ok) {
+			ok = wsa_command("a PCM stream opened for writing: 16-bit linear PCM, no processing", WSA_APR_SVC_ASM,
+				WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_OPEN_WRITE_V3, &write, sizeof(write), 0, NULL);
+			opened = ok || wsa_unanswered;
+		}
 		if (opened) {
 			/* (an open the DSP did not answer for may have happened all the same: the close below) */
 			wsa_pcm_stream_open = true;
+		}
+		if (ok && with_port) {
+			ok = wsa_command("session 2 routed to the device path", WSA_APR_SVC_ADM, 0,
+				WSA_ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), 0, NULL);
 		}
 	}
 	if (ok) {
@@ -2072,12 +2181,20 @@ wsa_pcm_session_live(void)
 		ok = wsa_command("the session, run", WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_ASM_SESSION_CMD_RUN_V2, run,
 			sizeof(run), 0, NULL);
 	}
+	if (ok && with_port) {
+		ok = wsa_pcm_afe_on();
+	}
 	if (!ok) {
 		wsa_pcm_session_close();
 		return false;
 	}
 	wsa_pcm_live = true;
-	say("speaker-wsa: the live PCM session is up (opened, formatted, run): /dev/hakios-speaker next\n");
+	if (with_port) {
+		say("speaker-wsa: the live PCM session is up (opened, routed, formatted, run, WSA DMA RX port on): "
+			"/dev/hakios-speaker next\n");
+	} else {
+		say("speaker-wsa: the live PCM session is up (opened, formatted, run): /dev/hakios-speaker next\n");
+	}
 	return true;
 }
 
@@ -2487,17 +2604,17 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 			}
 		}
 		if (done && wsa_level >= 3 && third_ok) {
-			bool session_ok = (wsa_level == 3) ? wsa_pcm_session() : wsa_pcm_session_live();
+			bool session_ok = (wsa_level == 3) ? wsa_pcm_session() : wsa_pcm_session_live(wsa_level >= 5);
 
 			if (!session_ok) {
 				third_ok = false;   /* (the session refused or incomplete: standby below still runs) */
-			} else if (wsa_level == 4 && !wsa_pcm_node_make()) {
+			} else if (wsa_level >= 4 && !wsa_pcm_node_make()) {
 				wsa_pcm_session_close();
 				third_ok = false;
 			}
 		}
 		if (wsa_pcm_live) {
-			/* (sound=4: everything stays up -- clocks, master, programmed amplifiers, the
+			/* (sound>=4: everything stays up -- clocks, master, programmed amplifiers, the
 			 * live session -- until the node's last close; the session close is the probe's
 			 * close, done from here, then standby and the rest below as at sound=3.) */
 			while (!wsa_pcm_stop && !leaving) {
@@ -2549,8 +2666,8 @@ hakios_speaker_wsa_init(void)
 		wsa_level = 0;
 		return;
 	}
-	wsa_level = wsa_level > 4 ? 4 : wsa_level;  /* (sound=3: RX clocks + PCM session groundwork; sound=4: the live session
-	 * and /dev/hakios-speaker, below) */
+	wsa_level = wsa_level > 5 ? 5 : wsa_level;  /* (sound=3: RX clocks + PCM session groundwork; sound=4: the live session
+	 * and /dev/hakios-speaker; sound=5: + ADM path and the AFE WSA DMA RX port, below) */
 	if (kernel_thread_start(wsa_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	} else {
