@@ -976,6 +976,8 @@ struct htc_ctx {
 	uint8_t dhcp_pkt[14 + 20 + 8 + 300];	/* discover/request frame, built in place */
 	unsigned stage, if_rx, if_tx;		/* state stage (below) + ifnet counters */
 	bool dhcp_active, ifnet_attached;	/* client running / en0 link attached */
+	bool deauth_seen, reconnecting;		/* poll-thread reconnect state */
+	unsigned deauth_reason;
 };
 static struct htc_ctx htc_ctx;
 static uint8_t htc_seq[9];	/* per-endpoint HTC seq_no (ath10k_htc_prepare_tx_skb) */
@@ -1208,6 +1210,22 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 			    get16(frame + 24) == 0 && get16(frame + 26) == 2) {
 				htc_ctx.auth_status = get16(frame + 28);
 				htc_ctx.auth_seen = true;
+			}
+			return;
+		}
+		if (subtype == 12 || subtype == 10) {	/* deauth / disassoc (ieee80211_mgmt: reason le16 @24) */
+			if (htc_ctx.stage >= WIFI_STAGE_ASSOC && htc_ctx.ifnet_attached &&
+			    frame_len >= 26) {
+				unsigned reason = get16(frame + 24);
+
+				htc_ctx.deauth_reason = reason;
+				htc_ctx.deauth_seen = true;
+				htc_ctx.dhcp_bound = false;
+				htc_ctx.keys_installed = false;
+				htc_ctx.stage = WIFI_STAGE_SCANNED;
+				say(subtype == 12 ? "wifi: deauth reason %u\n" :
+				    "wifi: disassoc reason %u\n", reason);
+				hakios_net_link_state_unit(0, false);	/* link-off (net.c KEV) */
 			}
 			return;
 		}
@@ -2426,12 +2444,92 @@ wifi_if_transmit(mbuf_t packet, size_t length)
 	return true;
 }
 
+static const char *wmi_vdev_create_start(void);
+static const char *wmi_peer_create(void);
+static const char *wmi_peer_assoc_up(void);
+static const char *wpa_handshake(void);
+static const char *htt_auth(void);
+static const char *htt_assoc_req(void);
+static void wmi_vdev_delete(void);
+
+/* Reconnect after deauth/disassoc, on net.c's poll thread (CE1's owner
+ * post-attach, so no second drainer races it; the en0 link is down, so
+ * net_output refuses TX meanwhile). Rounds bounded as mlme:
+ * IEEE80211_ASSOC_MAX_TRIES 3 (mlme.c). Each round: vdev delete (0x5002,
+ * CE3-ordered ahead of the recreate), auth -> assoc -> peer-assoc ->
+ * vdev-up -> keys -> DHCP, then link-on. Give-up token; never past cap. */
+static void
+wifi_reconnect(void)
+{
+	const char *problem;
+	unsigned round, assoc_tries;
+	bool ok = false;
+
+	htc_ctx.deauth_seen = false;
+	htc_ctx.reconnecting = true;
+	for (round = 1; round <= 3 && !ok; round++) {
+		say("wifi: reconnect round %u\n", round);
+		wmi_vdev_delete();
+		htc_ctx.auth_seen = htc_ctx.assoc_seen = false;
+		htc_ctx.vdev_started = htc_ctx.peer_mapped = false;
+		problem = wmi_vdev_create_start();
+		if (problem == NULL) {
+			problem = wmi_peer_create();
+		}
+		if (problem == NULL) {
+			problem = htt_auth();
+		}
+		if (problem == NULL) {
+			for (assoc_tries = 0; assoc_tries < 3 && !htc_ctx.assoc_seen; assoc_tries++) {
+				problem = htt_assoc_req();
+				if (problem != NULL) {
+					break;
+				}
+				htc_wait(WAIT_ASSOCPOLL, 1000);
+			}
+			if (problem == NULL && !htc_ctx.assoc_seen) {
+				problem = "no association response";
+			}
+		}
+		if (problem == NULL && htc_ctx.assoc_status != 0) {
+			problem = "association was refused";
+		}
+		if (problem == NULL) {
+			htc_ctx.stage = WIFI_STAGE_ASSOC;
+			say("wifi3990: assoc aid %u status %u\n", htc_ctx.assoc_aid, htc_ctx.assoc_status);
+			problem = wmi_peer_assoc_up();
+		}
+		if (problem == NULL) {
+			htc_ctx.stage = WIFI_STAGE_UP;
+			if (htc_ctx.wpa_mode) {
+				problem = wpa_handshake();
+			}
+		}
+		if (problem != NULL) {
+			say("wifi: reconnect round %u failed: %s\n", round, problem);
+			continue;
+		}
+		ok = true;
+	}
+	htc_ctx.reconnecting = false;
+	if (!ok) {
+		say("wifi: reconnect give up after 3 rounds\n");
+		return;
+	}
+	dhcp_client();		/* bound lease (soft fail keeps assoc+keys) */
+	say("wifi: reconnected round %u\n", round - 1);
+	hakios_net_link_state_unit(0, true);	/* link-on again (net.c KEV) */
+}
+
 static unsigned
 wifi_if_poll(void)
 {
 	unsigned before = htc_ctx.if_rx;
 
 	ce1_drain();	/* the interface thread is CE1's owner from here on */
+	if (htc_ctx.deauth_seen && htc_ctx.ifnet_attached && !htc_ctx.reconnecting) {
+		wifi_reconnect();
+	}
 	return htc_ctx.if_rx - before;
 }
 
