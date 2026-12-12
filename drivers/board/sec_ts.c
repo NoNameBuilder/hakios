@@ -90,6 +90,11 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_EVENT_BUFF_SIZE          16
 #define SEC_TS_MAX_EVENTS               31
 #define SEC_TS_COORDINATE_EVENT         0
+#define SEC_TS_STATUS_EVENT               1
+#define SEC_TS_STYPE_ERR                  1       /* (sec_ts.h TYPE_STATUS_EVENT_ERR; INFO is 2) */
+#define SEC_TS_STYPE_INFO                 2
+#define SEC_TS_ACK_BOOT_COMPLETE          0x00    /* status_id (sec_ts.h SEC_TS_ACK_*) */
+#define SEC_TS_ERR_EVENT_QUEUE_FULL       0x01
 #define SEC_TS_ACTION_PRESS             1
 #define SEC_TS_ACTION_MOVE              2
 #define SEC_TS_ACTION_RELEASE           3
@@ -905,6 +910,25 @@ coordinate(const uint8_t *event)
 	contact[id].kind = kind;
 }
 
+/* A status event (eid 1, sec_ts_event_status): the vendor releases every finger when the chip's
+ * event queue is full, and when a watchdog-reset boot completes (then sense-on again, its
+ * reinit's settings being ones this driver never changes after identify). */
+static void
+status(const uint8_t *event)
+{
+	uint32_t stype = (event[0] >> 2) & 0xf;
+
+	if (stype == SEC_TS_STYPE_ERR && event[1] == SEC_TS_ERR_EVENT_QUEUE_FULL) {
+		say("sec_ts: the chip's event queue is full: every finger is released\n");
+		release_all();
+	}
+	if (stype == SEC_TS_STYPE_INFO && event[1] == SEC_TS_ACK_BOOT_COMPLETE && event[2] == 0x20) {
+		say("sec_ts: the chip completed a boot: every finger is released, sense-on again\n");
+		release_all();
+		(void)command(SEC_TS_CMD_SENSE_ON);
+	}
+}
+
 /*
  * The event stack: one event read (16 bytes), and while the first one's last byte says more are
  * waiting, the next ones. An event whose two low bits are both set is not a report and clears the
@@ -943,6 +967,8 @@ read_events(void)
 	for (;;) {
 		if ((event[0] & 0x3) == SEC_TS_COORDINATE_EVENT) {
 			coordinate(event);
+		} else if ((event[0] & 0x3) == SEC_TS_STATUS_EVENT) {
+			status(event);
 		}
 		seen.events++;
 		if (count++ >= left) {
