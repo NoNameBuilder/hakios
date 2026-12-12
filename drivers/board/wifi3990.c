@@ -957,6 +957,9 @@ struct htc_ctx {
 	uint8_t ap_ht[26], ap_vht[12];	/* chosen AP HT/VHT cap IE bodies (45/191) */
 	unsigned ap_ht_len, ap_vht_len;
 	unsigned ht_seen, vht_seen, ie_token_count;
+	uint8_t ap_htop[22], ap_vhtop[5];	/* chosen AP HT/VHT operation IE bodies (61/192) */
+	unsigned ap_htop_len, ap_vhtop_len;
+	unsigned ht_op_tokens, vht_op_tokens;
 	/* vdev/peer (step B) */
 	bool vdev_started, peer_mapped;
 	uint32_t vdev_start_status;
@@ -1213,8 +1216,9 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 		unsigned freq = get32(hdr);
 		int32_t rssi = (int32_t)get32(hdr + 24);
 		uint8_t ssid[32], supp[8], ext[16], rsn[64], ht[26], vht[12];
+		uint8_t htop[22], vhtop[5];
 		unsigned ssid_len = 0, supp_len = 0, ext_len = 0, rsn_len = 0;
-		unsigned ht_len = 0, vht_len = 0, i, io;
+		unsigned ht_len = 0, vht_len = 0, htop_len = 0, vhtop_len = 0, i, io;
 		bool privacy;
 
 		if (((fc >> 2) & 3) != 0) {
@@ -1307,6 +1311,14 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 				/* VHT Capabilities: 12B body (ieee80211_vht_cap) */
 				memcpy(vht, frame + io + 2, 12);
 				vht_len = 12;
+			} else if (id == 61 && htop_len == 0 && ilen >= 22) {
+				/* HT Operation: 22B (ieee80211_ht_operation) */
+				memcpy(htop, frame + io + 2, 22);
+				htop_len = 22;
+			} else if (id == 192 && vhtop_len == 0 && ilen >= 5) {
+				/* VHT Operation: 5B (ieee80211_vht_operation) */
+				memcpy(vhtop, frame + io + 2, 5);
+				vhtop_len = 5;
 			}
 			io += 2 + ilen;
 		}
@@ -1320,6 +1332,19 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 			say("wifi: ht seen %u vht %u\n",
 				htc_ctx.ht_seen, htc_ctx.vht_seen);
 			htc_ctx.ie_token_count++;
+		}
+		if (htop_len != 0 && htc_ctx.ht_op_tokens < 8) {
+			/* ht_param: sec offset bits0-1 + chan width set bit2 */
+			unsigned width = (htop[1] & 0x04) != 0 ||
+				(htop[1] & 0x03) != 0 ? 40 : 20;
+
+			say("wifi: ht op chan %u width %u\n", htop[0], width);
+			htc_ctx.ht_op_tokens++;
+		}
+		if (vhtop_len != 0 && htc_ctx.vht_op_tokens < 8) {
+			say("wifi: vht op width %u pri %u center %u\n",
+				vhtop[0], htop_len != 0 ? htop[0] : 0, vhtop[1]);
+			htc_ctx.vht_op_tokens++;
 		}
 		if (htc_ctx.wpa_mode) {
 			unsigned want_len = 0;
@@ -1353,6 +1378,10 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 		htc_ctx.ap_ht_len = ht_len;
 		memcpy(htc_ctx.ap_vht, vht, vht_len);
 		htc_ctx.ap_vht_len = vht_len;
+		memcpy(htc_ctx.ap_htop, htop, htop_len);
+		htc_ctx.ap_htop_len = htop_len;
+		memcpy(htc_ctx.ap_vhtop, vhtop, vhtop_len);
+		htc_ctx.ap_vhtop_len = vhtop_len;
 		htc_ctx.ap_freq = freq;
 		htc_ctx.ap_rssi = rssi;
 		htc_ctx.ap_have = true;
