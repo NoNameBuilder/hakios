@@ -503,6 +503,15 @@ hakios_sdhci_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf)
 	return 0;
 }
 
+/* total 512-byte sectors on the identified card, 0 when no card is
+ * identified (sdmmc>=2 has not run to success): the capacity half of the
+ * read API's contract, for READ CAPACITY(10). */
+uint32_t
+hakios_sdhci_sector_count(void)
+{
+	return sd_state.ready ? sd_state.sectors : 0;
+}
+
 /* say a sector-0 buffer as an MBR: the signature word at 510, then the
  * four 16-byte entries at 446 (boot flag, type at +4, start LBA and
  * sector count little-endian at +8/+12). A type 0xee entry is a GPT

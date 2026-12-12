@@ -12,5 +12,6 @@
 #include <stdint.h>
 
 int hakios_sdhci_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf);
+uint32_t hakios_sdhci_sector_count(void);
 
 #endif /* HAKIOS_SDHCI_H */
