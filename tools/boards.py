@@ -1203,7 +1203,7 @@ def table_text(socs, boards):
                     f'.swr_tx_slew = {{ {", ".join(str(v) for v in lpass.get("swr_tx_slew", []))} }}, .swr_tx_function = {{ {", ".join(str(v) for v in lpass.get("swr_tx_function", []))} }}, '
                     f'.swr_rx_pin_count = {len(lpass.get("swr_rx_pins", []))}, '
                     f'.swr_rx_pins = {{ {", ".join(str(v) for v in lpass.get("swr_rx_pins", []))} }}, '
-                    f'.swr_rx_slew = {{ {", ".join(str(v) for v in lpass.get("swr_rx_slew", []))} }}, .swr_rx_function = {{ {", ".join(str(v) for v in lpass.get("swr_rx_function", []))} }}"'
+                    f'.swr_rx_slew = {{ {", ".join(str(v) for v in lpass.get("swr_rx_slew", []))} }}, .swr_rx_function = {{ {", ".join(str(v) for v in lpass.get("swr_rx_function", []))} }}'
                     + ''.join(f', .{key} = {lpass[key]:#x}' for key in ('afe_vote_macro', 'afe_vote_dcodec',
                                 'afe_clk_tx_core', 'afe_clk_tx_npl', 'afe_clk_hz', 'afe_clk_rx_core', 'afe_clk_rx_npl',
                                 'rx_macro', 'wsa_macro', 'wsa_swr', 'wsa_swr_hctl') if key in lpass)
