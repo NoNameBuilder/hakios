@@ -456,6 +456,10 @@ compose_live_log(const struct kernel_live *live, uint64_t slide)
 	uint64_t n, room = sizeof(out_buf) - 8192;
 
 	if (believable) {
+		flush_dcache((uint64_t)(uintptr_t)(live->log_len + slide), (uint64_t)(uintptr_t)(live->log_len + slide) + 8);
+		flush_dcache((uint64_t)(uintptr_t)(live->log_ring_at + slide), (uint64_t)(uintptr_t)(live->log_ring_at + slide) + 8);
+		flush_dcache((uint64_t)(uintptr_t)(live->log_wrapped + slide), (uint64_t)(uintptr_t)(live->log_wrapped + slide) + 8);
+		flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + live->log_head + live->log_ring);
 		len = *(volatile uint32_t *)(live->log_len + slide);
 		ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
 		wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);

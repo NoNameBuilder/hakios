@@ -145,6 +145,36 @@ log_hold_requested(void)
 	return kernel_panicked;
 }
 
+/*
+ * Bytes to write from offset 0: the staged log rounded to blocks, extended with
+ * the zeros compose_logs left past its end up to KERNEL_LOG_OFFSET, so a short
+ * run leaves no previous run's log standing past its end. The fixed kernel copy
+ * at KERNEL_LOG_OFFSET (write_logs) is not touched. Clamped to the partition and
+ * to out_buf; the caller re-checks the bounds.
+ */
+static uint64_t
+log_write_len(efi_block_io *bio, uint64_t bs, uint64_t staged)
+{
+	uint64_t len = bs != 0 ? (staged + 1 + bs - 1) / bs * bs : 0;
+	uint64_t bytes, end = KERNEL_LOG_OFFSET;
+
+	if (bs == 0 || bio->media->last_block >= ~0ULL / bs) {
+		return len;
+	}
+	bytes = (bio->media->last_block + 1) * bs;
+	if (LOG_PARTITION_OFFSET % bs != 0 || LOG_PARTITION_OFFSET > bytes) {
+		return len;
+	}
+	if (end > bytes - LOG_PARTITION_OFFSET) {
+		end = bytes - LOG_PARTITION_OFFSET;
+	}
+	if (end > sizeof(out_buf)) {
+		end = sizeof(out_buf);
+	}
+	end = end / bs * bs;
+	return len < end ? end : len;
+}
+
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
@@ -209,7 +239,7 @@ write_logs(const char *klog, uint64_t klog_len)
 	 * Nothing past the partition's end: the log is written from its first block, and a logdump smaller than the
 	 * log (or a medium that says its blocks are of no size) is not written at all rather than written beyond.
 	 */
-	len = bs != 0 ? (staged_len + 1 + bs - 1) / bs * bs : 0;
+	len = log_write_len(bio, bs, staged_len);
 	if (bs == 0 || LOG_PARTITION_OFFSET % bs != 0 || bio->media->last_block >= ~0ULL / bs ||
 	    LOG_PARTITION_OFFSET + len > (bio->media->last_block + 1) * bs || len > sizeof(out_buf)) {
 		print("log: NOT WRITTEN to the log partition: %d bytes, the partition has %d blocks of %d\n", staged_len + 1,
@@ -250,4 +280,32 @@ static void
 flush_log(void)
 {
 	write_logs(NULL, 0);
+}
+
+/*
+ * Write the staged log exactly as composed (a live kernel log, compose_live_log)
+ * without recomposing it away, through the same gate as write_logs: only while
+ * UEFI's transfer list is the controller's (hc_list_is_uefis). No fixed-offset
+ * kernel copy: that is written only for a returned log. Zero-extension to
+ * KERNEL_LOG_OFFSET as in write_logs, so a harvest past a shorter log leaves
+ * no residue standing past its end.
+ */
+static void
+write_staged_partition(void)
+{
+	efi_block_io *bio = find_log_partition();
+	uint64_t bs, len;
+
+	if (bio == NULL || bio->media == NULL || !hc_list_is_uefis()) {
+		return;
+	}
+	bs = bio->media->block_size;
+	len = log_write_len(bio, bs, staged_len);
+	if (bs == 0 || LOG_PARTITION_OFFSET % bs != 0 || bio->media->last_block >= ~0ULL / bs ||
+	    LOG_PARTITION_OFFSET + len > (bio->media->last_block + 1) * bs || len > sizeof(out_buf)) {
+		return;
+	}
+	if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, LOG_PARTITION_OFFSET / bs, len, out_buf))) {
+		bio->flush_blocks(bio);
+	}
 }

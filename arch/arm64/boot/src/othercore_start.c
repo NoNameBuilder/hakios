@@ -123,7 +123,13 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 				} else {
 					note_kernel_progress(live, slide, noted);
 				}
-				flush_log();
+				if (arrived && live != NULL) {
+					/* the live kernel log with the loader's: what survives a reset from here */
+					compose_live_log(live, slide);
+					write_staged_partition();
+				} else {
+					flush_log();
+				}
 			}
 		}
 		/*
