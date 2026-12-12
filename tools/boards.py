@@ -123,6 +123,9 @@ SOC_SCHEMA = {
     'scmi_perf': {'shmem': (int, True), 'mailbox': (int, True), 'doorbell': (int, True)},
     'usb': {'dwc3': (int, True), 'dwc3_size': (int, False), 'usb2_phy': (int, False), 'usb3_phy': (int, False),
             'gcc_usb30_gdscr': (int, False), 'gcc_usb30_bcr': (int, False), 'gcc_usb30_master_cbcr': (int, False), 'gcc_usb30_master_src': (int, False), 'gcc_usb30_mock_cbcr': (int, False), 'gcc_usb30_mock_src': (int, False), 'gcc_usb30_sleep_cbcr': (int, False), 'gcc_cfg_noc_usb3_cbcr': (int, False), 'gcc_aggre_usb3_cbcr': (int, False)},
+    'sdhci': {'sdhc2': (int, True), 'sdhc2_size': (int, False),
+              'gcc_sdcc2_ahb_cbcr': (int, False), 'gcc_sdcc2_apps_cbcr': (int, False), 'gcc_sdcc2_apps_src': (int, False),
+              'bus_width': (int, False), 'hc_irq': (int, False), 'cd_gpio': (int, False)},
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
                 'domains': ([int], False), 'domain_cores': ([int], True)},
@@ -693,6 +696,14 @@ def load_soc(path, problems):
             if isinstance(usb.get(key), int) and (usb[key] & 3 or not 0 <= usb[key] < 0x1f0000):
                 problems.add(f'{shown(path)} [usb]', f'{key} is a register\'s offset in GCC: a multiple of 4 '
                              'below 0x1f0000 (the size the dwc3 driver maps of GCC)')
+    sdhci = data.get('sdhci')
+    if isinstance(sdhci, dict):
+        # (the sdhci driver maps 0x1f0000 of GCC -- gcc-sm7150's reg size -- and reads and writes
+        # these registers through that map: sdhci.c, the GCC SDCC2 clocks)
+        for key in ('gcc_sdcc2_ahb_cbcr', 'gcc_sdcc2_apps_cbcr', 'gcc_sdcc2_apps_src'):
+            if isinstance(sdhci.get(key), int) and (sdhci[key] & 3 or not 0 <= sdhci[key] < 0x1f0000):
+                problems.add(f'{shown(path)} [sdhci]', f'{key} is a register\'s offset in GCC: a multiple of 4 '
+                             'below 0x1f0000 (the size the sdhci driver maps of GCC)')
     smmu = data.get('smmu')
     if isinstance(smmu, dict):
         for key in ('audio_stream', 'wifi_stream', 'camera_stream'):
@@ -1162,6 +1173,14 @@ def table_text(socs, boards):
                        f'.gcc_usb30_sleep_cbcr = {usb.get("gcc_usb30_sleep_cbcr", 0):#x}, '
                        f'.gcc_cfg_noc_usb3_cbcr = {usb.get("gcc_cfg_noc_usb3_cbcr", 0):#x}, '
                        f'.gcc_aggre_usb3_cbcr = {usb.get("gcc_aggre_usb3_cbcr", 0):#x} }},')
+        sdhci = soc.get('sdhci')
+        if sdhci:
+            out.append(f'\t\t.sdhci = {{ .sdhc2 = {sdhci["sdhc2"]:#010x}, .sdhc2_size = {sdhci.get("sdhc2_size", 0):#x}, '
+                       f'.gcc_sdcc2_ahb_cbcr = {sdhci.get("gcc_sdcc2_ahb_cbcr", 0):#x}, '
+                       f'.gcc_sdcc2_apps_cbcr = {sdhci.get("gcc_sdcc2_apps_cbcr", 0):#x}, '
+                       f'.gcc_sdcc2_apps_src = {sdhci.get("gcc_sdcc2_apps_src", 0):#x}, '
+                       f'.bus_width = {sdhci.get("bus_width", 0)}, .hc_irq = {sdhci.get("hc_irq", 0)}, '
+                       f'.cd_gpio = {sdhci.get("cd_gpio", 0)} }},')
         scmi = soc.get('scmi_perf')
         if scmi:
             out.append(f'\t\t.scmi_perf = {{ .shmem = {scmi["shmem"]:#010x}, .mailbox = {scmi["mailbox"]:#010x}, '
@@ -1818,7 +1837,7 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
                          'dispcc_mdss_pclk0_cbcr', 'dispcc_mdss_byte0_cbcr', 'dispcc_mdss_byte0_intf_cbcr',
                          'dispcc_mdss_esc0_cbcr', 'dispcc_mdss_byte0_src', 'dispcc_mdss_byte0_div',
                          'dispcc_mdss_pclk0_src', 'dispcc_mdss_esc0_src'))
-        for part in ('display', 'pins', 'spmi', 'rpmh', 'ipc', 'smmu', 'adreno', 'thermal', 'cpufreq', 'usb'):
+        for part in ('display', 'pins', 'spmi', 'rpmh', 'ipc', 'smmu', 'adreno', 'thermal', 'cpufreq', 'usb', 'sdhci'):
             if part in soc:
                 soc_section(out, part, soc[part], above, after)
         if 'lpass' in soc:

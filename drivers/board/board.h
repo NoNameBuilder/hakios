@@ -477,6 +477,16 @@ struct hakios_board {
 		uint32_t gcc_usb30_sleep_cbcr, gcc_cfg_noc_usb3_cbcr, gcc_aggre_usb3_cbcr;
 	} usb;
 
+	/* the microSD SDHCI host, SDCC2 (soc: sdhci { }): its base and window, the GCC registers of
+	 * its clocks (offsets in GCC, gcc-sm7150.c), and what the probe does not touch yet -- the
+	 * bus width, the host interrupt's SPI number and the card-detect GPIO (TLMM), recorded
+	 * for the card driver. 0: not described */
+	struct {
+		uint32_t sdhc2, sdhc2_size;
+		uint32_t gcc_sdcc2_ahb_cbcr, gcc_sdcc2_apps_cbcr, gcc_sdcc2_apps_src;
+		uint32_t bus_width, hc_irq, cd_gpio;
+	} sdhci;
+
 	/* CPU performance mailbox (soc: scmi-perf { }). */
 	struct {
 		uint32_t shmem, mailbox, doorbell;

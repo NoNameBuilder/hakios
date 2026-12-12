@@ -162,6 +162,15 @@ config BACKLIGHT
 	  running (MDSS DSI 2.2 and later), or darkened in software (board/backlight.c, backlight=). Automatic brightness
 	  and the thermal cap on it too.
 
+config SDHCI
+	bool "The microSD SDHCI host (SDCC2): probed (clocks on, version read)"
+	default y
+	select QCOM_GCC
+	help
+	  The SDCC2 SDHCI host probed (board/sdhci.c, sdmmc=1): its GCC clocks
+	  turned on and its version and capability registers read. No card
+	  init: there is no MMC core in this tree yet.
+
 config DWC3
 	bool "The USB DWC3 controller: probed (clocks on, version read)"
 	default y
