@@ -24,6 +24,7 @@
  * boot-complete status events lifting every finger (the vendor's precedent).
  * The rest of a report tokened raw, and a stack that ends early.
  * The touch-function bitmask tokened at identify, glove bit said.
+ * Wakeup reports tokened and never posted as contacts.
  * flipcover, stylus, proximity and jig still post nothing.
  * (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
@@ -254,6 +255,27 @@ event_fields(unsigned z, unsigned major, unsigned minor, unsigned noise, unsigne
 	staged[staged_events - 1][6] = (uint8_t)((staged[staged_events - 1][6] & 0xc0) | (z & 0x3f));
 	staged[staged_events - 1][8] = (uint8_t)noise;
 	staged[staged_events - 1][9] = (uint8_t)max_strength;
+}
+
+/* a wakeup/gesture report (eid 2): type in bits 5-2 of byte 0, gesture id byte 1,
+ * data bytes 2-5; x/y pack as the vendor unpacks them (see the scenarios) */
+static void
+event_gesture(unsigned type, unsigned gesture, unsigned data1, unsigned data2, unsigned data3, unsigned data4, unsigned left)
+{
+	uint8_t *e;
+
+	if (staged_events >= 64) {
+		return;
+	}
+	e = staged[staged_events++];
+	memset(e, 0, 16);
+	e[0] = (uint8_t)(2 | (type & 0xf) << 2);
+	e[1] = (uint8_t)gesture;
+	e[2] = (uint8_t)data1;
+	e[3] = (uint8_t)data2;
+	e[4] = (uint8_t)data3;
+	e[5] = (uint8_t)data4;
+	e[7] = (uint8_t)(left & 0x1f);
 }
 
 static void
@@ -1522,6 +1544,46 @@ touch_functions_tokened_with_glove_bit(void)
 	return failures != 0;
 }
 
+static int
+doubletap_wakeup_report_tokened_not_posted(void)
+{
+	phone("phone-sec");
+	event_gesture(1, 1, 6, 12, 0x48, 0, 1);
+	event(1, ACTION_PRESS, 100, 200, 0);
+	begin();
+	WAIT_FOR(posts >= 1, 3000);
+	usleep(50000);
+	CHECK(logged("touch: wakeup report type 1 gesture 1 x 100 y 200"), "the wakeup token: %s", log_text);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	CHECK(posts == 1, "%u posts: the wakeup report posted no contact", posts);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+unknown_gesture_type_tokened_not_posted(void)
+{
+	phone("phone-sec");
+	event_gesture(9, 7, 0, 0, 0, 0, 0);
+	begin();
+	no_posts("an unknown gesture type");
+	CHECK(logged("touch: wakeup report type 9 gesture 7"), "the unknown-type token: %s", log_text);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+a_truncated_wakeup_stack_posts_nothing(void)
+{
+	phone("phone-sec");
+	event_gesture(1, 1, 6, 12, 0x48, 0, 2);
+	begin();
+	no_posts("a wakeup report whose stack ends early");
+	CHECK(logged("touch: wakeup report type 1 gesture 1 x 100 y 200"), "the one arrived report tokened: %s", log_text);
+	quiesce();
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -1566,6 +1628,9 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "report_fields_tokened_raw", report_fields_tokened_raw },
 	{ "a_short_stack_posts_only_what_arrived", a_short_stack_posts_only_what_arrived },
 	{ "touch_functions_tokened_with_glove_bit", touch_functions_tokened_with_glove_bit },
+	{ "doubletap_wakeup_report_tokened_not_posted", doubletap_wakeup_report_tokened_not_posted },
+	{ "unknown_gesture_type_tokened_not_posted", unknown_gesture_type_tokened_not_posted },
+	{ "a_truncated_wakeup_stack_posts_nothing", a_truncated_wakeup_stack_posts_nothing },
 };
 
 int
