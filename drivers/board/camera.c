@@ -281,6 +281,8 @@ struct bus {
 };
 static struct bus pmic_bus = { .name = "the PM8008i's I2C" };    /* (its pins: the board's camera { } pmic_pins) */
 static struct bus cci_bus;              /* the sensor's (from hw) */
+static unsigned cci_timed;              /* the masters whose bus timing the engine has written (power_down clears) */
+static bool cci_warned;                 /* an engine failure has been said */
 
 static void
 i2c_start(struct bus *b)
@@ -337,6 +339,13 @@ bus_take(struct bus *b)
 }
 
 /*
+ * The sensor bus through the CCI engine (below, where its registers are named): 1 answered,
+ * 0 the engine was asked and failed, -1 it was not asked (this level, this board, this window
+ * or this transfer's size: nothing was programmed, and the hand bus below is used as before).
+ */
+static int cci_transfer(uint8_t address, const uint8_t *out, unsigned out_count, uint8_t *in, unsigned in_count);
+
+/*
  * A transaction: `out' (the register's address, and for a write the data) written, then for a read
  * `in_count' bytes read after a repeated start. False if anybody did not acknowledge.
  */
@@ -344,6 +353,14 @@ static bool
 i2c_transfer(struct bus *b, uint8_t address, const uint8_t *out, unsigned out_count, uint8_t *in, unsigned in_count)
 {
 	bool answered;
+
+	if (b == &cci_bus) {
+		int r = cci_transfer(address, out, out_count, in, in_count);
+
+		if (r >= 0) {
+			return r != 0;
+		}
+	}
 
 	if (!bus_take(b)) {
 		return false;
@@ -1341,6 +1358,8 @@ power_down(void)
 	supply_off(&hw->vana);
 	supply_off(&hw->vdig);
 	gdsc_off();
+	cci_timed = 0;	/* the engine's timing died with the domain */
+	cci_warned = false;
 	/*
 	 * The PM8008i itself stays as it is between one use of the camera and the next: out of reset and
 	 * enabled, with its LDOs off (they are switched above). Put back into reset it does come out
@@ -2680,6 +2699,33 @@ smmu_down(void)
 #define CCI_I2C_Mm_SDA_CTL_2(m) (0x10c + 0x100 * (m))
 #define CCI_I2C_Mm_MISC_CTL(m)  (0x110 + 0x100 * (m))
 
+/* the engine's queues and completion (i2c-qcom-cci.c: cci_init :249, the interrupt
+ * handler :136, cci_run_queue :292 with CCI_TIMEOUT 100 ms :70, validate :315,
+ * read :332, write :385; the cci_v2_data queues and lengths are at :718-722) */
+#define CCI_RESET_CMD                 0x004
+#define CCI_RESET_CMD_MASK            0x0f73f3f7u
+#define CCI_QUEUE_START               0x008
+#define CCI_HALT_REQ                  0x034
+#define CCI_I2C_Mm_READ_DATA(m)       (0x118 + 0x100 * (m))
+#define CCI_I2C_Mm_READ_BUF_LEVEL(m)  (0x11c + 0x100 * (m))
+#define CCI_I2C_Mm_Qn_EXEC_WORD_CNT(m, n) (0x300 + 0x200 * (m) + 0x100 * (n))
+#define CCI_I2C_Mm_Qn_CUR_WORD_CNT(m, n)  (0x304 + 0x200 * (m) + 0x100 * (n))
+#define CCI_I2C_Mm_Qn_LOAD_DATA(m, n)     (0x310 + 0x200 * (m) + 0x100 * (n))
+#define CCI_IRQ_GLOBAL_CLEAR_CMD      0xc00
+#define CCI_IRQ_MASK_0                0xc04
+#define CCI_IRQ_CLEAR_0               0xc08
+#define CCI_IRQ_STATUS_0              0xc0c
+#define CCI_IRQ_M0_ERROR              0x18000ee6u
+#define CCI_IRQ_M1_ERROR              0x60ee6000u
+#define CCI_IRQ_RST_DONE_ACK          (1u << 24)
+#define CCI_IRQ_MASK_ALL              ((1u << 0) | (1u << 4) | (1u << 8) | (1u << 12) | (1u << 16) | (1u << 20) | \
+                                       (1u << 24) | (1u << 25) | (1u << 26) | CCI_IRQ_M0_ERROR | CCI_IRQ_M1_ERROR)
+#define CCI_I2C_SET_PARAM             1
+#define CCI_I2C_REPORT                8
+#define CCI_I2C_WRITE                 9
+#define CCI_I2C_READ                  10
+#define CCI_I2C_REPORT_IRQ_EN         (1u << 8)
+
 #define CSID_HW_VERSION         0x000
 #define CSID_RST_STROBES        0x010
 #define CSID_CSI2_RX_IRQ_STATUS 0x020
@@ -3075,11 +3121,218 @@ camss_probe(void)
 }
 
 /*
+ * The sensor bus through the CCI engine instead of by hand (above): the same transaction
+ * i2c_transfer() makes -- `out' written, then `in_count' bytes read -- as mainline's
+ * i2c-qcom-cci.c makes two messages of it (cci_xfer :423): the write on queue 0, the read
+ * on queue 1. Polling stands in for its interrupt handler (cci_isr :136): the status is
+ * read, written back to clear and the global clear pulsed, exactly as there; a queue that
+ * does not finish inside CCI_TIMEOUT (100 ms, :70) is reset and timed again, as
+ * cci_run_queue does (:292). The pins are not touched: they stay in the serial engine's
+ * function as the boot loader left them (i2c_gpio.h), which the hand bus gives back as
+ * found after every transaction [the stock pin states name that function cci_i2c, with a
+ * pull-up: live.dts cci0_active/cci1_active; the numeric function is not written here].
+ *
+ * Asked only at cam>=2 while the titan domain is on (so the look() after power_down asks
+ * the hand bus, as before), on a board whose SoC file names the engine (CAMERA.cci), for a
+ * sensor on CCI0 -- the one base the profile carries -- within the cci_v2_data quirks
+ * (queues of 64 and 16 words, at most 11 bytes written and 12 read). Anything else is
+ * not asked (-1: nothing programmed) and i2c_transfer() uses the hand bus as before; a
+ * transfer the engine was asked and failed returns 0 and is never made again by hand --
+ * the pins may still be the engine's. The timing is written at first use in a power
+ * window (power_down forgets it, above), for the master the sensor is on.
+ */
+static vm_offset_t cci;
+
+/* mainline cci_init's timing for one master (i2c-qcom-cci.c :249), the FAST set as in the
+ * probe below, and the interrupt mask it writes there (the handler's bits, polled here) */
+static void
+cci_time(unsigned m)
+{
+	wr(cci + CCI_I2C_Mm_SCL_CTL(m), 38u << 16 | 56u);	/* thigh | tlow */
+	wr(cci + CCI_I2C_Mm_SDA_CTL_0(m), 40u << 16 | 40u);	/* tsu_sto | tsu_sta */
+	wr(cci + CCI_I2C_Mm_SDA_CTL_1(m), 22u << 16 | 35u);	/* thd_dat | thd_sta */
+	wr(cci + CCI_I2C_Mm_SDA_CTL_2(m), 62u);		/* tbuf */
+	wr(cci + CCI_I2C_Mm_MISC_CTL(m), 6u << 4 | 3u);	/* scl_stretch_en 0 << 8 | trdhld 6 << 4 | tsp 3 */
+	wr(cci + CCI_IRQ_MASK_0, CCI_IRQ_MASK_ALL);
+	cci_timed |= 1u << m;
+}
+
+/* cci_isr by polling: 1 the queue reported done, 0 an error bit (the halt is asked, as
+ * there), -1 nothing inside 100 ms. The status that ended it is in *irq. */
+static int
+cci_wait(unsigned m, uint32_t done, uint32_t *irq)
+{
+	uint32_t err = m == 0 ? CCI_IRQ_M0_ERROR : CCI_IRQ_M1_ERROR;
+
+	*irq = 0;
+	for (unsigned ms = 0; ms < 100; ms++) {
+		uint32_t st = rd(cci + CCI_IRQ_STATUS_0);
+
+		if (st == 0) {
+			wait_ms(1);
+			continue;
+		}
+		wr(st, cci + CCI_IRQ_CLEAR_0);
+		wr(1, cci + CCI_IRQ_GLOBAL_CLEAR_CMD);
+		*irq = st;
+		if (st & err) {
+			wr(1u << m, cci + CCI_HALT_REQ);
+			return 0;
+		}
+		if (st & done) {
+			return 1;
+		}
+		wait_ms(1);	/* another queue's bit, cleared above: keep waiting */
+	}
+	return -1;
+}
+
+/* cci_run_queue (:292): the loaded words become the ones to execute, the queue is
+ * started, completion waited for; a timeout resets the whole controller and times
+ * this master again (:304-310) -- the other master's timing does not survive a reset,
+ * so cci_timed forgets both and the other master is timed at its next use. */
+static int
+cci_run(unsigned m, unsigned q, uint32_t done, uint32_t *irq)
+{
+	int r;
+
+	wr(rd(cci + CCI_I2C_Mm_Qn_CUR_WORD_CNT(m, q)), cci + CCI_I2C_Mm_Qn_EXEC_WORD_CNT(m, q));
+	wr(1u << (m * 2 + q), cci + CCI_QUEUE_START);
+	r = cci_wait(m, done, irq);
+	if (r < 0) {
+		wr(CCI_RESET_CMD_MASK, cci + CCI_RESET_CMD);
+		(void)cci_wait(m, CCI_IRQ_RST_DONE_ACK, irq);
+		cci_timed = 0;
+		cci_time(m);
+	}
+	return r;
+}
+
+/* cci_validate_queue (:315): a queue still holding words is asked to report them out
+ * first; a full one (the load pointer at the queue's size) fails, as there (-2). */
+static int
+cci_drain(unsigned m, unsigned q, uint32_t *irq)
+{
+	uint32_t cur = rd(cci + CCI_I2C_Mm_Qn_CUR_WORD_CNT(m, q));
+
+	if (cur == (q == 0 ? 64u : 16u)) {
+		return -2;
+	}
+	if (cur == 0) {
+		return 1;
+	}
+	wr(CCI_I2C_REPORT | CCI_I2C_REPORT_IRQ_EN, cci + CCI_I2C_Mm_Qn_LOAD_DATA(m, q));
+	return cci_run(m, q, 1u << ((q == 0 ? 4u : 8u) + m * 12), irq);
+}
+
+/* cci_i2c_write (:385) on queue 0: the slave addressed, then the write command and `out'
+ * packed into words, then a report asked for. */
+static int
+cci_write(unsigned m, unsigned address, const uint8_t *out, unsigned out_count, uint32_t *irq)
+{
+	int r = cci_drain(m, 0, irq);
+
+	if (r != 1) {
+		return r;
+	}
+	wr(CCI_I2C_SET_PARAM | (address & 0x7f) << 4, cci + CCI_I2C_Mm_Qn_LOAD_DATA(m, 0));
+	for (unsigned j = 0; j < 1 + out_count; j += 4) {
+		uint32_t word = 0;
+
+		for (unsigned k = 0; k < 4 && j + k < 1 + out_count; k++) {
+			uint32_t byte = j + k == 0 ? CCI_I2C_WRITE | out_count << 4 : out[j + k - 1];
+
+			word |= byte << (8 * k);
+		}
+		wr(word, cci + CCI_I2C_Mm_Qn_LOAD_DATA(m, 0));
+	}
+	wr(CCI_I2C_REPORT | CCI_I2C_REPORT_IRQ_EN, cci + CCI_I2C_Mm_Qn_LOAD_DATA(m, 0));
+	return cci_run(m, 0, 1u << (4 + m * 12), irq);
+}
+
+/* cci_i2c_read (:332) on queue 1, with its unpacking of the read buffer: the first byte
+ * of the first word is not the slave's. */
+static int
+cci_read(unsigned m, unsigned address, uint8_t *in, unsigned in_count, uint32_t *irq)
+{
+	int r = cci_drain(m, 1, irq);
+	uint32_t words;
+	unsigned index = 0;
+	bool first = true;
+
+	if (r != 1) {
+		return r;
+	}
+	wr(CCI_I2C_SET_PARAM | (address & 0x7f) << 4, cci + CCI_I2C_Mm_Qn_LOAD_DATA(m, 1));
+	wr(CCI_I2C_READ | in_count << 4, cci + CCI_I2C_Mm_Qn_LOAD_DATA(m, 1));
+	r = cci_run(m, 1, 1u << (m * 12), irq);
+	if (r != 1) {
+		return r;
+	}
+	words = rd(cci + CCI_I2C_Mm_READ_BUF_LEVEL(m));
+	if (words != in_count / 4 + 1) {
+		return -3;
+	}
+	do {
+		uint32_t val = rd(cci + CCI_I2C_Mm_READ_DATA(m));
+
+		for (unsigned i = 0; i < 4 && index < in_count; i++) {
+			if (first) {
+				first = false;
+				continue;
+			}
+			in[index++] = (uint8_t)((val >> (i * 8)) & 0xff);
+		}
+	} while (--words != 0);
+	return 1;
+}
+
+static int
+cci_transfer(uint8_t address, const uint8_t *out, unsigned out_count, uint8_t *in, unsigned in_count)
+{
+	unsigned m;
+	uint32_t irq = 0, nack;
+	const char *what;
+	int r = 1;
+
+	if (level < 2 || CAMERA.cci == 0 || hw->cci != 0 || hw->cci_master > 1 || out_count > 11 ||
+	    in_count > 12 || (out_count == 0 && in_count == 0) ||
+	    (rd(camcc + TITAN_TOP_GDSCR) & GDSC_ON) == 0) {
+		return -1;	/* not asked: the hand bus, as before (cam=1 keeps it byte for byte) */
+	}
+	m = hw->cci_master;
+	if (cci == 0) {
+		cci = ml_io_map(CAMERA.cci, 0x1000);
+	}
+	if ((cci_timed & (1u << m)) == 0) {
+		cci_time(m);
+	}
+	if (out_count != 0) {
+		r = cci_write(m, address, out, out_count, &irq);
+	}
+	if (r == 1 && in_count != 0) {
+		r = cci_read(m, address, in, in_count, &irq);
+	}
+	if (r == 1) {
+		return 1;
+	}
+	nack = m == 0 ? (1u << 27) | (1u << 28) : (1u << 29) | (1u << 30);
+	what = r == -1 ? "timed out" : r == -2 ? "found a full queue" : r == -3 ? "read the wrong number of words" :
+	    irq & nack ? "not acknowledged" : "met an engine error";
+	if (!cci_warned) {
+		say("camera: cci transfer: master %u slave %#x %s (irq %#x)\n", m, address, what, irq);
+		cci_warned = true;
+	}
+	return 0;
+}
+
+/*
  * cam=2, after camss_probe() above, in its own titan_up window: the CCI
  * MMIO engine's version register and the selected sensor's master's bus
  * timing, written with mainline's FAST (400 kHz) parameters and read
- * back. No transfers: the probes above reached the sensor by hand on
- * the master's pins (i2c_gpio.h); this shows the engine block answers
+ * back. No transfers: the probes above reached the sensor through the sensor
+ * bus (by hand, or through the engine above where the profile asks it);
+ * this shows the engine block answers
  * and takes its timing. The SoC file's cci base is CCI0 only (0: not
  * said); a sensor on CCI1, or blocks that did not come up, skip with a
  * token and the probes stand. The timing is mainline i2c-qcom-cci.c's
@@ -3093,7 +3346,6 @@ camss_probe(void)
 static void
 cci_probe(void)
 {
-	static vm_offset_t cci;
 	unsigned m;
 
 	if (CAMERA.cci == 0) {
@@ -3117,11 +3369,7 @@ cci_probe(void)
 	if (cci == 0) {
 		cci = ml_io_map(CAMERA.cci, 0x1000);
 	}
-	wr(cci + CCI_I2C_Mm_SCL_CTL(m), 38u << 16 | 56u);	/* thigh | tlow */
-	wr(cci + CCI_I2C_Mm_SDA_CTL_0(m), 40u << 16 | 40u);	/* tsu_sto | tsu_sta */
-	wr(cci + CCI_I2C_Mm_SDA_CTL_1(m), 22u << 16 | 35u);	/* thd_dat | thd_sta */
-	wr(cci + CCI_I2C_Mm_SDA_CTL_2(m), 62u);		/* tbuf */
-	wr(cci + CCI_I2C_Mm_MISC_CTL(m), 6u << 4 | 3u);	/* scl_stretch_en 0 << 8 | trdhld 6 << 4 | tsp 3 */
+	cci_time(m);
 	say("camera: cci ver %#x sctl %#x dctl %#x\n", rd(cci + CCI_HW_VERSION),
 	    rd(cci + CCI_I2C_Mm_SCL_CTL(m)), rd(cci + CCI_I2C_Mm_SDA_CTL_0(m)));
 	titan_down();
