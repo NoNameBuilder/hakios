@@ -10,10 +10,12 @@ cannot be undone by a reboot:
 
 1. **All Android data on it is destroyed.** The APFS image is written over the start of the
    partition; Android's own file system goes with it.
-2. **The GPT entry is renamed `userdata` -> `darwin`.** Android finds its data by that name, so
-   Android will not boot normally until the name is put back *and* the partition is formatted again
-   (TWRP "Format Data", or a stock firmware flash). Android's `/data` cannot be recovered from the
-   APFS image.
+2. **The GPT entry keeps its stock name `userdata`.** Nothing is renamed: the loader and the kernel
+   recognise the port's partition by its GUIDs and LBAs (entry 32, exactly as backed up) and publish
+   it under the canonical `darwin` names (`ufs_darwin`, `rufs_darwin`). Android still finds its data
+   by that name -- it is the APFS image written over the partition, not the name, that destroys
+   Android's `/data`, and that cannot be recovered from the APFS image. Getting Android back takes a
+   format again (TWRP "Format Data", or a stock firmware flash), as in point 3.
 3. **A stock firmware flash or a full `userdata` format is the way back**, not a settings reset.
 
 Everything else on the phone (boot, system, vendor, the other 58 backed-up partitions) is untouched.
@@ -169,16 +171,23 @@ allowed writes into the OS cryptex. The matching write tool enforces the same bo
 `hakios/darwin/tools/darwin-write.py` (`SYSTEM_END = 2042368`) refuses any block at or past it,
 and `boards_test.py`/`tools_test.py` check the two sides agree.
 
-## 2. Rename the GPT entry (phone, TWRP)
+## 2. Keep the GPT entry named `userdata` (nothing is renamed)
+
+No `sgdisk --change-name` is run, ever: Android finds its `/data` by the name `userdata`
+(`docs/darwin-root.md` point 2 above), and the port does not need the name changed. The loader
+(`arch/arm64/boot/src/own_partition.c`) and the kernel (`drivers/board/ufs.c`) identify the port's
+own partition by identity -- entry 32's type and unique GUIDs and LBAs, on logical unit 0, of its
+size -- whether its GPT name is `userdata` or `darwin`, and publish it under the canonical names
+`/dev/ufs_darwin` and `/dev/rufs_darwin` (with `ufs_write=1`, also `/dev/ufs_darwin_var`). A
+partition named `userdata` anywhere else is not the port's own. The write tool
+(`darwin/tools/darwin-write.py`) accepts `by-name/userdata` or `by-name/darwin`, whichever the phone
+has, and refuses anything whose GUIDs, LBAs, number or size are not entry 32's as backed up.
+
+Read-only, to confirm the entry before any write:
 
 ```sh
-adb shell 'sgdisk --change-name=32:darwin /dev/block/sda && sgdisk --print /dev/block/sda | sed -n "1,8p"'
+adb shell 'sgdisk --print /dev/block/sda | sed -n "1,8p"'
 ```
-
-From this point Android's `/data` is not found by name. That is expected; it is also why nothing
-else may rely on `by-name/userdata` until the name is put back. The `by-name/darwin` link may not
-appear until the recovery rescans, so the write below uses `/dev/block/sda32` and confirms what it
-is first.
 
 ## 3. Write the APFS images (phone, Android root shell)
 
@@ -236,7 +245,8 @@ ufs=2 root_apfs=ufs_darwin -v
 
 - `ufs=2` makes the loader read the flash for the kernel and hand it the shared page
   (`ufs_shared_pa=` is added by the loader itself); the kernel publishes every GPT partition
-  as `/dev/ufs_NAME` (`drivers/board/ufs.c`), hence `ufs_darwin` once the partition is renamed.
+  as `/dev/ufs_NAME` (`drivers/board/ufs.c`); the port's own partition keeps its stock GPT name
+  `userdata` and is published as `ufs_darwin`, recognised by GUIDs and LBAs (section 2).
 - `root_apfs=ufs_darwin` is read by pid 1 (`boot_arg("root_apfs")` → `flash_root(dev)`); it is
   a device name under `/dev/`, not an IOMedia. The `disk0` IOMedia the kernel also publishes
   for `darwin` is for MobileGestalt's disk capacity, not the root mount.
@@ -258,7 +268,7 @@ Both build pieces for this path now exist on the host (2026-12-08, not yet run o
 verifies the boot image. If `ufs_darwin` is not there yet, `flash_root` fails soft: it prints
 the mount error, init's own checks still run on the RAM root, and `/etc/rc`'s
 `exec /sbin/launchd.darwin` fails and halts — so this image is also a safe incremental test
-of the stage0/init path before the partition is renamed. A direct `rootdev=disk0` boot remains
+of the stage0/init path before the images are written. A direct `rootdev=disk0` boot remains
 unproven and would bypass the cryptex grafts, so the shared cache would not be found.
 
 `ufs_native=1` can be added once the loader path works: it reads through the kernel's own UFS
@@ -268,12 +278,10 @@ volume work needs it; with it, `/dev/rufs_darwin` writes are confined to blocks 
 
 ## 5. Putting Android back
 
-```sh
-adb shell 'sgdisk --change-name=32:userdata /dev/block/sda'
-```
-
-Then format the partition again (TWRP "Format Data", which recreates ext4/f2fs), or flash the stock
-firmware. The GPT backup from step 1 restores the table if anything else went wrong.
+The GPT name was never changed (it is still `userdata`), so there is no rename to undo. Format the
+partition again (TWRP "Format Data", which recreates ext4/f2fs), or flash the stock firmware: the
+APFS images overwrote Android's data, and only a format or a stock flash makes `/data` usable
+again. The GPT backup from step 1 restores the table if anything else went wrong.
 
 ## Why not the microSD slot
 

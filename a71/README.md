@@ -17,7 +17,8 @@ retired `NoNameBuilder/UniXNU-a71` repository.
   2026-12-08): file, memory and device checks passed; it then stopped at the time
   check and a child `execve` returned EFAULT. A rebuilt image (busy-wait sleep,
   numeric errno, `wfe_mode=0`) is host-verified but **not yet flashed**.
-- The final root is the `userdata` partition as `darwin` with Apple's iOS 16.5
+- The final root is the `userdata` partition (its stock GPT name is kept; the loader and kernel
+  recognise it by GUIDs and LBAs and publish it as canonical `darwin`) with Apple's iOS 16.5
   APFS images. Those images are verified on the host (sha256 in
   `docs/darwin-root.md`), the board file names the partition with a write gate
   past all three images, and a Boot+small RAM disk for the flash path is built
