@@ -263,14 +263,22 @@ flash_root(const char *dev)
 	check(bind_dir(in_image("/hal"), "/flash/System/Library/Audio/Plug-Ins/HAL"),
 	    "our audio device, not Apple's plug-ins");
 	/*
-	 * Stock launchd spawns its internal mount job (/sbin/mount_apfs) before any plist
-	 * is read, and that program waits for an AppleAPFSVolume class this kernel never
-	 * creates (the volume arrives by mount(2), not IOKit). Cover the real file with
-	 * this image's etc/motd (0644: execve fails at once instead of stalling), so the
-	 * job dies fast; stage0 mounts the data volume itself. Fail-soft: a failed bind
-	 * is a failed check here and the boot goes on as it did without the mask.
+	 * Stock launchd spawns its internal mount job (/sbin/mount -P 1, RequireSuccess)
+	 * before any plist is read. /sbin/mount itself looks the boot container and its
+	 * data volume up through APFS.framework/IOKit before it dispatches anything, and
+	 * this kernel creates no AppleAPFSVolume for it to find: it stalls there, before
+	 * the helper below is ever reached. Where it does get past that, it forks and
+	 * execs mount_apfs, waits for it, and mirrors its exit status -- so a mask that
+	 * only makes execve fail (the old etc/motd cover) turns a stall into a nonzero
+	 * exit, which launchd treats as a failed boot task and panics on. Cover both
+	 * programs with this image's sbin/init instead: run as mount or mount_apfs it
+	 * does nothing and returns 0 (see main), which is the outcome the job wants.
+	 * Stage0 has already mounted the system, data and cryptex volumes itself.
+	 * Fail-soft: a failed bind is a failed check here and the boot goes on as it
+	 * did without the mask.
 	 */
-	check(bind_file(in_image("/etc/motd"), "/flash/System/Library/Filesystems/apfs.fs/mount_apfs"),
+	check(bind_file(in_image("/sbin/init"), "/flash/sbin/mount") &&
+	    bind_file(in_image("/sbin/init"), "/flash/System/Library/Filesystems/apfs.fs/mount_apfs"),
 	    "init: mount_apfs masked");
 	if (stat("/fw", &fw_st) == 0) {
 		/* the audio DSP's firmware and the speakers' configuration, from the RAM image as in a RAM boot */
@@ -2529,6 +2537,17 @@ main(int argc, char **argv, char **envp)
 	}
 	/* Not process 1: a command runner, "init FILE" (this is how a launchd job runs a list of commands). */
 	if (getpid() != 1) {
+		/*
+		 * Bound over /sbin/mount and .../apfs.fs/mount_apfs in flash_root: as
+		 * either, the arguments are a mount's, not a command list's (argv[1]
+		 * would be the special device). Say so by succeeding and stop there.
+		 */
+		const char *base = argc > 0 ? strrchr(argv[0], '/') : NULL;
+
+		base = base != NULL ? base + 1 : (argc > 0 ? argv[0] : "");
+		if (strcmp(base, "mount") == 0 || strcmp(base, "mount_apfs") == 0) {
+			return 0;
+		}
 		if (argc > 1) {
 			run_rc(argv[1]);
 		}
