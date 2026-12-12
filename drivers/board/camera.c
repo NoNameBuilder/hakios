@@ -3131,6 +3131,8 @@ camss_probe(void)
 	}
 	if (lanes == 0) {
 		say("camera: camss: phy%u lanes unsourced: skipped\n", hw->csiphy);
+		say("camera: csiphy lanes ctrl5 %#x ctrl7 %#x ctrl0 %#x\n",
+		    rd(csiphy + CSIPHY_CMN_CTRL5), rd(csiphy + CSIPHY_CMN_CTRL7), rd(csiphy + CSIPHY_CMN_CTRL0));
 	} else {
 		for (unsigned pos = 0; pos < 4; pos++) {
 			if (lanes & (1u << pos)) {
