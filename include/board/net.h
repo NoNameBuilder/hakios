@@ -25,7 +25,7 @@
 #include <sys/kpi_mbuf.h>
 
 #define HAKIOS_NET_FRAME_MAX   1514
-#define HAKIOS_NET_UNITS       2       /* en0: the radio (or virtio); en1: the modem's packets (hakios_cell.c) */
+#define HAKIOS_NET_UNITS       3       /* en0: radio/virtio; en1: modem (cell); en2: USB ECM (dwc3 usb=9) */
 
 struct hakios_net_link {
 	const char *    name;           /* for the log */
