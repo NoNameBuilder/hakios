@@ -622,6 +622,7 @@ out:
 #define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
 
 #include "cmd_db.h"
+#include "regulator.h"          /* hakios_regulator_cmd_db_levels: the fallback while cmd_db == 0 */
 
 static const struct cmd_db_header *cmd_db;
 
@@ -650,14 +651,18 @@ rail_position(const char *name, uint32_t level, uint32_t *address)
 	char text[160];
 	int at;
 
-	if (cmd_db == NULL) {
-		cmd_db = (const struct cmd_db_header *)ml_io_map_unmappable(CMD_DB_PHYS, CMD_DB_SIZE, VM_WIMG_WCOMB);
+	if (CMD_DB_PHYS == 0) {     /* no blob harvested: the board data's fallback levels (regulator.c) */
+		at_rpmh = hakios_regulator_cmd_db_levels(name, levels, 16, &count);
+	} else {
+		if (cmd_db == NULL) {
+			cmd_db = (const struct cmd_db_header *)ml_io_map_unmappable(CMD_DB_PHYS, CMD_DB_SIZE, VM_WIMG_WCOMB);
+		}
+		if (!hakios_cmd_db_valid(cmd_db)) {
+			printf("adsp: %u: the boot loader's command database is not there\n", step);
+			return -1;
+		}
+		at_rpmh = hakios_cmd_db_levels(cmd_db, CMD_DB_SIZE, name, levels, 16, &count);
 	}
-	if (!hakios_cmd_db_valid(cmd_db)) {
-		printf("adsp: %u: the boot loader's command database is not there\n", step);
-		return -1;
-	}
-	at_rpmh = hakios_cmd_db_levels(cmd_db, CMD_DB_SIZE, name, levels, 16, &count);
 	if (at_rpmh == 0) {
 		printf("adsp: %u: RPMh has no \"%s\"\n", step, name);
 		return -1;
@@ -3345,8 +3350,10 @@ hakios_adsp_init(void)
 		    "an adsp { } section\n");
 		return;
 	}
-	if (board->rpmh.cmd_db == 0 || board->rpmh.rsc == 0 || board->ipc.aoss == 0 || board->ipc.ipcc == 0 ||
-	    board->ipc.smem == 0 || board->ipc.smem_lock == 0) {
+	if (board->rpmh.rsc == 0 || board->ipc.aoss == 0 || board->ipc.ipcc == 0 ||
+	    board->ipc.smem == 0 || board->ipc.smem_lock == 0 ||
+	    (board->rpmh.cmd_db == 0 && (hakios_regulator_cmd_db_levels("lcx.lvl", NULL, 0, NULL) == 0 ||
+	     hakios_regulator_cmd_db_levels("lmx.lvl", NULL, 0, NULL) == 0))) {
 		printf("adsp: disabled: the SoC file does not say where RPMh and the way to the other processors are (rpmh { }, "
 		    "ipc { }): the DSP's supplies are asked for there, and the DSP is talked to through it\n");
 		return;
