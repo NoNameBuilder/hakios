@@ -1210,8 +1210,9 @@ hakios_speaker_init(void)
  *              (as the stock tree's active state has them), the SoundWire pins to the profile's
  *              functions, the master on as in mic.c, every enumerated device's ID said and matched
  *              against the wsa881x slave IDs below; then the master off and every pin as it was found
- *   sound=3    ... and sound=2, plus the RX macro's clocks asked for on top of sound=2's votes and
- *              a PCM session opened on the DSP, run and closed again with no samples written
+ *   sound=3    ... and sound=2, plus the RX SoundWire's LPI pins muxed and the RX macro's clocks
+ *              asked for on top of sound=2's votes, and a PCM session opened on the DSP, run and
+ *              closed again with no samples written
  *              (below; refused with a token naming the blocker while the DSP is not up)
  *
  * Sourced on disk (linux-mainline + linux-android trees): swr0's base is 0x62f10000 (mainline
@@ -1657,6 +1658,131 @@ wsa_rx_clocks_off(void)
 			wsa_rx_core_clock = false;
 		}
 	}
+}
+
+/* ---- sound=3: the RX SoundWire's LPI pins, beside its clocks ------------------------------------
+ * The RX macro's SoundWire master sits on LPASS (LPI) pins, not TLMM: its clock and two data
+ * lines are gpio21/22/23 (stock DTBO fragment@43 rx_swr clk/data active states, function 2,
+ * drive 8, bus-hold; mainline sm7150.dtsi rx_swr_active), slew field 1 at bits 8/10/12 in the
+ * second slew register (pinctrl-sm7150-lpass-lpi.c:100-102). Profiled in lpass { } (swr-rx-pins/
+ * -slew/-function; lpi and lpi-slew2 shared with board/mic.c's TX pins). No pins profiled, or a
+ * pin with no function: skipped, NOTHING WRITTEN, and sound=3 stops short (the RX clocks' rule).
+ * Taken before the RX clocks are asked for and put back after they are given back, board/mic.c
+ * pins_on()/pins_restore()'s shape on this file's blocks: [1:0] pull bus-hold (2), [5:2] the
+ * profiled function, [8:6] drive 8 mA (field 3), direction in. */
+
+#define WSA_RX_PINS		(hakios_board()->lpass.swr_rx_pin_count)
+#define WSA_RX_PIN(i)		((unsigned)hakios_board()->lpass.swr_rx_pins[i])
+#define WSA_RX_SLEW_BIT(i)	((unsigned)hakios_board()->lpass.swr_rx_slew[i])
+#define WSA_RX_FUNC(i)		((unsigned)hakios_board()->lpass.swr_rx_function[i])
+
+static struct wsa_block wsa_lpi_block = { "the LPASS pins", 0, 0x20000 };	/* 32 pins at 0x1000 */
+static struct wsa_block wsa_lpi_slew_block = { "the LPASS pins' slew rates", 0, 0x1000 };	/* where: the SoC file's lpass { } */
+static struct wsa_block wsa_lpi_slew2_block = { "the LPASS pins' second slew register", 0, 0x1000 };	/* profiled lpi-slew2, else lpi_slew + 4 */
+static uint32_t wsa_rx_found_cfg[4], wsa_rx_found_dir[4], wsa_rx_found_slew, wsa_rx_found_slew2,
+    wsa_rx_slew_mask, wsa_rx_slew_mask2;
+static bool wsa_rx_pins_taken;
+
+static bool
+wsa_rx_pins_on(void)
+{
+	uint32_t slew = 0, slew2 = 0, slew2_phys;
+	bool need_slew = false, need_slew2 = false;
+
+	if (WSA_RX_PINS == 0 || hakios_board()->lpass.lpi == 0) {
+		say("snd: rx pins skip: no RX SoundWire pins are profiled (lpass swr-rx-pins, lpi): "
+		    "the RX master has no clock or data to send on; sound=3 stops short here\n");
+		return false;
+	}
+	for (unsigned i = 0; i < WSA_RX_PINS; i++) {
+		if (WSA_RX_FUNC(i) == 0) {
+			say("snd: rx pins skip: RX pin %u has no function profiled (swr-rx-function): NOTHING WRITTEN\n",
+			    WSA_RX_PIN(i));
+			return false;
+		}
+		if (WSA_RX_PIN(i) < 16) {
+			need_slew = true;
+		} else {
+			need_slew2 = true;
+		}
+	}
+	slew2_phys = hakios_board()->lpass.lpi_slew2 ? hakios_board()->lpass.lpi_slew2 :
+	    (hakios_board()->lpass.lpi_slew ? hakios_board()->lpass.lpi_slew + 4 : 0);
+	if ((need_slew && hakios_board()->lpass.lpi_slew == 0) || (need_slew2 && slew2_phys == 0)) {
+		say("snd: rx pins skip: the slew register a profiled RX pin lives in is not in lpass { } (lpi-slew/-slew2)\n");
+		return false;
+	}
+	wsa_lpi_block.phys = hakios_board()->lpass.lpi;
+	wsa_lpi_slew_block.phys = hakios_board()->lpass.lpi_slew;
+	wsa_lpi_slew2_block.phys = slew2_phys;
+	if (wsa_lpi_block.base == 0) {
+		wsa_lpi_block.base = ml_io_map(wsa_lpi_block.phys, wsa_lpi_block.size);
+	}
+	if (need_slew && wsa_lpi_slew_block.base == 0) {
+		wsa_lpi_slew_block.base = ml_io_map(wsa_lpi_slew_block.phys, wsa_lpi_slew_block.size);
+	}
+	if (need_slew2 && wsa_lpi_slew2_block.base == 0) {
+		wsa_lpi_slew2_block.base = ml_io_map(wsa_lpi_slew2_block.phys, wsa_lpi_slew2_block.size);
+	}
+	for (unsigned i = 0; i < WSA_RX_PINS; i++) {
+		wsa_rx_found_cfg[i] = rd(wsa_lpi_block.base + 0x1000 * WSA_RX_PIN(i));
+		wsa_rx_found_dir[i] = rd(wsa_lpi_block.base + 0x1000 * WSA_RX_PIN(i) + 4);
+	}
+	wsa_rx_found_slew = need_slew ? rd(wsa_lpi_slew_block.base) : 0;
+	wsa_rx_found_slew2 = need_slew2 ? rd(wsa_lpi_slew2_block.base) : 0;
+	wsa_rx_pins_taken = true;
+	wsa_rx_slew_mask = 0;
+	wsa_rx_slew_mask2 = 0;
+	slew = wsa_rx_found_slew;
+	slew2 = wsa_rx_found_slew2;
+	for (unsigned i = 0; i < WSA_RX_PINS; i++) {
+		uint32_t bit = WSA_RX_SLEW_BIT(i);
+
+		if (WSA_RX_PIN(i) < 16) {
+			slew = (slew & ~(3u << bit)) | (1u << bit);
+			wsa_rx_slew_mask |= 3u << bit;
+		} else {
+			slew2 = (slew2 & ~(3u << bit)) | (1u << bit);
+			wsa_rx_slew_mask2 |= 3u << bit;
+		}
+	}
+	if (wsa_rx_slew_mask && !wsa_put(&wsa_lpi_slew_block, "slew rates: 1 for the RX SoundWire's pins (first register)", 0, slew, wsa_rx_slew_mask)) {
+		return false;
+	}
+	if (wsa_rx_slew_mask2 && !wsa_put(&wsa_lpi_slew2_block, "slew rates: 1 for the RX SoundWire's pins (second register)", 0, slew2, wsa_rx_slew_mask2)) {
+		return false;
+	}
+	for (unsigned i = 0; i < WSA_RX_PINS; i++) {
+		uint32_t cfg = (wsa_rx_found_cfg[i] & ~0x3ffu) | 2 | (WSA_RX_FUNC(i) << 2) | (3u << 6);
+
+		if (!wsa_put(&wsa_lpi_block, i == 0 ? "the RX SoundWire clock's pin" : "an RX SoundWire data pin",
+		    0x1000 * WSA_RX_PIN(i), cfg, 0x3ff) ||
+		    !wsa_put(&wsa_lpi_block, "its direction: in", 0x1000 * WSA_RX_PIN(i) + 4, 0, 2)) {
+			return false;
+		}
+	}
+	say("snd: rx pins on: %u RX SoundWire pins muxed to their profiled functions, slew 1\n", WSA_RX_PINS);
+	return true;
+}
+
+static void
+wsa_rx_pins_restore(void)
+{
+	if (!wsa_rx_pins_taken) {
+		return;
+	}
+	wsa_broken = false;	/* (putting back is done whatever went before, as wsa_master_off lifts it) */
+	for (unsigned i = 0; i < WSA_RX_PINS; i++) {
+		(void)wsa_put(&wsa_lpi_block, "an RX pin, as it was found", 0x1000 * WSA_RX_PIN(i), wsa_rx_found_cfg[i], 0x3ff);
+		(void)wsa_put(&wsa_lpi_block, "its direction, as it was found", 0x1000 * WSA_RX_PIN(i) + 4, wsa_rx_found_dir[i], 2);
+	}
+	if (wsa_rx_slew_mask) {
+		(void)wsa_put(&wsa_lpi_slew_block, "slew rates, as they were found", 0, wsa_rx_found_slew, wsa_rx_slew_mask);
+	}
+	if (wsa_rx_slew_mask2) {
+		(void)wsa_put(&wsa_lpi_slew2_block, "slew rates (second register), as they were found", 0, wsa_rx_found_slew2, wsa_rx_slew_mask2);
+	}
+	wsa_rx_pins_taken = false;
 }
 
 /* The PCM session, as board/sound.c opens its stream (its ASM numbers, its payload shapes): a
@@ -2173,6 +2299,12 @@ wsa_pcm_session_live(bool with_port)
 				WSA_ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), 0, NULL);
 		}
 	}
+	if (ok && with_port) {
+		/* (the port configured and started before the format/run, as board/sound.c's afe_on()
+		 * before its stream_on() (:1457/:1471) and mainline's q6afe_dai_prepare() before
+		 * q6asm_dai_trigger(); this was after the run here) */
+		ok = wsa_pcm_afe_on();
+	}
 	if (ok) {
 		ok = wsa_command("the stream's format: 2 channels of 16 bits at 48 kHz, left and right", WSA_APR_SVC_ASM,
 			WSA_STREAM_PORT, WSA_ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2, &format, sizeof(format), 0, NULL);
@@ -2180,9 +2312,6 @@ wsa_pcm_session_live(bool with_port)
 	if (ok) {
 		ok = wsa_command("the session, run", WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_ASM_SESSION_CMD_RUN_V2, run,
 			sizeof(run), 0, NULL);
-	}
-	if (ok && with_port) {
-		ok = wsa_pcm_afe_on();
 	}
 	if (!ok) {
 		wsa_pcm_session_close();
@@ -2590,7 +2719,9 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 		if (!done) {
 			say("speaker-wsa: the macro clocks are not voted (the DSP unanswered or refused): the amplifiers are not programmed\n");
 		} else {
-			if (wsa_level >= 3 && !wsa_rx_clocks_on()) {
+			if (wsa_level >= 3 && !wsa_rx_pins_on()) {
+				third_ok = false;   /* (RX pins skipped/refused: sound=2 below still runs; sound=3 stops short) */
+			} else if (wsa_level >= 3 && !wsa_rx_clocks_on()) {
 				third_ok = false;   /* (RX skipped or refused: sound=2 below still runs; sound=3 stops short) */
 			}
 			done = wsa_master_on() && wsa_enumerate() != 0;
@@ -2629,6 +2760,7 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 		}
 		wsa_master_off();
 		wsa_rx_clocks_off();
+		wsa_rx_pins_restore();
 		wsa_clocks_off();
 		wsa_pins_restore();
 	}
