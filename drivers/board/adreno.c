@@ -715,15 +715,15 @@ step_clocks(void)
  * result as "clk_measure"; registers, selections and procedure are its debugcc-yupik.c and
  * clk-debug.c (mainline Linux has no counterpart).
  */
-#define GCC_DEBUG_MUX           0x62000         /* [9:0] which clock goes to the counter */
+#define GCC_DEBUG_MUX           ((gpu_profile && gpu_profile->gmu_legacy) ? 0x62008 : 0x62000) /* [9:0] which clock goes to the counter; GEN1/sdmmagpie rotation: debugcc-sdmmagpie.c:269 (yupik donor: 0x62000) */
 #define GCC_DEBUG_MUX_GPUCC     (gpu_profile ? gpu_profile->gcc_debug_gpucc : 0x146)
-#define GCC_DEBUG_DIV           0x62004         /* [3:0] divider - 1; both controllers divide by 2 */
-#define GCC_DEBUG_CBCR          0x62008
-#define GCC_XO_DIV4_CBCR        0x6200c         /* the counter's time base: the crystal / 4, 4.8 MHz */
-#define GCC_MEASURE_CTL         0x62038         /* [19:0] how many ticks of the time base to count for */
+#define GCC_DEBUG_DIV           ((gpu_profile && gpu_profile->gmu_legacy) ? 0x62000 : 0x62004) /* [3:0] divider - 1; both controllers divide by 2 */
+#define GCC_DEBUG_CBCR          ((gpu_profile && gpu_profile->gmu_legacy) ? 0x62004 : 0x62008)
+#define GCC_XO_DIV4_CBCR        ((gpu_profile && gpu_profile->gmu_legacy) ? 0x43008 : 0x6200c) /* the counter's time base: the crystal / 4, 4.8 MHz (sdmmagpie: debugcc-sdmmagpie.c:32) */
+#define GCC_MEASURE_CTL         ((gpu_profile && gpu_profile->gmu_legacy) ? 0x62024 : 0x62038) /* [19:0] how many ticks of the time base to count for (sdmmagpie ctl_reg: debugcc-sdmmagpie.c:30) */
 #define MEASURE_RUN             (1u << 20)
 #define MEASURE_CLEAR           (1u << 21)
-#define GCC_MEASURE_STATUS      0x6203c         /* [24:0] the count */
+#define GCC_MEASURE_STATUS      ((gpu_profile && gpu_profile->gmu_legacy) ? 0x62028 : 0x6203c) /* [24:0] the count (sdmmagpie status_reg: debugcc-sdmmagpie.c:31) */
 #define MEASURE_DONE            (1u << 25)
 #define MEASURE_BRIEF           0x1000          /* ticks: a millisecond */
 #define MEASURE_FULL            0x20000         /* 27 ms */
@@ -2358,8 +2358,11 @@ step_core_power(void)
 	    !rail_vote(48, cx, cx_levels, mx, mx_levels, &perf.gmu[1].vote)) {  /* "minimum SVS", the vendor's choice */
 		return false;
 	}
-	printf("adreno: %u: votes: 3D core %#x %#x %#x %#x, GMU %#x %#x\n", step, perf.gpu[0].vote, perf.gpu[1].vote,
-	    perf.gpu[2].vote, perf.gpu[3].vote, perf.gmu[0].vote, perf.gmu[1].vote);
+	printf("adreno: %u: votes: 3D core", step);
+	for (unsigned i = 0; i < perf.gpu_levels; i++) {
+		printf(" %#x", perf.gpu[i].vote);
+	}
+	printf(", GMU %#x %#x\n", perf.gmu[0].vote, perf.gmu[1].vote);
 
 	bw.levels = 1;
 	bw.ddr_commands = 3;
