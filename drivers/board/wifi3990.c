@@ -454,6 +454,16 @@ ce_probe(void)
 
 static uint8_t *ce_ring_page;	/* the contig page (board/dwc3.c idiom), once */
 
+/* the page's layout after the two src rings (256 + 512): CE2's dst ring, the tx slot, RRI */
+#define CE2_DST_OFF	768	/* CE0 src 256 + CE3 src 512 */
+#define CE_TX_OFF	1792	/* + CE2 dst 64*16: one 2048-byte payload (src_sz_max) */
+#define CE_RRI_OFF	3840	/* + tx slot: 12 u32 DDR read indices (ath10k_ce_alloc_rri) */
+
+static uint8_t *ce_tx_slot;	/* payload slot in the page, set by ce_init_pipes */
+static uint32_t *ce_rri;	/* the DDR read-index block in the page */
+static uint64_t ce_tx_phys;	/* its device address */
+static unsigned ce_wr_index[4];	/* per-pipe src write index (only CE0/CE3 send) */
+
 static void
 ce_init_pipes(void)
 {
@@ -504,6 +514,118 @@ ce_init_pipes(void)
 		cursor += want[i].nentries * 16;
 		cursor_phys += want[i].nentries * 16;
 	}
+
+	/* CE2: target->host WMI, 64 dst entries (host_ce_config_wlan, snoc.c) --
+	 * ath10k_ce_init_dest_ring's order: base lo, base hi (RMW, hi masked 0x1f), size,
+	 * ctrl1 dst byte-swap clear (GENMASK(18,18)), dst watermarks at 0x50 low 0 / high n. */
+	{
+		uint32_t pipe = WCN3990_CE_BASE + WCN3990_CE0 + 2 * 0x1000;
+		uint32_t ctrl1, wm;
+
+		memset(cursor, 0, 64 * 16);	/* cursor is at CE2_DST_OFF after the src loop */
+		wr(pipe + 0x0c, (uint32_t)cursor_phys);
+		ctrl1 = rd(pipe + 0x10);
+		ctrl1 = (ctrl1 & ~0x1fu) | ((uint32_t)(cursor_phys >> 32) & 0x1f);
+		wr(pipe + 0x10, ctrl1);
+		wr(pipe + 0x14, 64);
+		ctrl1 = rd(pipe + 0x18);
+		ctrl1 &= ~(1u << 18);	/* dst byte-swap: 0, as mainline */
+		wr(pipe + 0x18, ctrl1);
+		wm = rd(pipe + 0x50);
+		wm &= ~(0xffffu << 16);	/* dst lowmark: 0 */
+		wr(pipe + 0x50, wm);
+		wm = rd(pipe + 0x50);
+		wm = (wm & ~0xffffu) | 64;	/* dst highmark */
+		wr(pipe + 0x50, wm);
+		say("wifi3990: ce2 dstbase %#llx size %#x ctrl1 %#x wm %#x (ring zeroed)\n",
+		    (unsigned long long)cursor_phys, rd(pipe + 0x14), rd(pipe + 0x18), rd(pipe + 0x50));
+	}
+
+	/* The DDR read-index block (ath10k_ce_alloc_rri, ce.c): wcn3990's rri_on_ddr holds
+	 * each pipe's src read index in DDR (low half) where the send path polls it; the
+	 * block's address goes to ce_rri_low/high (membase + 0x24c004/0x24c008) and the ctrl1
+	 * upd bit (0x80000, wcn3990_ctrl1_upd) is set per programmed pipe. CE2's dst read
+	 * index is not DIS_INTR, so it stays the MMIO current_drri register (0x48). */
+	memset(ce_ring_page + CE_RRI_OFF, 0, 12 * 4);
+	ce_tx_slot = ce_ring_page + CE_TX_OFF;
+	ce_tx_phys = kvtophys((vm_offset_t)ce_tx_slot);
+	ce_rri = (uint32_t *)(ce_ring_page + CE_RRI_OFF);
+	ce_wr_index[0] = ce_wr_index[3] = 0;
+	wr(WCN3990_CE_BASE + 0x0024c004, (uint32_t)kvtophys((vm_offset_t)ce_rri));
+	wr(WCN3990_CE_BASE + 0x0024c008, (uint32_t)(kvtophys((vm_offset_t)ce_rri) >> 32) & 0x1f);
+	for (unsigned i = 0; i < 3; i++) {
+		static const unsigned programmed[3] = { 0, 2, 3 };
+		uint32_t pipe = WCN3990_CE_BASE + WCN3990_CE0 + programmed[i] * 0x1000;
+		uint32_t ctrl1 = rd(pipe + 0x18);
+
+		wr(pipe + 0x18, ctrl1 | (1u << 19));	/* ctrl1 upd: use the DDR read index */
+	}
+	say("wifi3990: ce rri %#llx (ddr read indices; upd on ce0 ce2 ce3)\n",
+	    (unsigned long long)kvtophys((vm_offset_t)ce_rri));
+	say("wifi3990: htif: armed ce0 ce3 (no send yet)\n");
+}
+
+
+/*
+ * One host->target send, ready for the caller that does not exist yet (the WMI-ready
+ * command, next stage -- nothing here is called this round; the unused attribute is
+ * the tree's silence for not-yet-called code, board/mmio.h's rd/wr pattern). The shape
+ * is _ath10k_ce_send_nolock_64's (ce.c) with flags 0: the payload is copied into the
+ * page's tx slot (ath10k sends a pinned buffer's own address; ours must live where the
+ * device can read it), the descriptor at the pipe's write index is filled ce_desc_64-
+ * wise -- addr lo word, addr hi word masked to 5 bits with the gather bit (31) clear,
+ * nbytes in the lo half of the third word with flags (transfer-id meta) 0 in the hi
+ * half, toeplitz word 0 -- both cache lines are flushed to the point of coherence
+ * (kernel.h's FlushPoC_DcacheRegion; the wicering round's deferred flush lands here),
+ * and the doorbell is the shadow write index: wcn3990's shadow_reg_support puts the
+ * new src write index at membase + 0x32000 (CE0) / + 0x3200c (CE3)
+ * (shadow_sr_wr_ind_addr, ce.c; snoc write32 is membase-relative). Space is judged
+ * against the pipe's DDR read index, mainline's rri_on_ddr poll source.
+ */
+static __attribute__((unused)) const char *
+htif_send(unsigned pipe_id, const void *buf, unsigned length)
+{
+	static const struct { unsigned pipe, nentries, shadow_off; } src[2] = {
+		{ 0, 16, 0x32000 }, { 3, 32, 0x3200c },
+	};
+	const struct { unsigned pipe, nentries, shadow_off; } *s = NULL;
+	uint8_t *ring;
+	uint32_t *desc;
+	unsigned mask, idx, next;
+
+	if (ce_ring_page == NULL || ce_tx_slot == NULL) {
+		return "the CE rings are not programmed";
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		if (src[i].pipe == pipe_id) {
+			s = &src[i];
+		}
+	}
+	if (s == NULL) {
+		return "not a host-to-target CE pipe";
+	}
+	if (length == 0 || length > 2048) {	/* src_sz_max, host_ce_config_wlan */
+		return "the length is outside the ring's max";
+	}
+	mask = s->nentries - 1;
+	idx = ce_wr_index[pipe_id];
+	if (((idx + 1) & mask) == (ce_rri[pipe_id] & mask)) {	/* DDR src read index */
+		return "the CE ring is full";
+	}
+	ring = ce_ring_page + (pipe_id == 0 ? 0 : 256);	/* CE0 ring, then CE3 (ce_init_pipes) */
+	memcpy(ce_tx_slot, buf, length);
+	desc = (uint32_t *)(ring + idx * 16);	/* 16 = sizeof ce_desc_64 */
+	desc[0] = (uint32_t)ce_tx_phys;
+	desc[1] = (uint32_t)(ce_tx_phys >> 32) & 0x1f;	/* addr hi; gather bit clear */
+	desc[2] = length;	/* nbytes lo16, flags hi16 (transfer 0) */
+	desc[3] = 0;	/* toeplitz hash */
+	FlushPoC_DcacheRegion((vm_offset_t)ce_tx_slot, length);
+	FlushPoC_DcacheRegion((vm_offset_t)desc, 16);
+	next = (idx + 1) & mask;
+	wr(WCN3990_CE_BASE + s->shadow_off, next);	/* the shadow doorbell */
+	ce_wr_index[pipe_id] = next;
+	say("wifi3990: htif: ce%u sent %u bytes desc%u shadow-wr %u\n", pipe_id, length, idx, next);
+	return NULL;
 }
 
 const char *

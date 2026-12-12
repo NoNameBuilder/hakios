@@ -3,9 +3,10 @@
  * the WLFW service on the modem's QRTR spoken to (the indications asked for, the host's
  * capabilities, the MSA memory agreed and handed to the firmware, the board data sent in
  * pieces), and the firmware's "MSA ready" and "firmware ready" waited for. Nothing after that:
- * no MLME, no mission mode; the copy engines are read (ce_probe) and the host->target
- * CE0/CE3 rings allocated and programmed with empty descriptors (ce_init_pipes,
- * board/wifi3990.c) -- this stops where the skeleton stopped, two steps past it
+ * no MLME, no mission mode; the copy engines are read (ce_probe), the CE0/CE3 src and
+ * CE2 dst rings allocated and programmed (ce_init_pipes, board/wifi3990.c), and a
+ * send function exists uncalled (htif_send) -- this stops where the skeleton
+ * stopped, three steps past it
  * (tmp/wifi3990/wifi3990_skeleton.{c,h}), before any of that exists here.
  *
  * NOT RUN ON A PHONE, and nothing calls this yet: no drivers.c entry, no Kconfig. The message
