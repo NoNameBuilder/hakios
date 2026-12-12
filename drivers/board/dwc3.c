@@ -201,6 +201,8 @@ enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE, MSC_WR
 
 /* gadget mode: 2 = MSC (BOT FSM above), 3 = CDC-ACM (below); bit set at init */
 static int g_usb_mode = 2;
+static bool g_ep_halted[8];             /* per-dep ENDPOINT_HALT flags; GET_STATUS bit 0 reads these */
+static bool g_remote_wakeup;            /* DEVICE_REMOTE_WAKEUP stored; the signaling is deferred */
 static int32_t g_acm_console;           /* acm_console=1: mirror the kernel log to the TX ring */
 static uint32_t g_acm_console_dropped;
 #define ACM_TRB_NOTIFY              5               /* EP0 0/1, bulk 2/3/4 (MSC slots, reused) */
@@ -675,6 +677,8 @@ msc_handle_cbw(void)
 		    actual, sig);
 		if (!dep_cmd(3, DWC3_DEPCMD_SETSTALL, 0, 0, 0)) {
 			say("usb: msc: EP1IN stall did not take\n");
+		} else {
+			g_ep_halted[3] = true;
 		}
 		g_msc_ignore = true;
 		msc_arm_cbw();
@@ -887,6 +891,8 @@ msc_ep_out_event(void)
 static void
 msc_on_reset(void)
 {
+	memset(g_ep_halted, 0, sizeof(g_ep_halted));
+	g_remote_wakeup = false;
 	g_msc_ignore = false;
 	g_msc_state = MSC_OFF;
 	if (!dep_cmd(3, DWC3_DEPCMD_CLEARSTALL, 0, 0, 0)) {
@@ -1225,6 +1231,67 @@ dwc3_bulk_enable(void)
 	msc_arm_cbw();   /* MSC idle: a CBW TRB is listening on EP2OUT */
 }
 
+
+/* endpoint address (wIndex low byte) -> dep index, per mode allocation:
+ * MSC dep3 = 0x81 EP1IN, dep4 = 0x02 EP2OUT; ACM adds dep7 = 0x83 EP3IN
+ * notify. -1: no such endpoint (endpoint 0 included: ENDPOINT_HALT on the
+ * control pipe is a request error, gadget.c clears its stall on SETUP). */
+static int
+ep_addr_to_dep(uint32_t addr)
+{
+	switch (addr & 0xff) {
+	case 0x81:
+		return 3;
+	case 0x02:
+		return 4;
+	case 0x83:
+		return g_usb_mode == 3 ? 7 : -1;
+	default:
+		return -1;
+	}
+}
+
+/* SET_FEATURE(ENDPOINT_HALT): DEPCMD_SETSTALL, params zeroed, flag set --
+ * __dwc3_gadget_ep_set_halt's shape (gadget.c:2270-2276). */
+static bool
+ep_halt_set(int dep)
+{
+	if (!dep_cmd(dep, DWC3_DEPCMD_SETSTALL, 0, 0, 0)) {
+		say("usb: gadget: SETSTALL on dep %d did not take\n", dep);
+		return false;
+	}
+	g_ep_halted[dep] = true;
+	return true;
+}
+
+/* CLEAR_FEATURE(ENDPOINT_HALT): CLEARSTALL + flag clear, then the mode
+ * FSM's re-arm (CLEARPENDIN for IN eps, gadget.c:459-481, is not issued:
+ * our TRB accounting is the FSM's own, and a dropped TRB would desync it.
+ * ponytail: revisit if a host leaves IN transfers wedged after clear.) */
+static bool
+ep_halt_clear(int dep)
+{
+	if (!dep_cmd(dep, DWC3_DEPCMD_CLEARSTALL, 0, 0, 0)) {
+		say("usb: gadget: CLEARSTALL on dep %d did not take\n", dep);
+		return false;
+	}
+	g_ep_halted[dep] = false;
+	if (g_usb_mode == 3) {
+		if (dep == 4 && !msc_start(4, MSC_TRB_CBW, g_acm_rx_phys, 512)) {
+			say("usb: acm: the RX TRB did not rearm after clear-halt\n");
+		}
+	} else if (dep == 3 && g_msc_ignore) {
+		/* the bad-CBW wedge lifts: the CBW TRB already queued on EP2OUT
+		 * (msc_arm_cbw) counts as a real CBW again -- fsg's clear-halt
+		 * re-queues receive_cbw the same way */
+		g_msc_ignore = false;
+		if (g_msc_state == MSC_IGNORE) {
+			g_msc_state = MSC_IDLE;
+		}
+	}
+	return true;
+}
+
 /* a SETUP packet has landed in g_ep0_buf: answer it, or stall it */
 static void
 ep0_handle_setup(void)
@@ -1355,12 +1422,29 @@ ep0_handle_setup(void)
 			say("usb: gadget: the descriptor did not start\n");
 		}
 		return;
-	case 0:                               /* GET_STATUS: nothing is set or remote-woken */
+	case 0:                               /* GET_STATUS (ep0.c:392-399) */
 		if (!in) {
 			goto stall;
 		}
-		g_ep0_buf[0] = 0;
 		g_ep0_buf[1] = 0;
+		switch (req_type & 0x1f) {
+		case 0:                           /* device: bus-powered, remote wakeup stored */
+			g_ep0_buf[0] = g_remote_wakeup ? 2 : 0;
+			break;
+		case 1:                           /* interface: nothing to report */
+			g_ep0_buf[0] = 0;
+			break;
+		case 2: {                         /* endpoint: bit 0 = ENDPOINT_HALT */
+			int dep = ep_addr_to_dep(windex);
+			if (dep < 0) {
+				goto stall;
+			}
+			g_ep0_buf[0] = g_ep_halted[dep] ? 1 : 0;
+			break;
+		}
+		default:
+			goto stall;
+		}
 		if (!queue_in(2, EP0_DATA_IN)) {
 			say("usb: gadget: the status did not start\n");
 		}
@@ -1412,8 +1496,33 @@ ep0_handle_setup(void)
 		say("usb: gadget: SET_INTERFACE interface %u alt 0 accepted (no-op)\n", windex & 0xff);
 		break;
 	case 1:                               /* CLEAR_FEATURE */
-	case 3:                               /* SET_FEATURE */
+	case 3:                               /* SET_FEATURE (ep0.c:548-580, :500-505) */
 		if (in) {
+			goto stall;
+		}
+		if ((req_type & 0x1f) == 2) {         /* endpoint recipient: ENDPOINT_HALT(0) only */
+			int dep;
+			if (wvalue != 0 || (dep = ep_addr_to_dep(windex)) < 0) {
+				goto stall;
+			}
+			if (req == 3 ? !ep_halt_set(dep) : !ep_halt_clear(dep)) {
+				goto stall;
+			}
+			say("usb: gadget: %s ENDPOINT_HALT on ep %#x (dep %d)\n",
+			    req == 3 ? "SET" : "CLEAR", windex & 0xff, dep);
+		} else if ((req_type & 0x1f) == 0 && wvalue == 1) {
+			/* DEVICE_REMOTE_WAKEUP: accept + store (ep0.c accepts when
+			 * wakeup is configured; nothing here is -- ponytail: the flag
+			 * is stored and GET_STATUS device bit 1 reports it, but no
+			 * wakeup is ever signaled: no U1/U2/low-power path exists) */
+			g_remote_wakeup = (req == 3);
+			say("usb: gadget: remote wakeup %s (stored, signaling deferred)\n",
+			    req == 3 ? "set" : "cleared");
+		} else {
+			/* TEST_MODE stalls: mainline accepts the SS test selectors and
+			 * enters HW test modes (ep0.c:463-485) -- no HW path here, so
+			 * stall honestly rather than fake it. U1/U2/LTM, function and
+			 * interface features: same stall (ep0.c:582-606 defaults). */
 			goto stall;
 		}
 		break;
