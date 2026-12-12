@@ -1741,6 +1741,7 @@ static uint64_t ring_read;                      /* frames taken from it (one rea
 static bool ring_primed;                        /* the reader is RING_KEEP behind; false after it ran dry */
 static uint64_t ring_skipped, ring_dry;         /* frames skipped, reads that found too little: said when Darwin stops */
 static volatile uint32_t darwin_wants;             /* the device is open */
+static unsigned mic_opens;                         /* opens of the node: wants goes only at the last close */
 static volatile bool stopping;                  /* the run ends (hakios_mic_dsp_down()) */
 
 static void
@@ -1757,7 +1758,7 @@ ring_put(const int16_t *samples, uint32_t count)
 static int
 mic_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 {
-	uint64_t written = __atomic_load_n(&ring_written, __ATOMIC_ACQUIRE), avail, want;
+	uint64_t written = __atomic_load_n(&ring_written, __ATOMIC_ACQUIRE), avail, want, moved = 0;
 	int error = 0;
 	bool dry;
 
@@ -1782,20 +1783,24 @@ mic_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		n = n < RING_FRAMES - at ? n : RING_FRAMES - at;
 		error = uiomove((caddr_t)&ring[at], (int)(n * 2), uio);
 		if (error != 0) {
-			return error;
+			break;
 		}
+		moved += n;
 		ring_read += n;
 		want -= n;
 		avail -= n;
 	}
-	ring_dry += dry;
-	ring_primed = !dry;
-	return 0;
+	if (error == 0) {
+		ring_dry += dry;
+		ring_primed = !dry;
+	}
+	return moved ? 0 : error;   /* (frames given first, the fault after: the short read stands, as uac_read's) */
 }
 
 static int
 mic_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
 {
+	mic_opens++;
 	darwin_wants = 1;
 	return 0;
 }
@@ -1804,7 +1809,10 @@ mic_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused
 static int
 mic_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
 {
-	darwin_wants = 0;
+	if (mic_opens > 0) {
+		mic_opens--;
+	}
+	darwin_wants = mic_opens > 0 ? 1 : 0;
 	return 0;
 }
 
