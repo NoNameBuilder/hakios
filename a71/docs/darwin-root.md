@@ -316,6 +316,64 @@ partition again (TWRP "Format Data", which recreates ext4/f2fs), or flash the st
 APFS images overwrote Android's data, and only a format or a stock flash makes `/data` usable
 again. The GPT backup from step 1 restores the table if anything else went wrong.
 
+## 6. Formatting the var/Data slice (device visit only -- not yet run)
+
+The var slice is the stretch of the darwin partition from block 3145728 to the partition's end
+(`UFS_VAR_FIRST`, `hakios/drivers/board/ufs.c:92`), given out as `/dev/ufs_darwin_var` and
+`/dev/rufs_darwin_var`. It is past everything the images above occupy (`write-first` 2042368),
+and no template or token for it is in any published image yet: this section is the runbook for
+the visit that turns it on. Nothing here has run on the phone.
+
+Generate the template on the host (no binary or template is committed; the generator clones
+apfsprogs at the `tools/apfs/check-image.sh` pin into a scratch dir, builds only `mkapfs`,
+runs `mkvarapfs.py` for 2097147 blocks, header+FNV-validates the output as init does, prints
+sha256 and NXSB fields, and cleans up):
+
+    hakios/tools/apfs/gen-var-template.sh /tmp/var-apfs.tmpl
+    # header ok: blocks 2097147 runs 3 ... fnv ok
+    # NXSB: block_size 4096 block_count 2097147 features 0x0 ro_compat 0x0 incompatible 0x2
+    # (sha256 varies per run: mkapfs writes a fresh container UUID)
+
+Pack it and arm the tokens (both gates from section 4's flash-root path:
+`repack-userdata.py --var-apfs` refuses without `root_apfs=` in `--append`):
+
+    mk-ramdisk-userdata.py ... --var-apfs-template /tmp/var-apfs.tmpl
+    repack-userdata.py ... --append "ufs=2 root_apfs=ufs_darwin" --var-apfs
+    # cmdline: ufs=2 root_apfs=ufs_darwin -v var_apfs=1 ufs_write=1
+
+Expected first boot with those four tokens (`ufs=2 root_apfs=ufs_darwin var_apfs=1
+ufs_write=1`), as quoted from the code that will print them:
+
+- Kernel, writes armed only inside the slice: "Without ufs_write=1 nothing writes at all"
+  (`ufs.c:25`); offset below `UFS_WRITE_FIRST` (`storage.write_first`, `ufs.c:82`) is refused
+  (`ufs.c:672`), and the var device writes at `UFS_VAR_FIRST * 4096 + offset` (`ufs.c:784`).
+- Stage0, template written (fresh slice only; an existing container is kept):
+  `the data volume made on the flash: %llu blocks (%llu MB), %u runs of the empty one written`
+  (`init/init.c:1186`, in `var_apfs_format`, gated by `var_apfs=1` at `init.c:1200-1203`).
+  Every run is bounds-checked against the device before anything is written (`init.c:1143`,
+  `:1158-1165`), the FNV is checked (`init.c:1149-1155`), and block 0 must read back `NXSB`
+  (`init.c:1185`). Any failure prints and falls back to ramfs -- fail-closed, no partial slice.
+- Stage0, mounted: `mount("apfs", "/private/var", 0, "/dev/ufs_darwin_var,rw")`
+  (`init.c:1208`); on failure `mount /dev/ufs_darwin_var on /private/var read-write: …
+  (memory filesystem instead)` (`init.c:1209`) and boot continues on ramfs.
+
+What gets written where: only template runs, only into `/dev/rufs_darwin_var` (`init.c:1085`),
+i.e. darwin blocks from 3145728 on. Rollback: the System volume and both cryptexes live in
+containers before block 3145728 and are never addressed by the var write path (the device node
+itself starts at `UFS_VAR_FIRST`, `ufs.c:737` "the data volume: darwin from UFS_VAR_FIRST
+on"), so reformatting the slice -- `var_apfs=format`, manual cmdline only, never emitted by
+the packing scripts (`init.c:1106,1205`) -- cannot touch the System root; worst case the
+slice is re-templated empty and var_store's archive is restored into it. To abandon the
+slice entirely, drop `var_apfs=1` (and `ufs_write=1`) from the cmdline: `/private/var` is
+ramfs again and the slice is untouched.
+
+Known cosmetic residue: stock launchd's internal `mount_apfs` job still stalls matching
+`AppleAPFSVolume` (section 4); stage0's native mount above bypasses it for Data. A candidate
+mask-bind in `flash_root` (`init.c`, bind an empty file over
+`/System/Library/Filesystems/apfs.fs/mount_apfs` post-switch) is identified but not landed --
+no file-bind precedent exists in this tree (`bind_dir`, `init.c:97-107`, is directory-only) --
+to be settled on the device visit.
+
 ## Why not the microSD slot
 
 The slot is slower than the phone's UFS, and the user asked not to use it. The root must come from
