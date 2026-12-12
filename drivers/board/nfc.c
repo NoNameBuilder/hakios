@@ -438,6 +438,43 @@ nfc_init_feat(const uint8_t *frame, int length, unsigned *feat, unsigned *num_if
 	return true;
 }
 
+/* CORE_RESET_RSP fields for the NCI 1.x layout (mainline nci_core_reset_rsp,
+ * nci.h:324-328: status, nci_ver, config_status; the 2.x response is status only,
+ * pdl CoreResetResponse, and mainline special-cases len 1 at rsp.c:36). PN547 takes
+ * this path (plen 3 below). Missing tail bytes read 0. */
+static bool
+nfc_reset_fields(const uint8_t *frame, int length, unsigned *status, unsigned *ver, unsigned *cfgstat)
+{
+	if (length < 4 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x00) {
+		return false;
+	}
+	*status = frame[3];
+	*ver = frame[2] >= 2 && length >= 5 ? frame[4] : 0;
+	*cfgstat = frame[2] >= 3 && length >= 6 ? frame[5] : 0;
+	return true;
+}
+
+/* CORE_INIT_RSP v1 tail (mainline nci_core_init_rsp_2, nci.h:338-346, after status +
+ * features + num_ifaces + interfaces): max_logical_connections, max_routing_table_size,
+ * max_ctrl_pkt_payload_len, max_size_for_large_params, manufact_id, manufact_specific.
+ * Only the ctrl packet size is exposed here (token at the caller): this generation has
+ * no max-data-packet field (that is the v2 struct only, nci.h:355). */
+static bool
+nfc_init_tail(const uint8_t *frame, int length, unsigned *ctrl_max)
+{
+	unsigned num;
+
+	if (length < 9 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x01) {
+		return false;
+	}
+	num = frame[8];
+	if (frame[2] < 6 + num + 4 || length < 3 + (int)frame[2] || length < 13 + (int)num) {
+		return false;
+	}
+	*ctrl_max = frame[12 + num];
+	return true;
+}
+
 /* nfc=2: CORE_RESET, then CORE_INIT or the reset notification, as Android's in-kernel check does
  * (nq-nci.c nfcc_hw_check :927-1060, get_nfcc_hw_info :816-925): ven 10 ms three ways round,
  * reset command 20 00 01 00 (keep-config), the irq-polled response, and the hw tail that check
@@ -453,7 +490,7 @@ nci_look(unsigned *slave_out)
 	static uint8_t frame[64];
 	bool taken;
 	unsigned slave = W->address, other = (W->address == 0x28 ? 0x2b : 0x28);
-	unsigned plen, total, manufact, nci_ver = 0, feat = 0, num_if = 0;
+	unsigned plen, total, manufact, nci_ver = 0, feat = 0, num_if = 0, rst_status = 0, cfgstat = 0, ctrl_max = 0;
 	int length;
 
 	bus.sda = W->sda;
@@ -491,11 +528,9 @@ nci_look(unsigned *slave_out)
 		return false;
 	}
 	plen = frame[2];
-	if (plen >= 2) {
-		nci_ver = frame[4];
-	}
-	say("nfc: CORE_RESET rsp status %02x nci_ver %02x plen %u\n", frame[3], nci_ver, plen);
-	if (frame[3] != 0) {
+	nfc_reset_fields(frame, length, &rst_status, &nci_ver, &cfgstat);
+	say("nfc: CORE_RESET rsp status %02x nci_ver %02x cfgstat %02x plen %u\n", rst_status, nci_ver, cfgstat, plen);
+	if (rst_status != 0) {
 		return false;
 	}
 	if (plen == 3) {	/* the NCI 1.0 payload: CORE_INIT next (nq-nci.h:61) */
@@ -526,6 +561,11 @@ nci_look(unsigned *slave_out)
 			say("nfc: core ver %02x feat %08x ifaces %u\n", nci_ver, feat, num_if);
 		} else {
 			say("nfc: core ver %02x feat truncated (len %d): discovery continues\n", nci_ver, length);
+		}
+		if (nfc_init_tail(frame, length, &ctrl_max)) {
+			say("nfc: core mtu ctrl %u\n", ctrl_max);
+		} else {
+			say("nfc: core mtu truncated (len %d): discovery continues\n", length);
 		}
 	} else {	/* NCI 2.x parts answer the reset with a notification instead */
 		if (!irq_ready()) {
