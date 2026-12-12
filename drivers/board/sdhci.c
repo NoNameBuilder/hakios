@@ -1139,13 +1139,16 @@ sd_api_sector_read(void *ctx, uint64_t lba, uint8_t *buf)
 static bool
 sdhc_gpt_say_core(uint8_t *buf, sd_sector_read_fn rd, void *ctx,
 		  const char *tag, unsigned max_print, bool span,
-		  uint64_t crc_cap, uint32_t max_sectors)
+		  uint64_t crc_cap, uint32_t max_sectors, unsigned *n_present)
 {
 	static const char part_sig[] = "EFI PART";
 	uint64_t entries_lba, my_lba, table_bytes, table_sectors;
 	uint32_t revision, header_size, n_entries, entry_size, want_crc, entries_crc;
 	unsigned i;
 
+	if (n_present != NULL) {
+		*n_present = 0;	/* stays 0 when the parse stops before the scan */
+	}
 	if (!rd(ctx, 1, buf)) {
 		return false;
 	}
@@ -1294,6 +1297,9 @@ sdhc_gpt_say_core(uint8_t *buf, sd_sector_read_fn rd, void *ctx,
 			say("%s: gpt: %u present entries said (table continues past the scan cap)\n",
 			    tag, max_print);
 		}
+		if (n_present != NULL) {
+			*n_present = printed;
+		}
 	}
 	return true;
 }
@@ -1304,7 +1310,7 @@ static bool
 sdhc_gpt_say(uint8_t *buf)
 {
 	return sdhc_gpt_say_core(buf, sd_api_sector_read, NULL, "sdmmc", 4,
-				 false, SD_BLOCK_LEN, 0);
+				 false, SD_BLOCK_LEN, 0, NULL);
 }
 
 /* the one block a sdmmc=3 read lands in: file-scope, as bt_host.c's buffers
@@ -1857,7 +1863,9 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
  * wr_capable (emmc=6) adds only the write-bounds say after EXT_CSD
  * (compare-only, no CMD24) and, at the end, leaves the card powered
  * with emmc_state armed for hakios_emmc_write_sectors() instead of
- * the usual power-off.
+ * the usual power-off. When wr_capable the GPT say above arms the
+ * read API before the parse and reads through it (token: gpt via
+ * api); the halt returns after that point clear ready again.
  * ext_csd (emmc=2) adds the CMD8 read between select and the sector-0
  * proof; emmc=1 leaves the CSD figure as the accessor's answer.
  * The read API's state is left untouched: sd_state stays the microSD
@@ -1874,6 +1882,19 @@ emmc_sector_read(void *ctx, uint64_t lba, uint8_t *buf)
 	struct emmc_read_ctx *c = ctx;
 
 	return sdhc_read_sector(c->sdhc, lba, c->sector_mode, buf);
+}
+
+/* the same reader over the persistent read API (sd_api_sector_read's twin):
+ * used by the GPT say when an emmc>=6 identification armed the API before
+ * the parse (see the gpt block in sdhci_emmc_init). Same CMD17 sequence --
+ * the API only adds its bounds/arming refusals, and on a hardware failure
+ * it has already powered the card off and closed itself before the
+ * caller's halt says so again. */
+static bool
+emmc_api_sector_read(void *ctx, uint64_t lba, uint8_t *buf)
+{
+	(void)ctx;
+	return hakios_emmc_read_sectors(lba, 1, buf) == 0;
 }
 
 /* CMD6 SWITCH of one EXT_CSD byte to a whole new value, then
@@ -2378,13 +2399,36 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 			say("emmc: gpt: no protective 0xee entry: the MBR above is the whole parse\n");
 		} else {
 			struct emmc_read_ctx rc = { sdhc, sector_mode };
+			unsigned n_present = 0;
+			/* emmc>=6 only: arm the read API early so this parse
+			 * reads through it (the end-of-probe arming below then
+			 * re-arms the same state). emmc=3..5 keep the probe
+			 * reader, unchanged. No fallback on refusal: a hardware
+			 * failure has already powered the card off inside the
+			 * API, and the bounds refusals cannot fire here (the
+			 * core checks the same emmc_sectors first) -- either
+			 * way the halt below is the exit, as with the probe
+			 * reader. The halt returns clear ready: sdhc_halt
+			 * powers off, and an armed API must not outlive it. */
+			bool via_api = wr_capable;
 
-			if (!sdhc_gpt_say_core(sd_block0, emmc_sector_read, &rc,
-					       "emmc", 8, true, 64 * 1024,
-					       emmc_sectors)) {
+			if (via_api) {
+				emmc_state.sdhc = sdhc;
+				emmc_state.sector_mode = sector_mode;
+				emmc_state.ready = true;
+			}
+			if (!sdhc_gpt_say_core(sd_block0,
+					       via_api ? emmc_api_sector_read : emmc_sector_read,
+					       &rc, "emmc", 8, true, 64 * 1024,
+					       emmc_sectors,
+					       via_api ? &n_present : NULL)) {
+				emmc_state.ready = false;
 				sdhc_halt(sdhc, "emmc GPT read failed",
 					  rd(sdhc + SDHCI_INT_STATUS));
 				return;
+			}
+			if (via_api) {
+				say("emmc: gpt via api entries %u\n", n_present);
 			}
 		}
 	}
@@ -2433,6 +2477,7 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 				uint8_t user_cfg = (uint8_t)(cfg_orig & ~EXT_CSD_PART_CONFIG_ACC_MASK);
 
 				if (!sdhc_emmc_switch(sdhc, EXT_CSD_PART_CONFIG, user_cfg, part_ms, "user area")) {
+					emmc_state.ready = false;	/* halt powers off (GPT may have armed early) */
 					sdhc_halt(sdhc, "emmc: RESTORE to the user area failed: access may still be boot1",
 						  rd(sdhc + SDHCI_INT_STATUS));
 					return;
