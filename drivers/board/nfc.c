@@ -36,6 +36,11 @@
  *           conn <id> intf <n> tech <t>'); no ending deactivate is sent, userland DATA writes
  *           are stamped with that conn id, and the last close of /dev/hakios-nfc sends
  *           RF_DEACTIVATE sleep. =2 sends no SELECT and deactivates at the round's end.
+ *   nfc=4   as =3, plus tokens: on ACTIVATED the per-tech parameters (A atqa/sak/uid, B atqb,
+ *           F idm/system, V uid, ISO-DEP ats/attrib, NFC-DEP atr), bounds-checked, and each
+ *           DATA write's payload length. =3 prints none of it. The frame buffer also grows
+ *           to a full wire frame (258 B): DATA packets over the old 64 B were dropped and
+ *           left the chip desynced mid-payload.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -201,8 +206,9 @@ say_hex(const uint8_t *frame, int length)
  * answers joins the ring. Producers (the discovery thread, then a write caller) never run at
  * once -- the thread parks when the node is made -- so head/tail need no lock. */
 #define NFC_RING_FRAMES                 8
-#define NFC_FRAME_MAX                   64          /* every frame this conversation reads fits (largest: an F-tech discover ntf, 28 B) */
-static uint8_t ring[NFC_RING_FRAMES][NFC_FRAME_MAX], ring_len[NFC_RING_FRAMES];
+#define NFC_FRAME_MAX                   258         /* header + a full plen byte: the largest frame the wire carries (DATA is sized by the ACTIVATED max-packet, often > 64) */
+static uint8_t ring[NFC_RING_FRAMES][NFC_FRAME_MAX];
+static uint16_t ring_len[NFC_RING_FRAMES];
 static volatile unsigned ring_head, ring_tail;      /* frames in [tail, head) */
 static unsigned ring_off, live_slave;               /* the reader's byte in the oldest frame; the answering address */
 static unsigned active_conn, nfc_opens;             /* the activated connection's id (=3); open /dev handles */
@@ -220,7 +226,7 @@ ring_put(const uint8_t *frame, unsigned length)
 		return;
 	}
 	memcpy(ring[ring_head % NFC_RING_FRAMES], frame, length);
-	ring_len[ring_head % NFC_RING_FRAMES] = (uint8_t)length;
+	ring_len[ring_head % NFC_RING_FRAMES] = (uint16_t)length;
 	ring_head++;
 	cnt_rx++;
 }
@@ -304,6 +310,9 @@ nfc_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		 * written, the low nibble becomes the activated connection (nci_send_data packs its
 		 * header the same way, net/nfc/nci/data.c:171). */
 		inject[0] = (uint8_t)((inject[0] & 0xf0) | (active_conn & 0x0f));
+		if (level >= 4) {
+			say("nfc: DATA len %u conn %u\n", length - 3, active_conn);
+		}
 	}
 	if (live_slave == 0 || !write_frame(live_slave, inject, length)) {
 		cnt_rejected++;
@@ -505,6 +514,141 @@ nfc_deactivate(unsigned slave, uint8_t type)
 	}
 }
 
+/* =4: the ACTIVATED notification's per-tech parameters, read at mainline's offsets
+ * (net/nfc/nci/ntf.c's extractors, called by its activation handler for exactly these techs:
+ * passive poll A/B/F/V and listen; active-poll modes fall to raw hex here -- mainline errors
+ * on them). Every inner length is checked against the tech-params boundary before it is
+ * printed: a field that overruns it is the `params short` token, never a read past the frame.
+ * The activation-params tail (past tech params + the 4 exchange bytes) follows the interface:
+ * ISO-DEP rats/attrib (A/B), NFC-DEP atr_res (A/F passive) -- len byte, then the bytes. */
+static void
+say_hexpart(const uint8_t *bytes, unsigned count)
+{
+	for (unsigned i = 0; i < count; i++) {
+		say(" %02x", bytes[i]);
+	}
+}
+
+static void
+nfc_params(const uint8_t *frame, int length)
+{
+	const uint8_t *p = frame + 10;
+	unsigned plen = frame[9], tech = frame[6], intf = frame[4];
+
+	if (10 + plen > (unsigned)length) {
+		say("nfc: params short (tech-params %u over frame len %d)\n", plen, length);
+		return;
+	}
+	switch (tech) {
+	case 0: {   /* NFC_A passive poll: sens_res le16, nfcid1_len, nfcid1, sel_res_len, sel_res */
+		unsigned idlen, saklen;
+
+		if (plen < 3 || 3 + p[2] + 1 > plen) {
+			say("nfc: A params short (atqa/uid overruns %u bytes)\n", plen);
+			break;
+		}
+		idlen = p[2];
+		saklen = p[3 + idlen];
+		if ((saklen != 0 && 3 + idlen + 2 > plen)) {
+			say("nfc: A params short (sak overruns %u bytes)\n", plen);
+			break;
+		}
+		say("nfc: A atqa %02x%02x sak", p[0], p[1]);
+		if (saklen != 0) {
+			say(" %02x", p[4 + idlen]);
+		} else {
+			say(" -");
+		}
+		say(" uid");
+		if (idlen == 0) {
+			say(" -");
+		} else {
+			say_hexpart(p + 3, idlen);
+		}
+		say("\n");
+		break;
+	}
+	case 1:     /* NFC_B passive poll: sensb_res_len, sensb_res */
+		if (plen < 1 || 1 + p[0] > plen) {
+			say("nfc: B params short (atqb overruns %u bytes)\n", plen);
+			break;
+		}
+		say("nfc: B atqb");
+		if (p[0] == 0) {
+			say(" -");
+		} else {
+			say_hexpart(p + 1, p[0]);
+		}
+		say("\n");
+		break;
+	case 2: {   /* NFC_F passive poll: bit_rate, sensf_res_len, sensf_res (IDm, system code, ...) */
+		unsigned idm;
+
+		if (plen < 2 || 2 + p[1] > plen) {
+			say("nfc: F params short (sensf overruns %u bytes)\n", plen);
+			break;
+		}
+		idm = p[1] < 8 ? p[1] : 8;
+		say("nfc: F bitrate %u idm", p[0]);
+		if (idm == 0) {
+			say(" -");
+		} else {
+			say_hexpart(p + 2, idm);
+		}
+		if (p[1] >= 10) {
+			say(" system");
+			say_hexpart(p + 10, 2);
+		}
+		say("\n");
+		break;
+	}
+	case 6:     /* NFC_V passive poll: reserved, dsfid, uid[8] */
+		if (plen < 10) {
+			say("nfc: V params short (uid overruns %u bytes)\n", plen);
+			break;
+		}
+		say("nfc: V dsfid %02x uid", p[1]);
+		say_hexpart(p + 2, 8);
+		say("\n");
+		break;
+	default:    /* listen modes and anything else: the raw tech-params hex */
+		say("nfc: tech %02x params", tech);
+		if (plen == 0) {
+			say(" -");
+		} else {
+			say_hexpart(p, plen);
+		}
+		say("\n");
+		break;
+	}
+	if ((intf == 2 && (tech == 0 || tech == 1)) || (intf == 3 && (tech == 0 || tech == 2))) {
+		unsigned at = 10 + plen + 3;    /* past tech params and the exchange-tech/tx/rx bytes: the len byte */
+		unsigned alen, avail, shown;
+
+		if (at >= (unsigned)length) {
+			say("nfc: params short (no activation-params len)\n");
+			return;
+		}
+		alen = frame[at];
+		avail = (unsigned)length - (at + 1);
+		shown = alen < avail ? alen : avail;
+		if (intf == 2) {
+			say("nfc: ISO-DEP %s len %u", tech == 0 ? "ats" : "attrib", alen);
+		} else {
+			say("nfc: NFC-DEP atr len %u", alen);
+		}
+		if (shown == 0) {
+			say(" -");
+		} else {
+			say_hexpart(frame + at + 1, shown);
+		}
+		if (shown < alen) {
+			say(" (params short)");
+		}
+		say("\n");
+	}
+}
+
 /* An RF_INTF_ACTIVATED notification (61 05): the conn id is the header's low nibble (mainline
  * creates the RF conn at the static id 0 on the select response, rsp.c:240; the nibble is read
  * regardless), intf/protocol/tech/max-packet/credits the first payload bytes (nci.h
@@ -519,6 +663,9 @@ nfc_activated(const uint8_t *frame, int length)
 	active_valid = true;
 	say("nfc: active conn %u intf %u tech %02x (protocol %02x, max packet %u, credits %u)\n",
 		active_conn, frame[4], frame[6], frame[5], frame[7], frame[8]);
+	if (level >= 4) {
+		nfc_params(frame, length);
+	}
 	ring_put(frame, (unsigned)length);
 	return true;
 }
