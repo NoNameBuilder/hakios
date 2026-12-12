@@ -455,6 +455,18 @@ struct hakios_board {
 		uint32_t transports;
 	} virtio;
 
+	/* the USB DWC3 controller (soc: usb { }): its base and window, the two PHYs' bases (recorded for a
+	 * PHY driver; the probe does not touch them) and the GCC registers of its clocks, GDSC and core
+	 * reset (offsets in GCC, gcc-sm7150.c). 0: not described */
+	struct {
+		uint32_t dwc3, dwc3_size;
+		uint32_t usb2_phy, usb3_phy;
+		uint32_t gcc_usb30_gdscr, gcc_usb30_bcr;
+		uint32_t gcc_usb30_master_cbcr, gcc_usb30_master_src;
+		uint32_t gcc_usb30_mock_cbcr, gcc_usb30_mock_src;
+		uint32_t gcc_usb30_sleep_cbcr, gcc_cfg_noc_usb3_cbcr, gcc_aggre_usb3_cbcr;
+	} usb;
+
 	/* CPU performance mailbox (soc: scmi-perf { }). */
 	struct {
 		uint32_t shmem, mailbox, doorbell;

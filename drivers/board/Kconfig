@@ -162,6 +162,15 @@ config BACKLIGHT
 	  running (MDSS DSI 2.2 and later), or darkened in software (board/backlight.c, backlight=). Automatic brightness
 	  and the thermal cap on it too.
 
+config DWC3
+	bool "The USB DWC3 controller: probed (clocks on, version read)"
+	default y
+	select QCOM_GCC
+	help
+	  The USB DWC3 controller probed (board/dwc3.c, usb=1): its GCC clocks and
+	  GDSC turned on, its core reset pulsed and its version registers read.
+	  No gadget or host: there is no UDC core in this tree yet.
+
 config TORCH
 	bool "The flashlight on the PMIC's flash LED"
 	default y

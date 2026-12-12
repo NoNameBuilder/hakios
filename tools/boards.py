@@ -121,6 +121,8 @@ SOC_SCHEMA = {
              'fallback_names': ([str], False), 'fallback_addrs': ([int], False),
              'fallback_levels': ([[int]], False)},
     'scmi_perf': {'shmem': (int, True), 'mailbox': (int, True), 'doorbell': (int, True)},
+    'usb': {'dwc3': (int, True), 'dwc3_size': (int, False), 'usb2_phy': (int, False), 'usb3_phy': (int, False),
+            'gcc_usb30_gdscr': (int, False), 'gcc_usb30_bcr': (int, False), 'gcc_usb30_master_cbcr': (int, False), 'gcc_usb30_master_src': (int, False), 'gcc_usb30_mock_cbcr': (int, False), 'gcc_usb30_mock_src': (int, False), 'gcc_usb30_sleep_cbcr': (int, False), 'gcc_cfg_noc_usb3_cbcr': (int, False), 'gcc_aggre_usb3_cbcr': (int, False)},
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
                 'domains': ([int], False), 'domain_cores': ([int], True)},
@@ -672,6 +674,16 @@ def load_soc(path, problems):
             if isinstance(clocks.get(key), int) and (clocks[key] & 3 or not 0 <= clocks[key] < 0x4000):
                 problems.add(f'{shown(path)} [clocks]', f'{key} is a register\'s offset in DISPCC: a multiple of 4 '
                              'below 0x4000 (the size the display drivers map of DISPCC)')
+    usb = data.get('usb')
+    if isinstance(usb, dict):
+        # (the dwc3 driver maps 0x1f0000 of GCC -- gcc-sm7150's reg size -- and reads and writes these
+        # registers through that map: dwc3.c, the GCC USB30 clocks, GDSC and BCR)
+        for key in ('gcc_usb30_gdscr', 'gcc_usb30_bcr', 'gcc_usb30_master_cbcr', 'gcc_usb30_master_src',
+                    'gcc_usb30_mock_cbcr', 'gcc_usb30_mock_src', 'gcc_usb30_sleep_cbcr',
+                    'gcc_cfg_noc_usb3_cbcr', 'gcc_aggre_usb3_cbcr'):
+            if isinstance(usb.get(key), int) and (usb[key] & 3 or not 0 <= usb[key] < 0x1f0000):
+                problems.add(f'{shown(path)} [usb]', f'{key} is a register\'s offset in GCC: a multiple of 4 '
+                             'below 0x1f0000 (the size the dwc3 driver maps of GCC)')
     smmu = data.get('smmu')
     if isinstance(smmu, dict):
         for key in ('audio_stream', 'wifi_stream', 'camera_stream'):
@@ -1119,6 +1131,18 @@ def table_text(socs, boards):
         virtio = soc.get('virtio')
         if virtio:
             out.append(f'\t\t.virtio = {{ .mmio = {virtio["mmio"]:#010x}, .transports = {virtio["transports"]} }},')
+        usb = soc.get('usb')
+        if usb:
+            out.append(f'\t\t.usb = {{ .dwc3 = {usb["dwc3"]:#010x}, .dwc3_size = {usb.get("dwc3_size", 0):#x}, '
+                       f'.usb2_phy = {usb.get("usb2_phy", 0):#010x}, .usb3_phy = {usb.get("usb3_phy", 0):#010x}, '
+                       f'.gcc_usb30_gdscr = {usb.get("gcc_usb30_gdscr", 0):#x}, .gcc_usb30_bcr = {usb.get("gcc_usb30_bcr", 0):#x}, '
+                       f'.gcc_usb30_master_cbcr = {usb.get("gcc_usb30_master_cbcr", 0):#x}, '
+                       f'.gcc_usb30_master_src = {usb.get("gcc_usb30_master_src", 0):#x}, '
+                       f'.gcc_usb30_mock_cbcr = {usb.get("gcc_usb30_mock_cbcr", 0):#x}, '
+                       f'.gcc_usb30_mock_src = {usb.get("gcc_usb30_mock_src", 0):#x}, '
+                       f'.gcc_usb30_sleep_cbcr = {usb.get("gcc_usb30_sleep_cbcr", 0):#x}, '
+                       f'.gcc_cfg_noc_usb3_cbcr = {usb.get("gcc_cfg_noc_usb3_cbcr", 0):#x}, '
+                       f'.gcc_aggre_usb3_cbcr = {usb.get("gcc_aggre_usb3_cbcr", 0):#x} }},')
         scmi = soc.get('scmi_perf')
         if scmi:
             out.append(f'\t\t.scmi_perf = {{ .shmem = {scmi["shmem"]:#010x}, .mailbox = {scmi["mailbox"]:#010x}, '
@@ -1771,7 +1795,7 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
                          'dispcc_mdss_pclk0_cbcr', 'dispcc_mdss_byte0_cbcr', 'dispcc_mdss_byte0_intf_cbcr',
                          'dispcc_mdss_esc0_cbcr', 'dispcc_mdss_byte0_src', 'dispcc_mdss_byte0_div',
                          'dispcc_mdss_pclk0_src', 'dispcc_mdss_esc0_src'))
-        for part in ('display', 'pins', 'spmi', 'rpmh', 'ipc', 'smmu', 'adreno', 'thermal', 'cpufreq'):
+        for part in ('display', 'pins', 'spmi', 'rpmh', 'ipc', 'smmu', 'adreno', 'thermal', 'cpufreq', 'usb'):
             if part in soc:
                 soc_section(out, part, soc[part], above, after)
         if 'lpass' in soc:

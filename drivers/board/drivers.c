@@ -33,6 +33,7 @@ extern void hakios_backlight_init(void);        /* bsd/dev/board/backlight.c */
 extern const char *hakios_panel_s6e3fa9_on(const struct hakios_board *board);  /* bsd/dev/board/panel_s6e3fa9.c */
 extern void hakios_thermal_init(void);          /* bsd/dev/board/thermal.c */
 extern void hakios_imu_init(void);              /* bsd/dev/board/imu.c */
+extern void hakios_dwc3_init(void);              /* board/dwc3.c */
 extern void hakios_rtc_init(void);              /* bsd/dev/board/rtc.c */
 
 /* The touch screen: the driver of the controller this board has, if it lists one. */
@@ -159,6 +160,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_TORCH) {
 		hakios_torch_init();  /* boot-arg torch=N: the flashlight */
+	}
+	if (CONFIG_DWC3) {
+		hakios_dwc3_init();  /* boot-arg usb=1: the DWC3 controller probed (its clocks and version; no gadget yet) */
 	}
 	if (CONFIG_CAMERA_SM7325) {
 		hakios_camera_init();  /* boot-arg cam=N: the cameras */
