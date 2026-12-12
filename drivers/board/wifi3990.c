@@ -35,6 +35,11 @@
 #include <sys/board/input.h>
 #include <sys/board/qmi.h>
 #include <sys/random.h>
+#include <miscfs/devfs/devfs.h>
+#include <sys/board/net.h>
+#include <sys/conf.h>
+#include <sys/kpi_mbuf.h>
+#include <sys/uio.h>
 
 #include "board.h"
 #include "regulator.h"
@@ -910,6 +915,15 @@ lx_wpa_message(struct lx_wpa *wpa, const unsigned char *message, unsigned length
 
 #define WMI_MAX_REQS	16	/* WMI_MAX_MEM_REQS (wmi.h) */
 
+/* /dev/hakios-wifi state stages, in exchange order (the node's read index) */
+#define WIFI_STAGE_OFF		0
+#define WIFI_STAGE_FWREADY	1
+#define WIFI_STAGE_SCANNED	2
+#define WIFI_STAGE_ASSOC	3
+#define WIFI_STAGE_UP		4	/* vdev up: the node is made here */
+#define WIFI_STAGE_KEYS		5
+#define WIFI_STAGE_BOUND	6
+
 struct htc_ctx {
 	bool htc_ready, conn_resp, svc_ready, ready;
 	unsigned credit_count, credit_size, max_ep;
@@ -960,6 +974,8 @@ struct htc_ctx {
 	uint8_t dhcp_offer_ip[4], dhcp_offer_srv[4];
 	unsigned dhcp_offer_lease;
 	uint8_t dhcp_pkt[14 + 20 + 8 + 300];	/* discover/request frame, built in place */
+	unsigned stage, if_rx, if_tx;		/* state stage (below) + ifnet counters */
+	bool dhcp_active, ifnet_attached;	/* client running / en0 link attached */
 };
 static struct htc_ctx htc_ctx;
 static uint8_t htc_seq[9];	/* per-endpoint HTC seq_no (ath10k_htc_prepare_tx_skb) */
@@ -1397,6 +1413,8 @@ htc_rx_ce2(const uint8_t *buf, unsigned nbytes)
 }
 
 static void rx_in_ord_parse(const uint8_t *p, unsigned plen);	/* defined by htt_tx_frame below */
+static void wifi_if_input(const uint8_t *buf, unsigned avail, unsigned payload_off,
+    unsigned etype, unsigned fc, bool is80211);	/* defined by the ifnet link below */
 
 /* CE1 carries the HTT endpoint (dl_pipe=1, service map): HTC-framed HTT
  * target->host messages. Version-conf (type 0: minor, major) completes the
@@ -1686,6 +1704,7 @@ static uint8_t *htt_rxbufs_va;
 static uint64_t htt_txframe_phys;	/* one contig page the tx frag desc points at */
 static uint8_t *htt_txframe_va;
 #define HTT_TXFRAME_MAX	2048
+#define HTT_TXSLOTS	8	/* rotating frame slots + frag descs (stack TX bursts) */
 static bool htt_setup_done;
 
 static const char *
@@ -1718,11 +1737,12 @@ htt_setup(void)
 	}
 	htt_frag_phys = kvtophys(page);
 	htt_frag_va = (uint8_t *)page;
-	/* the frame the frag desc[0] points at (mainline: the skb's own data,
-	 * not bytes after the HTT desc in the CE4 copy): one contig page,
-	 * sized for whole ethernet frames the CE4 256 maxlen never carries. */
+	/* the frames the frag descs point at (mainline: each skb's own data,
+	 * not bytes after the HTT desc in the CE4 copy): HTT_TXSLOTS contig
+	 * slots, sized for whole ethernet frames the CE4 256 maxlen never
+	 * carries. ponytail: rotation only, no tx-completion wait. */
 	page = 0;
-	if (kmem_alloc_contig(kernel_map, &page, 4096, 0, 0, 0,
+	if (kmem_alloc_contig(kernel_map, &page, HTT_TXSLOTS * 2048, 0, 0, 0,
 	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
 	    page == 0 || kvtophys(page) == 0) {
 		return "the HTT tx frame buffer could not be allocated";
@@ -1986,10 +2006,10 @@ rx_in_ord_parse(const uint8_t *p, unsigned plen)
 	count = get16(p + 6);
 	peer = get16(p + 2);
 	for (i = 0; i < count; i++) {
-		unsigned off = 8 + i * 12, mlen, avail, eoff = 0, ioff = 0;
+		unsigned off = 8 + i * 12, mlen, avail, eoff = 0, ioff = 0, etype = 0, fc = 0;
 		uint64_t paddr;
 		const uint8_t *buf;
-		bool is_eapol = false, is_ip = false;
+		bool is_eapol = false, is_data = false, is80211 = false;
 
 		if (off + 12 > plen) {
 			break;
@@ -2009,26 +2029,33 @@ rx_in_ord_parse(const uint8_t *p, unsigned plen)
 		buf += 360;	/* msdu_payload offset, words x 4 (htt_setup) */
 		avail = mlen > 2048 - 360 ? 2048 - 360 : mlen;
 		if (avail >= 24 && ((buf[0] >> 2) & 3) == 2) {	/* 802.11 data */
-			unsigned fc = get16(buf);
-			unsigned hlen = 24 + (((fc >> 4) & 0xf) >= 8 ? 2 : 0) +
-			    (((fc & 0x0300) == 0x0300) ? 6 : 0);
+			unsigned hlen;
 
+			is80211 = true;
+			fc = get16(buf);
+			hlen = 24 + (((fc >> 4) & 0xf) >= 8 ? 2 : 0) +
+			    (((fc & 0x0300) == 0x0300) ? 6 : 0);
 			hlen = (hlen + 3) & ~3u;	/* nwifi pad to 4 */
 			if (avail >= hlen + 8 && buf[hlen] == 0xaa && buf[hlen + 1] == 0xaa &&
-			    buf[hlen + 2] == 3 && buf[hlen + 6] == 0x88 && buf[hlen + 7] == 0x8e) {
-				eoff = hlen + 8;
-				is_eapol = true;
-			} else if (avail >= hlen + 8 && buf[hlen] == 0xaa && buf[hlen + 1] == 0xaa &&
-			    buf[hlen + 2] == 3 && buf[hlen + 6] == 0x08 && buf[hlen + 7] == 0x00) {
-				ioff = hlen + 8;	/* LLC/SNAP IPv4 (DHCP replies) */
-				is_ip = true;
+			    buf[hlen + 2] == 3) {
+				etype = (buf[hlen + 6] << 8) | buf[hlen + 7];	/* LLC/SNAP */
+				ioff = hlen + 8;
+				if (etype == 0x888e) {
+					eoff = ioff;
+					is_eapol = true;
+				} else {
+					is_data = true;
+				}
 			}
-		} else if (avail >= 14 && buf[12] == 0x88 && buf[13] == 0x8e) {
-			eoff = 14;
-			is_eapol = true;
-		} else if (avail >= 14 && buf[12] == 0x08 && buf[13] == 0x00) {
-			ioff = 14;		/* ethernet-shaped IPv4 */
-			is_ip = true;
+		} else if (avail >= 14) {	/* ethernet-shaped MSDU */
+			etype = (buf[12] << 8) | buf[13];
+			ioff = 14;
+			if (etype == 0x888e) {
+				eoff = 14;
+				is_eapol = true;
+			} else {
+				is_data = true;
+			}
 		}
 		if (is_eapol && !htc_ctx.eapol_have && avail > eoff) {
 			htc_ctx.eapol_len = avail - eoff > 512 ? 512 : avail - eoff;
@@ -2037,8 +2064,16 @@ rx_in_ord_parse(const uint8_t *p, unsigned plen)
 			htc_ctx.eapol_rx++;
 			say("wifi3990: eapol rx len %u\n", htc_ctx.eapol_len);
 		}
-		if (is_ip) {
+		/* separation: EAPOL stays queued for lx_wpa; IPv4 goes to the
+		 * DHCP client only while it runs; everything else data goes to
+		 * the stack once en0 is attached (never before: the exchange
+		 * thread owns CE1 until the net.c poll thread takes it). */
+		if (is_data && etype == 0x0800 && htc_ctx.dhcp_active) {
 			dhcp_parse(buf + ioff, avail - ioff);
+		}
+		if (is_data && htc_ctx.ifnet_attached &&
+		    !(htc_ctx.dhcp_active && etype == 0x0800)) {
+			wifi_if_input(buf, avail, ioff, etype, fc, is80211);
 		}
 	}
 }
@@ -2057,9 +2092,12 @@ htt_tx_frame(const uint8_t *frame, unsigned flen, unsigned flags0, unsigned peer
     unsigned *idx_out)
 {
 	static uint8_t buf[28];
+	static unsigned tx_slot;
 	uint8_t *p = buf;
 	uint8_t *frag;
+	unsigned slot = tx_slot;
 
+	tx_slot = (tx_slot + 1) % HTT_TXSLOTS;
 	if (!htt_setup_done || htt_txframe_va == NULL) {
 		return "HTT is not set up";
 	}
@@ -2067,14 +2105,14 @@ htt_tx_frame(const uint8_t *frame, unsigned flen, unsigned flags0, unsigned peer
 		return "the data frame is too large";
 	}
 	*idx_out = ce_wr_index[4];
-	/* frame page + frags[0] of ext_desc_64[0] at bank+24: paddr_lo/hi, len_16 */
-	memcpy(htt_txframe_va, frame, flen);
-	FlushPoC_DcacheRegion((vm_offset_t)htt_txframe_va, flen);
-	frag = htt_frag_va + 24;
-	put32(frag, (uint32_t)htt_txframe_phys);
-	put16(frag + 4, (unsigned)(htt_txframe_phys >> 32));
+	/* frame slot + frags[0] of this slot's ext_desc at bank+slot*72+24 */
+	memcpy(htt_txframe_va + slot * 2048, frame, flen);
+	FlushPoC_DcacheRegion((vm_offset_t)(htt_txframe_va + slot * 2048), flen);
+	frag = htt_frag_va + slot * 72 + 24;
+	put32(frag, (uint32_t)(htt_txframe_phys + slot * 2048));
+	put16(frag + 4, (unsigned)((htt_txframe_phys + slot * 2048) >> 32));
 	put16(frag + 6, flen);
-	FlushPoC_DcacheRegion((vm_offset_t)htt_frag_va, 72);
+	FlushPoC_DcacheRegion((vm_offset_t)htt_frag_va, 72 * HTT_TXSLOTS);
 
 	memset(buf, 0, sizeof(buf));
 	p[0] = (uint8_t)htc_ctx.htt_eid;
@@ -2088,8 +2126,8 @@ htt_tx_frame(const uint8_t *frame, unsigned flen, unsigned flags0, unsigned peer
 	*p++ = (uint8_t)flags0;
 	put16(p, 1u << 11);		/* flags1: POSTPONED; vdev 0, tid 0 */
 	put16(p + 2, flen);		/* len */
-	put16(p + 4, 0);		/* id */
-	put64(p + 6, htt_frag_phys);	/* frags_paddr: ext_desc[0] */
+	put16(p + 4, slot);		/* id = this slot's msdu id */
+	put64(p + 6, htt_frag_phys + slot * 72);	/* frags_paddr: ext_desc[slot] */
 	put16(p + 14, peerid);		/* peerid, freq pad zero */
 	p += 19;
 	return htif_send(4, buf, (unsigned)(p - buf)) == NULL ? NULL :
@@ -2199,6 +2237,7 @@ dhcp_client(void)
 {
 	unsigned round, tries;
 
+	htc_ctx.dhcp_active = true;	/* replies are ours while this runs */
 	for (round = 0; round < 3 && !htc_ctx.dhcp_bound; round++) {
 		do {
 			read_random(htc_ctx.dhcp_xid, 4);
@@ -2208,6 +2247,7 @@ dhcp_client(void)
 		for (tries = 0; tries < 3 && !htc_ctx.dhcp_offer_seen && !htc_ctx.dhcp_nak_seen; tries++) {
 			if (dhcp_send(1) != NULL) {
 				say("wifi: dhcp fail\n");
+				htc_ctx.dhcp_active = false;
 				return;
 			}
 			say("wifi: dhcp discover xid %02x%02x%02x%02x\n",
@@ -2226,6 +2266,7 @@ dhcp_client(void)
 		for (tries = 0; tries < 3 && !htc_ctx.dhcp_ack_seen && !htc_ctx.dhcp_nak_seen; tries++) {
 			if (dhcp_send(3) != NULL) {
 				say("wifi: dhcp fail\n");
+				htc_ctx.dhcp_active = false;
 				return;
 			}
 			say("wifi: dhcp request %u.%u.%u.%u srv %u.%u.%u.%u\n",
@@ -2236,6 +2277,8 @@ dhcp_client(void)
 			htc_wait(WAIT_DHCP, 1000);
 		}
 		if (htc_ctx.dhcp_ack_seen) {
+			htc_ctx.stage = WIFI_STAGE_BOUND;
+			htc_ctx.dhcp_active = false;
 			return;		/* bound token printed by dhcp_parse */
 		}
 		if (htc_ctx.dhcp_nak_seen) {
@@ -2244,7 +2287,224 @@ dhcp_client(void)
 		}
 		break;
 	}
+	htc_ctx.dhcp_active = false;
 	say("wifi: dhcp fail\n");
+}
+
+/* ---- /dev/hakios-wifi + the en0 link (sys/board/net.h) -------------------
+ *
+ * The node is made at vdev-up (the exchange calls wifi_node_make() right
+ * after wmi_peer_assoc_up): absent before, like the GPU node's fail-soft
+ * refusal. read() is one-shot at offset 0 (board/torch.c's idiom): a
+ * snapshot struct copied out with uiomove. write() only drains and counts
+ * -- no verb is safe yet: a restart would have to transmit from an
+ * arbitrary thread while the poll thread owns CE1 and net_output owns TX
+ * serialization; when one is added it goes through the CE1 owner.
+ * ponytail: this struct is the ABI; userspace copies its layout verbatim.
+ */
+struct hakios_wifi_state {
+	uint32_t stage;			/* WIFI_STAGE_* */
+	uint32_t flags;			/* 1 joined, 2 keys, 4 dhcp bound, 8 ifnet */
+	uint8_t ssid[33];		/* chosen AP's SSID, NUL-padded */
+	uint8_t bssid[6];
+	uint8_t mac[6];			/* the ready MAC */
+	uint8_t ip[4], mask[4], gw[4], dns[4];
+	uint32_t lease_s;
+	int32_t rssi_dbm;		/* chosen AP's beacon rssi (scan) */
+	uint32_t aid;
+	uint32_t freq;			/* MHz */
+	uint32_t if_rx, if_tx;
+};
+
+static unsigned wifi_write_seen;
+static uint64_t wifi_write_bytes;
+
+static int
+wifi_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+wifi_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	struct hakios_wifi_state st;
+
+	if (uio_offset(uio) != 0) {
+		return 0;		/* (the snapshot once: torch.c's read) */
+	}
+	memset(&st, 0, sizeof(st));
+	st.stage = htc_ctx.stage;
+	st.flags = (htc_ctx.stage >= WIFI_STAGE_ASSOC ? 1 : 0) |
+	    (htc_ctx.keys_installed ? 2 : 0) | (htc_ctx.dhcp_bound ? 4 : 0) |
+	    (htc_ctx.ifnet_attached ? 8 : 0);
+	memcpy(st.ssid, htc_ctx.ap_ssid, htc_ctx.ap_ssid_len);
+	memcpy(st.bssid, htc_ctx.ap_bssid, 6);
+	memcpy(st.mac, htc_ctx.mac, 6);
+	memcpy(st.ip, htc_ctx.dhcp_ip, 4);
+	memcpy(st.mask, htc_ctx.dhcp_mask, 4);
+	memcpy(st.gw, htc_ctx.dhcp_gw, 4);
+	memcpy(st.dns, htc_ctx.dhcp_dns, 4);
+	st.lease_s = htc_ctx.dhcp_lease_s;
+	st.rssi_dbm = htc_ctx.ap_rssi;
+	st.aid = htc_ctx.assoc_aid;
+	st.freq = htc_ctx.ap_freq;
+	st.if_rx = htc_ctx.if_rx;
+	st.if_tx = htc_ctx.if_tx;
+	return uiomove((caddr_t)&st, (int)MIN(sizeof(st), (size_t)uio_resid(uio)), uio);
+}
+
+static int
+wifi_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint8_t sink[64];
+	int error = 0;
+
+	while (uio_resid(uio) > 0) {	/* drain only: no verb touches the radio */
+		unsigned n = (unsigned)uio_resid(uio) < sizeof(sink) ?
+		    (unsigned)uio_resid(uio) : sizeof(sink);
+
+		if ((error = uiomove((caddr_t)sink, (int)n, uio)) != 0) {
+			return error;
+		}
+		wifi_write_bytes += n;
+	}
+	if (++wifi_write_seen == 1) {
+		say("wifi3990: /dev/hakios-wifi write drained (%llu bytes so far)\n",
+		    (unsigned long long)wifi_write_bytes);
+	}
+	return 0;
+}
+
+static const struct cdevsw wifi_cdevsw = {
+	.d_open = wifi_open, .d_close = wifi_open, .d_read = wifi_read, .d_write = wifi_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+static bool wifi_node_made;
+
+static void
+wifi_node_make(void)
+{
+	int major;
+
+	if (wifi_node_made) {
+		return;
+	}
+	major = cdevsw_add(-1, &wifi_cdevsw);
+	wifi_node_made = major >= 0 && devfs_make_node(makedev(major, 0), DEVFS_CHAR,
+	    UID_ROOT, GID_WHEEL, 0666, "hakios-wifi") != NULL;
+	if (wifi_node_made) {
+		say("wifi3990: /dev/hakios-wifi made (stage %u)\n", htc_ctx.stage);
+	} else {
+		say("wifi3990: /dev/hakios-wifi cannot be made\n");
+	}
+}
+
+/* The en0 link (board/net.c's hakios_net_link_t, the seam built for radios:
+ * "a radio whose frames are 802.11 converts in its driver", sys/board/
+ * net.h). net.c names the interface en<unit> at ETHERMTU (1500, as
+ * ath10k's default); unit 0 is the radio's (en1 is the modem's, cell.c).
+ * Transmit is serialized by net.c's tx_lock; the poll runs on net.c's own
+ * thread, which becomes CE1's owner once attached. EAPOL and the DHCP
+ * client's replies never reach here (rx_in_ord_parse keeps them). */
+static bool
+wifi_if_transmit(mbuf_t packet, size_t length)
+{
+	static uint8_t frame[HAKIOS_NET_FRAME_MAX];
+	unsigned idx;
+
+	if (length < 14 || length > HAKIOS_NET_FRAME_MAX ||
+	    mbuf_copydata(packet, 0, length, frame) != 0) {
+		return false;
+	}
+	if (htt_tx_frame(frame, (unsigned)length, 0x40, htc_ctx.peer_id_map, &idx) != NULL) {
+		return false;
+	}
+	htc_ctx.if_tx++;
+	return true;
+}
+
+static unsigned
+wifi_if_poll(void)
+{
+	unsigned before = htc_ctx.if_rx;
+
+	ce1_drain();	/* the interface thread is CE1's owner from here on */
+	return htc_ctx.if_rx - before;
+}
+
+/* One MSDU from the CE1 walk to the stack: ethernet-shaped frames go as
+ * they are; 802.11 data gets its addresses translated and the LLC/SNAP
+ * ethertype put in an ethernet header (the driver's conversion net.h
+ * asks of a radio). Address order by DS bits: FromDS dst=addr3 src=addr2,
+ * ToDS dst=addr1 src=addr3, both dst=addr3 src=addr4, neither addr1/addr2. */
+static void
+wifi_if_input(const uint8_t *buf, unsigned avail, unsigned payload_off,
+    unsigned etype, unsigned fc, bool is80211)
+{
+	static uint8_t frame[HAKIOS_NET_FRAME_MAX];
+	unsigned plen, qos;
+
+	if (!htc_ctx.ifnet_attached) {
+		return;
+	}
+	if (!is80211) {
+		if (avail < 14 || avail > HAKIOS_NET_FRAME_MAX) {
+			return;
+		}
+		hakios_net_input_unit(0, buf, avail);
+		htc_ctx.if_rx++;
+		return;
+	}
+	plen = avail > payload_off ? avail - payload_off : 0;
+	qos = ((fc >> 4) & 0xf) >= 8 ? 2 : 0;
+	if (plen == 0 || 14 + plen > HAKIOS_NET_FRAME_MAX) {
+		return;
+	}
+	if ((fc & 3) == 2) {			/* FromDS */
+		memcpy(frame, buf + 16, 6);
+		memcpy(frame + 6, buf + 10, 6);
+	} else if ((fc & 3) == 1) {		/* ToDS */
+		memcpy(frame, buf + 4, 6);
+		memcpy(frame + 6, buf + 16, 6);
+	} else if ((fc & 3) == 3) {		/* both DS: addr4 follows QoS ctrl */
+		memcpy(frame, buf + 16, 6);
+		memcpy(frame + 6, buf + 24 + qos, 6);
+	} else {
+		memcpy(frame, buf + 4, 6);
+		memcpy(frame + 6, buf + 10, 6);
+	}
+	frame[12] = (uint8_t)(etype >> 8);
+	frame[13] = (uint8_t)etype;
+	memcpy(frame + 14, buf + payload_off, plen);
+	hakios_net_input_unit(0, frame, 14 + plen);
+	htc_ctx.if_rx++;
+}
+
+static struct hakios_net_link wifi_link = {
+	.name = "wifi3990 SNOC radio",
+	.unit = 0,
+	.wireless = true,
+	.transmit = wifi_if_transmit,
+	.poll = wifi_if_poll,
+};
+
+static void
+wifi_ifnet_attach(void)
+{
+	if (htc_ctx.ifnet_attached) {
+		return;
+	}
+	memcpy(wifi_link.address, htc_ctx.mac, 6);
+	if (!hakios_net_attach(&wifi_link)) {
+		say("wifi: ifnet attach refused (en0 taken)\n");
+		return;
+	}
+	htc_ctx.ifnet_attached = true;
+	hakios_net_link_state_unit(0, true);	/* associated (+keys): frames pass */
+	say("wifi: ifnet en0 attached mtu 1500\n");
 }
 
 /* WMI start scan (ath10k_wmi_tlv_op_gen_start_scan behind cmd 0x3001 =
@@ -2631,6 +2891,7 @@ wpa_handshake(void)
 				return problem;
 			}
 			htc_ctx.keys_installed = true;
+			htc_ctx.stage = WIFI_STAGE_KEYS;
 			say("wifi3990: wpa2 keys installed pairwise group idx %u len %u\n",
 			    htc_ctx.wpa.group_index, htc_ctx.wpa.group_length);
 			return NULL;
@@ -2891,6 +3152,7 @@ htc_wmi_exchange(void)
 	    htc_ctx.abi0 >> 24, htc_ctx.abi0 & 0xffffff, htc_ctx.abi1 >> 16, htc_ctx.abi1 & 0xffff,
 	    htc_ctx.svc_count, htc_ctx.mac[0], htc_ctx.mac[1], htc_ctx.mac[2], htc_ctx.mac[3],
 	    htc_ctx.mac[4], htc_ctx.mac[5], htc_ctx.ready_status);
+	htc_ctx.stage = WIFI_STAGE_FWREADY;
 	problem = htt_setup();	/* ath10k_htt_setup: version + frag bank + rx ring */
 	if (problem != NULL) {
 		goto out;
@@ -2911,6 +3173,7 @@ htc_wmi_exchange(void)
 		    "no open access point found in the scan";
 		goto out;
 	}
+	htc_ctx.stage = WIFI_STAGE_SCANNED;
 	problem = wmi_vdev_create_start();
 	if (problem != NULL) {
 		goto out;
@@ -2946,6 +3209,7 @@ htc_wmi_exchange(void)
 	}
 	say("wifi3990: assoc aid %u status %u tries %u\n",
 	    htc_ctx.assoc_aid, htc_ctx.assoc_status, assoc_tries);
+	htc_ctx.stage = WIFI_STAGE_ASSOC;
 	if (htc_ctx.assoc_status != 0) {
 		wmi_vdev_delete();
 		problem = "association was refused";
@@ -2955,6 +3219,8 @@ htc_wmi_exchange(void)
 	if (problem != NULL) {
 		goto out;
 	}
+	htc_ctx.stage = WIFI_STAGE_UP;
+	wifi_node_make();	/* /dev/hakios-wifi from vdev-up on (absent before) */
 	problem = htt_null_tx();	/* data-plane proof to the mapped peer */
 	if (problem != NULL) {
 		goto out;
@@ -2966,12 +3232,13 @@ htc_wmi_exchange(void)
 		}
 	}
 	dhcp_client();	/* bound lease or soft fail; stop before userland */
+	wifi_ifnet_attach();	/* en0 live: net.c's poll thread owns CE1 now */
 out:
 	htif_cause_token();
-	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u mgmt-done %u other %u rx-data %u eapol %u sec %u dhcp %u), ce2 dropped %u assoc-resp %u\n",
+	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u mgmt-done %u other %u rx-data %u eapol %u sec %u dhcp %u ifrx %u iftx %u), ce2 dropped %u assoc-resp %u\n",
 	    htc_ctx.ce1_seen, htc_ctx.htt_rx_ind, htc_ctx.htt_tx_compl, htc_ctx.htt_mgmt_done,
 	    htc_ctx.htt_other, htc_ctx.rx_data, htc_ctx.eapol_rx, htc_ctx.htt_sec_ind,
-	    htc_ctx.dhcp_rx, htc_ctx.dropped, htc_ctx.assoc_resp);
+	    htc_ctx.dhcp_rx, htc_ctx.if_rx, htc_ctx.if_tx, htc_ctx.dropped, htc_ctx.assoc_resp);
 	return problem;
 }
 
