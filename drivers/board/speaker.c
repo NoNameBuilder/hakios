@@ -1213,11 +1213,19 @@ hakios_speaker_init(void)
  * sm6150 tree, and the bit-1 gate is only for SoundWire >= 1.6 (downstream swr-mstr-ctrl.c);
  * swr0 is v1.5.1, so a profile without wsa-swr-hctl skips the gate and says so.
  *
- * ponytail: probe + enumerate only, still. The wsa881x register/port programming is sourced
- * (mainline wsa881x.c) but rides a stream's clock/port preparation this probe does not do, and
- * the RX/WSA macro clocks (mainline wsamacro clocks: mclk, npl, macro vote, dcodec vote, fsgen)
- * are voted through the DSP as mic.c votes its TX clocks; that plumbing is not repeated here, so
- * sound=2 assumes the boot chain or the DSP left them running. Add both with the playback path.
+ * sound=2 goes one step further when the amplifiers answer: the LPASS macro clocks are voted
+ * through the DSP (the same APR votes board/mic.c makes for its TX clocks: blocks and clock ids
+ * from the profile's lpass { } afe_* fields, 0 keeping mic.c's defaults), and each matched
+ * wsa881x is programmed with mainline's own sequence (sound/soc/codecs/wsa881x.c: the rev_2_0
+ * register patch, then wsa881x_init()'s read-modify-writes, then the PA power-up bits) and put
+ * in standby again before the master goes off. If the DSP does not answer a vote the clocks are
+ * not there to vote with: the token says so and no slave register is touched.
+ *
+ * ponytail: still no playback, and deliberately no sink-port/stream preparation: port bandwidth
+ * and channel programming ride a stream's clock preparation (mainline's sdw_stream path, the
+ * DSP's RX ports), which is the playback path that does not exist yet. Programming the slave's
+ * own registers without opening its ports can make no sound; it only proves the bus, the votes
+ * and the amplifier's register file all answer. Add port preparation with that path.
  */
 
 #define WSA_SWRM_COMP_CFG               0x0004
@@ -1257,6 +1265,8 @@ static bool wsa_broken, wsa_master_taken, wsa_pins_taken;
 static uint32_t wsa_found_hctl, wsa_found_cfg[4], wsa_found_io[4];
 static uint8_t wsa_read_id;
 static uint32_t wsa_level;
+static uint8_t wsa_amp_dev[11];
+static unsigned wsa_amp_count;
 
 static bool
 wsa_put(struct wsa_block *b, const char *name, uint32_t offset, uint32_t value, uint32_t check)
@@ -1387,6 +1397,192 @@ wsa_swr_read(uint8_t device, uint16_t reg, uint8_t *value)
 	return false;
 }
 
+
+/* one register written over the command FIFO, as mic.c's swr_write packs it (the AW88261 path's
+ * put() shape: the caller here decides about reading back) */
+static void
+wsa_swr_write(uint8_t device, uint16_t reg, uint8_t value)
+{
+	uint32_t command = reg | (uint32_t)device << 20 | (uint32_t)value << 24;
+
+	for (int i = 0; i < 20 && ((wsa_swr_rd(WSA_SWRM_CMD_FIFO_STATUS) >> 8) & 0x1f) >= 16; i++) {
+		spin_us(500);
+	}
+	wr(wsa_swr_block.base + WSA_SWRM_CMD_FIFO_WR_CMD, command);
+	spin_us(155);
+}
+
+/* ---- the DSP: the macro-clock votes, as mic.c makes them for the TX side ---------------------------
+ * The WSA macro's clocks in the stock tree (mainline sm7150.dtsi wsamacro) are the same AFE clocks
+ * mic.c votes: the core and NPL clocks (profile afe_clk_tx_core/afe_clk_tx_npl, 0 keeping 0x30c/0x30d)
+ * under the LPASS_HW_MACRO and LPASS_HW_DCODEC votes (blocks afe_vote_macro/afe_vote_dcodec, 0 keeping
+ * 3 and 4). Copied in shape from mic.c because mic.c's copies are its own statics. A vote the DSP does
+ * not answer may still have been taken, with a handle we never got: then it is held (mic.c's rule) and
+ * the amplifiers are not programmed at all. */
+
+#define WSA_APR_SVC_AFE                         4
+#define WSA_APR_BASIC_RSP_RESULT                0x000110e8u
+#define WSA_AFE_SVC_CMD_SET_PARAM               0x000100f3u
+#define WSA_AFE_MODULE_CLOCK_SET                0x0001028fu
+#define WSA_AFE_PARAM_ID_CLOCK_SET              0x00010290u
+#define WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST   0x000100f4u
+#define WSA_AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST 0x000100f5u
+#define WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST 0x000100f6u
+#define WSA_LPASS_HW_MACRO_BLOCK        (hakios_board()->lpass.afe_vote_macro ? hakios_board()->lpass.afe_vote_macro : 3)
+#define WSA_LPASS_HW_DCODEC_BLOCK       (hakios_board()->lpass.afe_vote_dcodec ? hakios_board()->lpass.afe_vote_dcodec : 4)
+#define WSA_CLOCK_CORE                  (hakios_board()->lpass.afe_clk_tx_core ? hakios_board()->lpass.afe_clk_tx_core : 0x30c)
+#define WSA_CLOCK_NPL                   (hakios_board()->lpass.afe_clk_tx_npl ? hakios_board()->lpass.afe_clk_tx_npl : 0x30d)
+#define WSA_CLOCK_HZ                    (hakios_board()->lpass.afe_clk_hz ? hakios_board()->lpass.afe_clk_hz : 19200000)
+#define WSA_CLOCK_COUPLE_NO             1
+
+static bool wsa_unanswered, wsa_dsp_held;
+static uint32_t wsa_vote_handle[5];
+static bool wsa_voted[5], wsa_core_clock, wsa_npl_clock;
+
+static bool
+wsa_command(const char *what, uint8_t service, uint32_t opcode, const void *payload, uint32_t length, uint32_t wanted,
+    struct hakios_apr_answer *answer)
+{
+	struct hakios_apr_answer local;
+
+	if (answer == NULL) {
+		answer = &local;
+	}
+	wsa_unanswered = !hakios_adsp_apr(service, 0, 0, opcode, payload, length, 1000, answer);
+	if (wsa_unanswered) {
+		say("speaker-wsa: %s (opcode %#x): NO ANSWER\n", what, opcode);
+		return false;
+	}
+	if (answer->opcode == WSA_APR_BASIC_RSP_RESULT && answer->words[0] == opcode) {
+		if (answer->words[1] == 0) {
+			say("speaker-wsa: %s: done\n", what);
+		} else {
+			say("speaker-wsa: %s: REFUSED: %s\n", what, hakios_apr_status_name(answer->words[1]));
+		}
+		return answer->words[1] == 0 && wanted == 0;
+	}
+	if (wanted != 0 && answer->opcode == wanted) {
+		return true;
+	}
+	say("speaker-wsa: %s: an answer not expected: opcode %#x, %u bytes: %#x %#x\n", what, answer->opcode, answer->length,
+	    answer->words[0], answer->words[1]);
+	return false;
+}
+
+struct wsa_afe_param {
+	uint32_t module, param;
+	uint16_t size, reserved;
+} __attribute__((packed));
+
+struct wsa_afe_clock_set {
+	uint32_t version, id, hz;
+	uint16_t attribute, root;
+	uint32_t enable;
+} __attribute__((packed));
+
+static bool
+wsa_afe_service_param(const char *what, uint32_t module, uint32_t param, const void *data, uint16_t size)
+{
+	uint8_t packet[16 + sizeof(struct wsa_afe_param) + 64];
+	uint32_t *head = (uint32_t *)packet;
+	struct wsa_afe_param *p = (struct wsa_afe_param *)(packet + 16);
+
+	if (size > 64) {
+		return false;
+	}
+	bzero(packet, sizeof(packet));
+	head[0] = (uint32_t)sizeof(*p) + size;          /* payload size; address 0 and handle 0: in band */
+	p->module = module;
+	p->param = param;
+	p->size = size;
+	memcpy(packet + 16 + sizeof(*p), data, size);
+	return wsa_command(what, WSA_APR_SVC_AFE, WSA_AFE_SVC_CMD_SET_PARAM, packet, 16 + (uint32_t)sizeof(*p) + size, 0, NULL);
+}
+
+static bool
+wsa_afe_clock(const char *what, uint32_t id, bool on)
+{
+	struct wsa_afe_clock_set clock = { 1, id, WSA_CLOCK_HZ, WSA_CLOCK_COUPLE_NO, 0, on };
+
+	return wsa_afe_service_param(what, WSA_AFE_MODULE_CLOCK_SET, WSA_AFE_PARAM_ID_CLOCK_SET, &clock, sizeof(clock));
+}
+
+static bool
+wsa_vote(uint32_t block, const char *client)
+{
+	struct {
+		uint32_t block;
+		char client[8];
+	} __attribute__((packed)) request = { block, { 0 } };
+	struct hakios_apr_answer answer;
+	char what[80];
+
+	if (block >= sizeof(wsa_vote_handle) / sizeof(wsa_vote_handle[0])) {
+		return false;
+	}
+	strlcpy(request.client, client, sizeof(request.client));
+	snprintf(what, sizeof(what), "the LPASS's vote for block %u (\"%s\")", block, client);
+	if (!wsa_command(what, WSA_APR_SVC_AFE, WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &request, sizeof(request),
+	    WSA_AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &answer)) {
+		if (wsa_unanswered) {
+			say("speaker-wsa: %s: NO ANSWER; if the DSP did it, the vote cannot be given back without its handle: "
+			    "the clocks stay as they are and the amplifiers are not programmed\n", what);
+			wsa_dsp_held = true;
+		}
+		return false;
+	}
+	wsa_vote_handle[block] = answer.words[0];
+	wsa_voted[block] = true;
+	say("speaker-wsa: %s: given, handle %u\n", what, wsa_vote_handle[block]);
+	return true;
+}
+
+static void
+wsa_devote(uint32_t block)
+{
+	uint32_t request[2] = { block, wsa_vote_handle[block] };
+	char what[64];
+
+	if (block >= sizeof(wsa_voted) / sizeof(wsa_voted[0]) || !wsa_voted[block]) {
+		return;
+	}
+	snprintf(what, sizeof(what), "the LPASS's vote for block %u, given back", block);
+	(void)wsa_command(what, WSA_APR_SVC_AFE, WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST, request, sizeof(request), 0, NULL);
+	wsa_voted[block] = false;
+}
+
+static bool
+wsa_clocks_on(void)
+{
+	if (!wsa_vote(WSA_LPASS_HW_MACRO_BLOCK, "LPASS_HW_MACRO") || !wsa_vote(WSA_LPASS_HW_DCODEC_BLOCK, "LPASS_HW_DCODEC")) {
+		return false;
+	}
+	/* each clock taken before it is asked for, as mic.c does: one the DSP did not answer for may be on all the same */
+	wsa_core_clock = true;
+	if (!wsa_afe_clock("the WSA macro's core clock on", WSA_CLOCK_CORE, true)) {
+		return false;
+	}
+	wsa_npl_clock = true;
+	return wsa_afe_clock("the WSA macro's NPL clock on", WSA_CLOCK_NPL, true);
+}
+
+static void
+wsa_clocks_off(void)
+{
+	if (!wsa_dsp_held) {
+		if (wsa_npl_clock) {
+			(void)wsa_afe_clock("the WSA macro's NPL clock, off", WSA_CLOCK_NPL, false);
+			wsa_npl_clock = false;
+		}
+		if (wsa_core_clock) {
+			(void)wsa_afe_clock("the WSA macro's core clock, off", WSA_CLOCK_CORE, false);
+			wsa_core_clock = false;
+		}
+		wsa_devote(WSA_LPASS_HW_DCODEC_BLOCK);
+		wsa_devote(WSA_LPASS_HW_MACRO_BLOCK);
+	}
+}
+
 /* the wsa881x slaves by their enumerator IDs, as the downstream tree's reg values: the low word
  * (SLAVE_DEV_ID_1) carries part-high, the manufacturer and a per-slave last byte; the byte above
  * it (SLAVE_DEV_ID_2's low byte) is the part's low byte (0x10 for both parts). Mainline wsa881x.c
@@ -1441,6 +1637,8 @@ wsa_enumerate(void)
 	found = 0;
 	unsigned matched = 0;
 
+	wsa_amp_count = 0;
+
 	for (uint8_t d = 1; d <= 11; d++) {
 		uint64_t id = (uint64_t)wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_2(d)) << 32 |
 		    wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_1(d));
@@ -1457,6 +1655,7 @@ wsa_enumerate(void)
 			if (amp != NULL) {
 				/* mainline wsa881x_pconfig: the four sink ports it declares (not read back here) */
 				say("speaker-wsa:   device %u: wsa881x sink ports 1-4: DAC ch 0x1, COMP 0xf, BOOST 0x3, VI-sense 0x3\n", d);
+				wsa_amp_dev[wsa_amp_count++] = d;
 				matched++;
 			}
 			if (wsa_swr_read(d, 0x0050, &scp_id)) {   /* the SoundWire SCP DEVICE_ID_0, as mic.c reads it */
@@ -1468,6 +1667,233 @@ wsa_enumerate(void)
 	say("speaker-wsa: %u SoundWire device(s) enumerated on swr0 after %u ms, %u of them wsa881x amplifiers (slave status %#x)\n",
 	    found, waited, matched, wsa_swr_rd(WSA_SWRM_MCP_SLV_STATUS));
 	return matched;
+}
+
+
+/* ---- programming a wsa881x, as mainline's wsa881x.c does it -----------------------------------------
+ * Register addresses are that file's (digital page 0x3000, analog page 0x3100). The sequence, in its
+ * own order: the rev_2_0 patch (23 writes), wsa881x_init()'s read-modify-writes (24, plus one more if
+ * OTP_REG_0 reads nonzero), then the PA power-up: OCP on, the pre-PMU pair, the gain select, the
+ * DAPM supplies' clock/bandgap bits, the DAC on, the boost on, the mute off. The VI-sense front end
+ * is mainline's POST_PMU only when its port was prepared by a stream; no stream here, so it is not
+ * touched. Every write is said and read back (the AW88261 put() rule), the OTP/volatile ones excepted
+ * (mainline lists them volatile: they need not read as written); a write that does not stick stops
+ * everything and the amplifier is put in standby first. */
+
+#define WSA881X_CDC_RST_CTL          0x3005
+#define WSA881X_CDC_ANA_CLK_CTL      0x3007
+#define WSA881X_CDC_DIG_CLK_CTL      0x3008
+#define WSA881X_CLOCK_CONFIG         0x3009
+#define WSA881X_SWR_RESET_EN         0x300b
+#define WSA881X_RESET_CTL            0x300c
+#define WSA881X_TADC_VALUE_CTL       0x300f
+#define WSA881X_INTR_MASK            0x3021
+#define WSA881X_IOPAD_CTL            0x3045
+#define WSA881X_OTP_REG_0            0x3080
+#define WSA881X_OTP_REG_28           0x309c
+#define WSA881X_TEMP_OP              0x3103
+#define WSA881X_TEMP_ADC_CTRL        0x3109
+#define WSA881X_ADC_SEL_IBIAS        0x3114
+#define WSA881X_SPKR_DRV_EN          0x311a   /* bit 7: mute off; bit 3: set by wsa881x_init */
+#define WSA881X_SPKR_DRV_GAIN        0x311b
+#define WSA881X_SPKR_DAC_CTL         0x311c   /* bit 7: the DAC on */
+#define WSA881X_SPKR_OCP_CTL         0x311f
+#define WSA881X_SPKR_BBM_CTL         0x3121
+#define WSA881X_SPKR_MISC_CTL1       0x3122
+#define WSA881X_SPKR_MISC_CTL2       0x3123
+#define WSA881X_SPKR_BIAS_INT        0x3124
+#define WSA881X_SPKR_PA_INT          0x3125
+#define WSA881X_SPKR_BIAS_PSRR       0x3127
+#define WSA881X_BOOST_EN_CTL         0x312a   /* bit 7: the boost on */
+#define WSA881X_BOOST_CURRENT_LIMIT  0x312b
+#define WSA881X_BOOST_PS_CTL         0x312c
+#define WSA881X_BOOST_PRESET_OUT1    0x312d
+#define WSA881X_BOOST_PRESET_OUT2    0x312e
+#define WSA881X_BOOST_SLOPE_COMP_ISENSE_FB 0x3131
+#define WSA881X_BOOST_LOOP_STABILITY 0x3133
+#define WSA881X_BOOST_START_CTL      0x3135
+#define WSA881X_BOOST_MISC2_CTL      0x3137
+#define WSA881X_SPKR_PROT_ATEST2     0x313f
+#define WSA881X_BONGO_RESRV_REG1     0x3142
+#define WSA881X_BONGO_RESRV_REG2     0x3143
+
+static const struct {
+	uint16_t reg;
+	uint8_t value;
+	bool verify;
+} wsa881x_rev_2_0[] = {           /* mainline wsa881x_rev_2_0, verbatim */
+	{ WSA881X_RESET_CTL, 0x00, true },
+	{ WSA881X_TADC_VALUE_CTL, 0x01, true },
+	{ WSA881X_INTR_MASK, 0x1b, true },
+	{ WSA881X_IOPAD_CTL, 0x00, true },
+	{ WSA881X_OTP_REG_28, 0x3f, false },
+	{ WSA881X_OTP_REG_28 + 1, 0x3f, false },
+	{ WSA881X_OTP_REG_28 + 2, 0x01, false },
+	{ WSA881X_OTP_REG_28 + 3, 0x01, false },
+	{ WSA881X_TEMP_ADC_CTRL, 0x03, true },
+	{ WSA881X_ADC_SEL_IBIAS, 0x45, true },
+	{ WSA881X_SPKR_DRV_GAIN, 0xc1, true },
+	{ WSA881X_SPKR_DAC_CTL, 0x42, true },
+	{ WSA881X_SPKR_BBM_CTL, 0x02, true },
+	{ WSA881X_SPKR_MISC_CTL1, 0x40, true },
+	{ WSA881X_SPKR_MISC_CTL2, 0x07, true },
+	{ WSA881X_SPKR_BIAS_INT, 0x5f, true },
+	{ WSA881X_SPKR_BIAS_PSRR, 0x44, true },
+	{ WSA881X_BOOST_PS_CTL, 0xa0, true },
+	{ WSA881X_BOOST_PRESET_OUT1, 0xb7, true },
+	{ WSA881X_BOOST_LOOP_STABILITY, 0x8d, true },
+	{ WSA881X_SPKR_PROT_ATEST2, 0x02, true },
+	{ WSA881X_BONGO_RESRV_REG1, 0x5e, true },
+	{ WSA881X_BONGO_RESRV_REG2, 0x07, true },
+};
+
+static const struct {
+	uint16_t reg;
+	uint8_t mask, value;
+} wsa881x_init_rmw_a[] = {        /* wsa881x_init(), up to the OTP_REG_0 read */
+	{ WSA881X_SWR_RESET_EN, 0x07, 0x07 },
+	{ WSA881X_CDC_RST_CTL, 0x02, 0x02 },
+	{ WSA881X_CDC_RST_CTL, 0x01, 0x01 },
+	{ WSA881X_CLOCK_CONFIG, 0x10, 0x10 },
+	{ WSA881X_SPKR_OCP_CTL, 0x02, 0x02 },
+	{ WSA881X_SPKR_MISC_CTL1, 0xc0, 0x80 },
+	{ WSA881X_SPKR_MISC_CTL1, 0x06, 0x06 },
+	{ WSA881X_SPKR_BIAS_INT, 0xff, 0x00 },
+	{ WSA881X_SPKR_PA_INT, 0xf0, 0x40 },
+	{ WSA881X_SPKR_PA_INT, 0x0e, 0x0e },
+	{ WSA881X_BOOST_LOOP_STABILITY, 0x03, 0x03 },
+	{ WSA881X_BOOST_MISC2_CTL, 0xff, 0x14 },
+	{ WSA881X_BOOST_START_CTL, 0x80, 0x80 },
+	{ WSA881X_BOOST_START_CTL, 0x03, 0x00 },
+	{ WSA881X_BOOST_SLOPE_COMP_ISENSE_FB, 0x0c, 0x04 },
+	{ WSA881X_BOOST_SLOPE_COMP_ISENSE_FB, 0x03, 0x00 },
+}, wsa881x_init_rmw_b[] = {       /* ... and after it */
+	{ WSA881X_BOOST_PRESET_OUT2, 0xf0, 0x30 },
+	{ WSA881X_SPKR_DRV_EN, 0x08, 0x08 },
+	{ WSA881X_BOOST_CURRENT_LIMIT, 0x0f, 0x08 },
+	{ WSA881X_SPKR_OCP_CTL, 0x30, 0x30 },
+	{ WSA881X_SPKR_OCP_CTL, 0x0c, 0x00 },
+	{ WSA881X_OTP_REG_28, 0x3f, 0x3a },
+	{ WSA881X_BONGO_RESRV_REG1, 0xff, 0xb2 },
+	{ WSA881X_BONGO_RESRV_REG2, 0xff, 0x05 },
+};
+
+static bool
+wsa_slave_put(uint8_t device, uint16_t reg, uint8_t value, bool verify)
+{
+	uint8_t after = 0;
+
+	if (wsa_broken) {
+		return false;
+	}
+	wsa_swr_write(device, reg, value);
+	if (!verify) {
+		say("speaker-wsa:   device %u: %#x <- %#x (not read back)\n", device, reg, value);
+		return true;
+	}
+	if (!wsa_swr_read(device, reg, &after)) {
+		say("speaker-wsa:   device %u: %#x <- %#x, NOT READ BACK: STOPPING HERE\n", device, reg, value);
+		wsa_broken = true;
+		return false;
+	}
+	say("speaker-wsa:   device %u: %#x <- %#x, reads %#x%s\n", device, reg, value, after,
+	    after == value ? "" : ": NOT AS WRITTEN");
+	if (after != value) {
+		wsa_broken = true;
+		return false;
+	}
+	return true;
+}
+
+static bool
+wsa_slave_rmw(uint8_t device, uint16_t reg, uint8_t mask, uint8_t value)
+{
+	uint8_t now = 0, after = 0, want = (uint8_t)(value & mask);
+
+	if (wsa_broken) {
+		return false;
+	}
+	if (!wsa_swr_read(device, reg, &now)) {
+		say("speaker-wsa:   device %u: %#x could not be read for its update: STOPPING HERE\n", device, reg);
+		wsa_broken = true;
+		return false;
+	}
+	wsa_swr_write(device, reg, (uint8_t)((now & ~mask) | want));
+	if (!wsa_swr_read(device, reg, &after)) {
+		say("speaker-wsa:   device %u: %#x <- %#x (bits %#x), NOT READ BACK: STOPPING HERE\n", device, reg,
+		    (now & ~mask) | want, mask);
+		wsa_broken = true;
+		return false;
+	}
+	say("speaker-wsa:   device %u: %#x: bits %#x <- %#x, reads %#x\n", device, reg, mask, want, after);
+	if ((after & mask) != want) {
+		wsa_broken = true;
+		return false;
+	}
+	return true;
+}
+
+/* standby: the mute on and the OCP hold set, as mainline's POST_PMD leaves it. Tried even after a
+ * failed write (the broken flag is lifted for these two, as wsa_master_off lifts it for its own). */
+static void
+wsa_slave_standby(uint8_t device)
+{
+	bool was = wsa_broken;
+
+	wsa_broken = false;
+	if (!wsa_slave_rmw(device, WSA881X_SPKR_DRV_EN, 0x80, 0x00) ||
+	    !wsa_slave_rmw(device, WSA881X_SPKR_OCP_CTL, 0xc0, 0xc0)) {
+		say("speaker-wsa:   device %u: could not be put in standby cleanly\n", device);
+	}
+	wsa_broken = was;
+}
+
+static bool
+wsa_slave_program(uint8_t device)
+{
+	uint8_t otp = 0;
+
+	for (unsigned i = 0; i < sizeof(wsa881x_rev_2_0) / sizeof(wsa881x_rev_2_0[0]); i++) {
+		if (!wsa_slave_put(device, wsa881x_rev_2_0[i].reg, wsa881x_rev_2_0[i].value, wsa881x_rev_2_0[i].verify)) {
+			return false;
+		}
+	}
+	for (unsigned i = 0; i < sizeof(wsa881x_init_rmw_a) / sizeof(wsa881x_init_rmw_a[0]); i++) {
+		if (!wsa_slave_rmw(device, wsa881x_init_rmw_a[i].reg, wsa881x_init_rmw_a[i].mask, wsa881x_init_rmw_a[i].value)) {
+			return false;
+		}
+	}
+	if (!wsa_swr_read(device, WSA881X_OTP_REG_0, &otp)) {   /* mainline reads it to choose the boost preset */
+		say("speaker-wsa:   device %u: OTP_REG_0 could not be read: STOPPING HERE\n", device);
+		wsa_broken = true;
+		return false;
+	}
+	if (otp != 0 && !wsa_slave_rmw(device, WSA881X_BOOST_PRESET_OUT1, 0xf0, 0x70)) {
+		return false;
+	}
+	for (unsigned i = 0; i < sizeof(wsa881x_init_rmw_b) / sizeof(wsa881x_init_rmw_b[0]); i++) {
+		if (!wsa_slave_rmw(device, wsa881x_init_rmw_b[i].reg, wsa881x_init_rmw_b[i].mask, wsa881x_init_rmw_b[i].value)) {
+			return false;
+		}
+	}
+	/* the PA power-up, in mainline's DAPM order: supplies first, then the PA block, DAC, boost, unmute */
+	if (!wsa_slave_rmw(device, WSA881X_CDC_DIG_CLK_CTL, 0x01, 0x01) ||
+	    !wsa_slave_rmw(device, WSA881X_CDC_ANA_CLK_CTL, 0x01, 0x01) ||
+	    !wsa_slave_rmw(device, WSA881X_TEMP_OP, 0x08, 0x08) ||
+	    !wsa_slave_rmw(device, WSA881X_SPKR_OCP_CTL, 0xc0, 0x80) ||
+	    !wsa_slave_put(device, WSA881X_SPKR_DRV_GAIN, 0x41, true) ||
+	    !wsa_slave_put(device, WSA881X_SPKR_MISC_CTL1, 0x87, true) ||
+	    !wsa_slave_rmw(device, WSA881X_SPKR_DRV_GAIN, 0x08, 0x08) ||
+	    !wsa_slave_rmw(device, WSA881X_SPKR_DAC_CTL, 0x80, 0x80) ||
+	    !wsa_slave_rmw(device, WSA881X_BOOST_EN_CTL, 0x80, 0x80)) {
+		return false;
+	}
+	sleep_ms(2);                    /* mainline sleeps 1.5 ms after the boost switch */
+	if (!wsa_slave_rmw(device, WSA881X_SPKR_DRV_EN, 0x80, 0x80)) {
+		return false;
+	}
+	say("speaker-wsa:   device %u: programmed and on (no stream: sink-port preparation is the playback path's)\n", device);
+	return true;
 }
 
 /* the four pins, in order: the SoundWire clock and data (the SoC file's), then the two shutdowns (the board's) */
@@ -1544,9 +1970,27 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 	} else {
 		wsa_swr_block.phys = b->lpass.wsa_swr;
 		wsa_hctl_block.phys = b->lpass.wsa_swr_hctl & ~0xfffu;
-		say("speaker-wsa: the LPASS macro clocks are not voted here: this assumes the boot chain or the DSP left them running\n");
-		done = wsa_pins_on() && wsa_master_on() && wsa_enumerate() != 0;
+		done = wsa_pins_on() && wsa_clocks_on();
+		if (!done) {
+			say("speaker-wsa: the macro clocks are not voted (the DSP unanswered or refused): the amplifiers are not programmed\n");
+		} else {
+			done = wsa_master_on() && wsa_enumerate() != 0;
+		}
+		if (done) {
+			for (unsigned i = 0; i < wsa_amp_count; i++) {
+				if (!wsa_slave_program(wsa_amp_dev[i])) {
+					done = false;
+					break;
+				}
+			}
+		}
+		if (wsa_amp_count != 0 && (done || wsa_broken)) {
+			for (unsigned i = 0; i < wsa_amp_count; i++) {
+				wsa_slave_standby(wsa_amp_dev[i]);
+			}
+		}
 		wsa_master_off();
+		wsa_clocks_off();
 		wsa_pins_restore();
 	}
 	say("speaker-wsa: %s\n", done || wsa_level < 2 ? "done" : "STOPPED SHORT: see above; every pin restored as found");
