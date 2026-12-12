@@ -1888,6 +1888,9 @@ step_gmu_firmware(void)
 #define GMU_GMU2HOST_INTR_CLR   GMU_WORD(0x5191)
 #define GMU_GMU2HOST_INTR_INFO  GMU_WORD(0x5192)        /* bit 0: a message for us; bit 31: the 3D core is ours */
 #define GMU_HOST2GMU_INTR_SET   GMU_WORD(0x5194)        /* bit 0: a message for the GMU; bit 30, 31: see step 17 */
+#define GMU_GMU2HOST_INTR_MASK  GMU_WORD(0x5193)        /* a6xx_gmu.xml:138, bits in the INFO word to raise the line for */
+#define GMU_AO_HOST_INTERRUPT_CLR    GMU_WORD(0x9304)   /* a6xx_gmu.xml:175; the STATUS bits written here are forgotten */
+#define GMU_AO_HOST_INTERRUPT_MASK   GMU_WORD(0x9306)   /* a6xx_gmu.xml:184 */
 #define GMU_RSCC_CONTROL_REQ    GMU_WORD(0x9307)
 #define GMU_AO_AHB_FENCE_CTRL   GMU_WORD(0x9310)
 #define GMU_AHB_FENCE_RANGE_0   GMU_WORD(0x9311)
@@ -1896,6 +1899,104 @@ step_gmu_firmware(void)
 #define GMU_STARTED             0x100
 #define GMU_FAILED              0xe00
 #define GMU_STARTED_GEN1        0xbabeface      /* GEN1 (legacy) fw success value: stock a6xx_gmu_start polls it full-word */
+
+/* The GMU's two interrupt lines (board gpu { } gmu-irqs: dt SPI 304 kgsl_hfi_irq, 305
+ * kgsl_gmu_irq, sdmmagpie-gpu.dtsi:640-642, LEVEL_HIGH), attached only once the kept GPU
+ * runs: the boot steps' bounded polls (hfi_send, step 17) stay the poll path above, byte
+ * for byte, and are never raced by a handler clearing the bits they wait on. Each handler
+ * reads its status register and writes it back to its clear register (mainline
+ * a6xx_hfi_irq/a6xx_gmu_irq, a6xx_gmu.c:60-68 and :36-49), which quiets the level line;
+ * the first few arrivals are said (sec_ts.c's first_irq_said shape), the rest only
+ * counted. No submission logic waits on this: gmu_irq_seen is the flag a later poll wakes on. */
+extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context); /* bt_wcn6750.c:56 */
+extern void gic_v3_spi_detach(uint32_t intid);      /* bt_wcn6750.c:57 */
+extern void gic_v3_spi_mask(uint32_t intid);        /* bt_wcn6750.c:58 */
+extern void gic_v3_spi_unmask(uint32_t intid);      /* bt_wcn6750.c:59 */
+
+#define GMU_HFI_FAULT_BIT   (1u << 23)      /* CM3_FAULT (a6xx_gmu.xml:135); mainline A6XX_HFI_IRQ_MASK (a6xx_gmu.c:911) */
+#define GMU_AO_IRQ_BITS     ((1u << 0) | (1u << 3) | (1u << 5))  /* WDOG_BITE, FENCE_ERR, HOST_AHB_BUS_ERROR (a6xx_gmu.xml:177-182); mainline A6XX_GMU_IRQ_MASK (a6xx_gmu.c:914-916) */
+
+static uint32_t gmu_hfi_intid, gmu_gmu_intid;       /* 32 + the dt SPI numbers (bt_wcn6750.c:78: UART_INTID (32 + 608)) */
+static uint32_t gmu_irq_count;
+static volatile bool gmu_irq_seen;
+static bool gmu_irq_attached;
+
+/* Interrupt context: read the status, clear it by writing it back, count; the clear quiets the level line. */
+static void
+gmu_irq_handler(__unused void *context, uint32_t intid)
+{
+	uint32_t status;
+	uint32_t n;
+
+	if (intid == gmu_hfi_intid) {
+		status = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+		wr(gmu.base + GMU_GMU2HOST_INTR_CLR, status);
+	} else {
+		status = rd(gmu.base + GMU_AO_HOST_INTERRUPT_STATUS);
+		wr(gmu.base + GMU_AO_HOST_INTERRUPT_CLR, status);
+	}
+	n = __atomic_add_fetch(&gmu_irq_count, 1, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&gmu_irq_seen, true, __ATOMIC_SEQ_CST);
+	if (n <= 8) {
+		printf("adreno: gpu: gmu irq %u status %#x\n", n, status);
+	}
+}
+
+/* Attach both lines at the keep point (mainline order: clear the bits to be enabled, write
+ * the GMU masks ~bits, enable: a6xx_gmu.c:1067-1069,1098-1100). Attach then mask first
+ * (bt_wcn6750.c:1519-1523), unmask last. Either attach failing detaches the other and
+ * leaves the poll path as it was. Absent (0, 0): nothing, the poll path unchanged. */
+static void
+gpu_irq_up(void)
+{
+	bool hfi_ok, gmu_ok;
+
+	if (gpu_profile == NULL || (gpu_profile->gmu_irqs[0] == 0 && gpu_profile->gmu_irqs[1] == 0)) {
+		return;
+	}
+	gmu_hfi_intid = 32 + gpu_profile->gmu_irqs[0];
+	gmu_gmu_intid = 32 + gpu_profile->gmu_irqs[1];
+	hfi_ok = gic_v3_spi_attach(gmu_hfi_intid, false, gmu_irq_handler, NULL) == KERN_SUCCESS;
+	gmu_ok = gic_v3_spi_attach(gmu_gmu_intid, false, gmu_irq_handler, NULL) == KERN_SUCCESS;
+	if (!hfi_ok || !gmu_ok) {
+		if (hfi_ok) {
+			gic_v3_spi_mask(gmu_hfi_intid);
+			gic_v3_spi_detach(gmu_hfi_intid);
+		}
+		if (gmu_ok) {
+			gic_v3_spi_mask(gmu_gmu_intid);
+			gic_v3_spi_detach(gmu_gmu_intid);
+		}
+		printf("adreno: gpu: gmu irqs (%u, %u) could not be had: polling\n", gmu_hfi_intid, gmu_gmu_intid);
+		return;
+	}
+	gic_v3_spi_mask(gmu_hfi_intid);         /* (quiet until the GMU masks below are written) */
+	gic_v3_spi_mask(gmu_gmu_intid);
+	wr(gmu.base + GMU_AO_HOST_INTERRUPT_CLR, GMU_AO_IRQ_BITS);
+	wr(gmu.base + GMU_AO_HOST_INTERRUPT_MASK, ~GMU_AO_IRQ_BITS);
+	wr(gmu.base + GMU_GMU2HOST_INTR_CLR, GMU_HFI_FAULT_BIT);
+	wr(gmu.base + GMU_GMU2HOST_INTR_MASK, ~GMU_HFI_FAULT_BIT);
+	gmu_irq_attached = true;
+	gic_v3_spi_unmask(gmu_hfi_intid);
+	gic_v3_spi_unmask(gmu_gmu_intid);
+	printf("adreno: gpu: gmu irqs attached (hfi intid %u, gmu intid %u): handler reads and clears status, polls unchanged\n",
+		gmu_hfi_intid, gmu_gmu_intid);
+}
+
+static void
+gpu_irq_down(void)
+{
+	if (!gmu_irq_attached) {
+		return;
+	}
+	gic_v3_spi_mask(gmu_hfi_intid);
+	gic_v3_spi_mask(gmu_gmu_intid);
+	wr(gmu.base + GMU_AO_HOST_INTERRUPT_MASK, ~0u);        /* mainline a6xx_gmu_irq_disable (a6xx_gmu.c:924-925) */
+	wr(gmu.base + GMU_GMU2HOST_INTR_MASK, ~0u);
+	gic_v3_spi_detach(gmu_hfi_intid);
+	gic_v3_spi_detach(gmu_gmu_intid);
+	gmu_irq_attached = false;
+}
 
 /* The table at the head of the HFI page and the three queues after it, as the vendor's driver lays them out. */
 struct hfi_queue {
@@ -3656,6 +3757,7 @@ hakios_gpu_stop(void)
 		core_stuck = !hakios_gpu_done(gpu_fence);
 		printf("adreno: the run is about to end: the GPU is given back (%s after %u us)\n",
 		    core_stuck ? "STILL AT WORK" : "it had finished what it was given", 100 * waited);
+		gpu_irq_down();
 		gpu_block_stop();
 	}
 }
@@ -4904,6 +5006,7 @@ hakios_adreno_init(void)
 				    gpu_va);
 			}
 			gpu_node_up();
+			gpu_irq_up();
 			HakiosGPUStart();
 			return;
 		}

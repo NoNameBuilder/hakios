@@ -22,6 +22,7 @@ struct adreno_board_profile {
 	const char *zap_header_name, *zap_segment_name; /* board gpu { }, NULL: a660 defaults */
 	uint32_t zap_memory, zap_memory_size;             /* board gpu { }, 0: 642 defaults */
 	bool zap_must_authenticate;             /* stop when TrustZone does not confirm the zap shader */
+	uint32_t gmu_irqs[2];                   /* board gpu {}, dt SPI numbers (kgsl_hfi_irq, kgsl_gmu_irq); 0, 0: poll only */
 	uint32_t speed_count, default_speed;    /* speeds[0] is "off": the board's speeds follow from 1 */
 	struct adreno_speed speeds[6];
 };
@@ -75,6 +76,7 @@ adreno_profile_for_board(void)
 	p->zap_memory = board->gpu.zap_memory;
 	p->zap_memory_size = board->gpu.zap_memory_size;
 	p->zap_must_authenticate = board->gpu.zap_must_authenticate != 0;
+	p->gmu_irqs[0] = board->gpu.gmu_irqs[0]; p->gmu_irqs[1] = board->gpu.gmu_irqs[1];
 	p->speed_count = board->gpu.speed_count + 1u;
 	p->default_speed = board->gpu.default_speed;
 	p->speeds[0] = (struct adreno_speed){ 0, 0 };
