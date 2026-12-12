@@ -18,7 +18,9 @@
  * rejected; and boot-arg touch_irq= (absent/0 none, 1 aggregator, 2 dirconn, anything else none, each
  * said) is what the thread asks for -- a picked route without its supplies fails closed to polling.
  * The firmware versions are tokened at identify, and a chip in boot mode or flash
- * system mode is refused there.
+ * system mode is refused there. Palm, wet and glove contacts post with their kind;
+ * a type the vendor does not name clamps to normal on the way up, and hover,
+ * flipcover, stylus, proximity and jig still post nothing.
  * (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
  *   touch_sec_ts_test SCENARIO      one scenario a process: the driver keeps its state in statics
@@ -39,19 +41,25 @@ static uint64_t real_ns(void) { return mach_absolute_time(); }
 
 /* ---- what the driver posts ------------------------------------------------------------------------- */
 
-static struct post { uint32_t type, finger, x, y; uint64_t t; } posted[512];
+static struct post { uint32_t type, finger, x, y, kind; uint64_t t; } posted[512];
 static volatile unsigned posts;
 static pthread_mutex_t post_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void
-hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+hakios_touch_post_kind(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, uint32_t kind)
 {
 	pthread_mutex_lock(&post_lock);
 	if (posts < 512) {
-		posted[posts] = (struct post){ type, finger, x, y, real_ns() };
+		posted[posts] = (struct post){ type, finger, x, y, kind, real_ns() };
 	}
 	posts++;
 	pthread_mutex_unlock(&post_lock);
+}
+
+void
+hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+{
+	hakios_touch_post_kind(type, finger, x, y, 0);	/* (HAKIOS_TOUCH_KIND_NORMAL) */
 }
 
 /* ---- the SPMI arbiter, in place of board/spmi.h ---------------------------------------------------- */
@@ -599,6 +607,18 @@ post_is(unsigned n, uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 	CHECK(n < count, "post %u is there (%u posted)", n, count);
 	CHECK(p.type == type && p.finger == finger && p.x == x && p.y == y,
 	    "post %u is %u/%u at %u,%u, not %u/%u at %u,%u", n, p.type, p.finger, p.x, p.y, type, finger, x, y);
+}
+
+/* the kind post n carried */
+static void
+post_kind_is(unsigned n, uint32_t kind)
+{
+	struct post p;
+
+	pthread_mutex_lock(&post_lock);
+	p = n < posts ? posted[n] : (struct post){ 0 };
+	pthread_mutex_unlock(&post_lock);
+	CHECK(p.kind == kind, "post %u is kind %u, not %u", n, p.kind, kind);
 }
 
 /* ---- the scenarios ----------------------------------------------------------------------------------- */
@@ -1238,6 +1258,74 @@ flash_mode_refused_after_fw_token(void)
 	return failures != 0;
 }
 
+static int
+palm_and_wet_post_with_their_kind(void)
+{
+	phone("phone-sec");
+	event_typed(1, ACTION_PRESS, 100, 200, 5, 5);	/* (a palm: the vendor's type 5) */
+	event_typed(1, ACTION_MOVE, 110, 210, 4, 5);
+	event_typed(1, ACTION_RELEASE, 120, 220, 3, 5);
+	event_typed(2, ACTION_PRESS, 300, 400, 2, 6);	/* (a wet finger: type 6) */
+	event_typed(2, ACTION_MOVE, 310, 410, 1, 6);
+	event_typed(2, ACTION_RELEASE, 320, 420, 0, 6);
+	begin();
+	WAIT_FOR(posts >= 6, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_MOVE, 0, scaled(110, 4096), scaled(210, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(120, 4096), scaled(220, 4096));
+	post_is(3, HAKIOS_TOUCH_DOWN, 1, scaled(300, 4096), scaled(400, 4096));
+	post_is(4, HAKIOS_TOUCH_MOVE, 1, scaled(310, 4096), scaled(410, 4096));
+	post_is(5, HAKIOS_TOUCH_UP, 1, scaled(320, 4096), scaled(420, 4096));
+	post_kind_is(0, HAKIOS_TOUCH_KIND_PALM);
+	post_kind_is(1, HAKIOS_TOUCH_KIND_PALM);
+	post_kind_is(2, HAKIOS_TOUCH_KIND_PALM);
+	post_kind_is(3, HAKIOS_TOUCH_KIND_WET);
+	post_kind_is(4, HAKIOS_TOUCH_KIND_WET);
+	post_kind_is(5, HAKIOS_TOUCH_KIND_WET);
+	CHECK(logged("touch: type 1 palm/wet"), "the palm kind tokened: %s", log_text);
+	CHECK(logged("touch: type 2 palm/wet"), "the wet kind tokened: %s", log_text);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+glove_posts_as_glove_kind(void)
+{
+	phone("phone-sec");
+	event_typed(1, ACTION_PRESS, 100, 200, 2, 3);	/* (a gloved finger: the vendor's type 3) */
+	event_typed(1, ACTION_MOVE, 110, 210, 1, 3);
+	event_typed(1, ACTION_RELEASE, 120, 220, 0, 3);
+	begin();
+	WAIT_FOR(posts >= 3, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_MOVE, 0, scaled(110, 4096), scaled(210, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(120, 4096), scaled(220, 4096));
+	post_kind_is(0, HAKIOS_TOUCH_KIND_GLOVE);
+	post_kind_is(1, HAKIOS_TOUCH_KIND_GLOVE);
+	post_kind_is(2, HAKIOS_TOUCH_KIND_GLOVE);
+	CHECK(logged("touch: type 3 palm/wet"), "the glove kind tokened: %s", log_text);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+garbage_type_clamps_to_normal_kind(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 100, 200, 2);		/* (a normal finger) */
+	event_typed(2, ACTION_PRESS, 300, 400, 1, 8);	/* (a jig: not a finger, posts nothing) */
+	event_typed(1, ACTION_RELEASE, 130, 230, 0, 9);	/* (a type the vendor does not name: the lift clamps to normal) */
+	begin();
+	WAIT_FOR(posts >= 2, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_UP, 0, scaled(130, 4096), scaled(230, 4096));
+	post_kind_is(0, HAKIOS_TOUCH_KIND_NORMAL);
+	post_kind_is(1, HAKIOS_TOUCH_KIND_NORMAL);
+	CHECK(posts == 2, "%u posts: the jig was not a finger", posts);
+	quiesce();
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -1271,6 +1359,9 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "fw_versions_tokened_and_ready", fw_versions_tokened_and_ready },
 	{ "boot_mode_refused_after_fw_token", boot_mode_refused_after_fw_token },
 	{ "flash_mode_refused_after_fw_token", flash_mode_refused_after_fw_token },
+	{ "palm_and_wet_post_with_their_kind", palm_and_wet_post_with_their_kind },
+	{ "glove_posts_as_glove_kind", glove_posts_as_glove_kind },
+	{ "garbage_type_clamps_to_normal_kind", garbage_type_clamps_to_normal_kind },
 };
 
 int
