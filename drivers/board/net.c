@@ -26,6 +26,7 @@
 #include <net/if_types.h>
 #include <net/kpi_interface.h>
 #include <netinet/in.h>
+#include <netinet6/in6_ifattach.h>
 #include <pexpert/pexpert.h>
 #include <sys/kern_event.h>
 #include <sys/kpi_mbuf.h>
@@ -408,6 +409,20 @@ hakios_net_attach(const struct hakios_net_link *link)
 		return false;
 	}
 	ifnet_set_lladdr(ifp, address, ETHER_ADDR_LEN);
+	/* IPv6: domain attach + link-local address (in6_domifattach +
+	 * in6_ifattach_aliasreq, the pair behind SIOCPROTOATTACH_IN6 /
+	 * SIOCLL_START in in6.c). Prelim needs IFF_MULTICAST (set above)
+	 * and the lladdr just set feeds the IID. Fail-soft: refusal here
+	 * leaves IPv4 untouched. */
+	error = in6_domifattach((struct ifnet *)ifp);
+	if (error == 0) {
+		error = in6_ifattach_aliasreq((struct ifnet *)ifp, NULL, NULL);
+	}
+	if (error == 0) {
+		printf("net: ipv6 attached %u\n", unit);
+	} else {
+		printf("net: ipv6 attach failed %u: %d\n", unit, error);
+	}
 	bpfattach(ifp, DLT_EN10MB, ETHER_HDR_LEN);
 	n->ifp = ifp;
 	if (n->up) {
