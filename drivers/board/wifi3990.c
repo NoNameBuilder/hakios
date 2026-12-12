@@ -1097,6 +1097,27 @@ htc_rx_ce2(const uint8_t *buf, unsigned nbytes)
 			if (!wmi_parse_svc_ready(payload + 4, plen - 4)) {
 				say("wifi3990: wmi: service ready did not parse (len %u)\n", plen);
 			}
+		} else if (event == 0x3001) {	/* WMI_TLV_SCAN_EVENTID */
+			const uint8_t *t = payload + 4;
+			unsigned tlen = plen - 4, off = 0;
+
+			while (off + 4 <= tlen) {
+				unsigned tag = get16(t + off), tl = get16(t + off + 2);
+
+				if (off + 4 + tl > tlen) {
+					break;
+				}
+				if (tag == 36 && tl >= 4) {	/* STRUCT_SCAN_EVENT */
+					unsigned etype = get32(t + off + 4);
+
+					htc_ctx.scan_events++;
+					if (etype & 2) {	/* COMPLETED */
+						htc_ctx.scan_done = true;
+					}
+					say("wifi3990: wmi: scan event type %#x\n", etype);
+				}
+				off += 4 + tl;
+			}
 		} else if (event == 2) {	/* WMI_TLV_READY_EVENTID */
 			if (!wmi_parse_ready(payload + 4, plen - 4)) {
 				say("wifi3990: wmi: ready did not parse (len %u)\n", plen);
@@ -1355,6 +1376,7 @@ put64(uint8_t *p, uint64_t v)
  * (HTT_RX_RING_SIZE / HTT_RX_BUF_SIZE). ponytail: no refill logic -- the
  * ring is filled once; fw-written entries surface as rx-ind counts on CE1. */
 static uint64_t htt_frag_phys;
+static uint8_t *htt_frag_va;
 static uint64_t htt_rxring_phys, htt_rxbufs_phys, htt_rxidx_phys;
 static bool htt_setup_done;
 
@@ -1387,6 +1409,7 @@ htt_setup(void)
 		return "the HTT frag bank could not be allocated";
 	}
 	htt_frag_phys = kvtophys(page);
+	htt_frag_va = (uint8_t *)page;
 	/* ath10k_htt_send_frag_desc_bank_cfg_64: type 6, 1 bank, desc 72 B,
 	 * ids 0..1055 (max_num_pending_tx-1), q_state zero (no peer-flow-control
 	 * alloc, htt_tx.c) except record_size 1. */
@@ -1470,6 +1493,122 @@ htt_setup(void)
 	say("wifi3990: htt: setup done (frag bank %#llx, rx ring %#llx)\n",
 	    (unsigned long long)htt_frag_phys, (unsigned long long)htt_rxring_phys);
 	return NULL;
+}
+
+/* First data frame (ath10k_htt_tx_64, ethernet mode): one contiguous buffer
+ * HTC hdr + HTT TX_FRM + tx_desc_64 + frame on CE4 (src_sz_max 256), the
+ * frag-desc[0] in the bank pointing at the frame inside the tx slot the
+ * doorbell copy lands in. No vdev/peer exists yet (association is the next
+ * scope): vdev 0, invalid peer -- the firmware logs/discards it; the token
+ * is the CE4 exchange proof. ponytail: msdu id always 0, one frame. */
+static const char *
+htt_tx_frame(void)
+{
+	static uint8_t buf[256];
+	uint8_t *p = buf, *frame;
+	uint8_t *frag;
+	unsigned idx = ce_wr_index[4];
+
+	if (!htt_setup_done) {
+		return "HTT is not set up";
+	}
+	/* frags[0] of ext_desc_64[0] at bank+24: tword paddr_lo/hi, len_16 */
+	frag = htt_frag_va + 24;
+	put32(frag, (uint32_t)(ce_tx_phys + 28));
+	put16(frag + 4, (unsigned)(ce_tx_phys >> 32));
+	put16(frag + 6, 42);
+	FlushPoC_DcacheRegion((vm_offset_t)htt_frag_va, 72);
+
+	p[0] = (uint8_t)htc_ctx.htt_eid;
+	p[1] = 0;		/* HTT ep is creditless: flags 0 (tx_64) */
+	put16(p + 2, 1 + 19 + 42);
+	p[4] = 0;
+	p[5] = htc_seq[htc_ctx.htt_eid]++;
+	p[6] = p[7] = 0;
+	p += 8;
+	*p++ = 1;		/* HTT_H2T_MSG_TYPE_TX_FRM */
+	*p++ = 0x40;		/* flags0: PKT_TYPE ethernet (2<<5) */
+	put16(p, 1u << 11);		/* flags1: POSTPONED; vdev 0, tid 0 */
+	put16(p + 2, 42);		/* len */
+	put16(p + 4, 0);		/* id */
+	put64(p + 6, htt_frag_phys);	/* frags_paddr: ext_desc[0] */
+	put32(p + 14, 0xffff);		/* peerid INVALID */
+	p += 19;
+	/* broadcast ARP request, ethertype 0x0806, spa/tpa zeroed */
+	frame = p;
+	memset(frame, 0, 42);
+	memset(frame, 0xff, 6);		/* dst broadcast */
+	memcpy(frame + 6, htc_ctx.mac, 6);	/* src */
+	frame[12] = 0x08;
+	frame[13] = 0x06;
+	put16(frame + 14, 1);		/* htype ethernet */
+	put16(frame + 16, 0x0800);	/* ptype IPv4 */
+	frame[18] = 6;
+	frame[19] = 4;
+	put16(frame + 20, 1);		/* oper request */
+	memcpy(frame + 22, htc_ctx.mac, 6);	/* sha */
+	return htif_send(4, buf, (unsigned)(p + 42 - buf)) == NULL ?
+	    (say("wifi3990: htt tx %u desc %u\n", 42, idx), (const char *)NULL) :
+	    "the HTT frame could not be sent";
+}
+
+/* WMI start scan (ath10k_wmi_tlv_op_gen_start_scan behind cmd 0x3001 =
+ * WMI_TLV_START_SCAN_CMDID): common fields from ath10k_wmi_start_scan_init,
+ * 0 channels (firmware default set), 1 broadcast bssid, no ssids/ie. */
+static uint8_t scan_buf[256];
+
+static const char *
+wmi_scan(void)
+{
+	uint8_t *p = scan_buf;
+	unsigned i;
+
+	put32(p, 0x3001);	/* WMI_TLV_START_SCAN_CMDID behind the cmd header */
+	p += 4;
+	put16(p, 77);		/* WMI_TLV_TAG_STRUCT_START_SCAN_CMD */
+	put16(p + 2, 96);
+	p += 4;
+	put32(p, 0xa000);		/* scan_id: prefix | ATH10K_SCAN_ID(0) */
+	put32(p + 4, 0xa001);	/* scan_req_id: prefix | 1 */
+	put32(p + 8, 0);		/* vdev_id (none created yet) */
+	put32(p + 12, 1);		/* priority LOW */
+	put32(p + 16, 0x11f);		/* notify: started|completed|bss|foreign|dequeued|foreign-exit */
+	put32(p + 20, 50);		/* dwell active */
+	put32(p + 24, 150);		/* dwell passive */
+	put32(p + 28, 50);		/* min rest */
+	put32(p + 32, 500);		/* max rest */
+	put32(p + 36, 0);		/* repeat probe */
+	put32(p + 40, 0);		/* probe spacing */
+	put32(p + 44, 0);		/* idle */
+	put32(p + 48, 20000);		/* max scan time */
+	put32(p + 52, 5);		/* probe delay */
+	put32(p + 56, 0x10 ^ 0x20);	/* flags: CHAN_STAT, FILTER_PROBE_REQ inverted (gen) */
+	put32(p + 60, 0);		/* burst duration */
+	put32(p + 64, 0);		/* num channels */
+	put32(p + 68, 1);		/* num bssids */
+	put32(p + 72, 0);		/* num ssids */
+	put32(p + 76, 0);		/* ie len */
+	put32(p + 80, 3);		/* num probes */
+	memcpy(p + 84, htc_ctx.mac, 6);
+	for (i = 0; i < 6; i++) {
+		p[90 + i] = 0xff;	/* mac mask */
+	}
+	p += 96;
+	put16(p, 16);		/* ARRAY_UINT32: channels (none) */
+	put16(p + 2, 0);
+	p += 4;
+	put16(p, 19);		/* ARRAY_FIXED_STRUCT: ssids (none) */
+	put16(p + 2, 0);
+	p += 4;
+	put16(p, 19);		/* ARRAY_FIXED_STRUCT: bssids */
+	put16(p + 2, 6);
+	p += 4;
+	memset(p, 0xff, 6);
+	p += 6;
+	put16(p, 17);		/* ARRAY_BYTE: ie (none) */
+	put16(p + 2, 0);
+	p += 4;
+	return htc_send_msg(htc_ctx.wmi_eid, 3, scan_buf, (unsigned)(p - scan_buf));
 }
 
 static void
@@ -1562,6 +1701,22 @@ htc_wmi_exchange(void)
 	    htc_ctx.svc_count, htc_ctx.mac[0], htc_ctx.mac[1], htc_ctx.mac[2], htc_ctx.mac[3],
 	    htc_ctx.mac[4], htc_ctx.mac[5], htc_ctx.ready_status);
 	problem = htt_setup();	/* ath10k_htt_setup: version + frag bank + rx ring */
+	if (problem != NULL) {
+		goto out;
+	}
+	problem = htt_tx_frame();	/* first data frame via CE4; STOP after scan */
+	if (problem != NULL) {
+		goto out;
+	}
+	problem = wmi_scan();
+	if (problem != NULL) {
+		goto out;
+	}
+	if (!htc_wait(WAIT_SCANDONE, 21000)) {
+		problem = "no scan complete event";
+		goto out;
+	}
+	say("wifi3990: scan done events %u\n", htc_ctx.scan_events);
 out:
 	htif_cause_token();
 	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u other %u), ce2 dropped %u\n",
