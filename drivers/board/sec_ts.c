@@ -87,6 +87,8 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_CMD_SET_TOUCHFUNCTION    0x30    /* two bytes: the touch-function bitmask (sec_ts.h) */
 #define SEC_TS_BIT_SETFUNC_GLOVE          0x08    /* (1 << 3, sec_ts.h) */
 #define SEC_TS_BIT_SETFUNC_PROXIMITY      0x80    /* (1 << 7, sec_ts.h) */
+#define SEC_TS_CMD_SET_CHARGER_MODE       0x32    /* one byte: charger mode (sec_ts.h) */
+#define SEC_TS_CMD_WET_MODE               0x3b    /* one byte: wet mode as the chip has it (sec_ts.h) */
 #define SEC_TS_STATUS_BOOT_MODE         0x10
 #define SEC_TS_STATUS_APP_MODE          0x20
 #define SEC_TS_TOUCH_SYSTEM_MODE_FLASH  4       /* ts-status byte 1: TOUCH is 2 (sec_ts.h's enum) */
@@ -1122,6 +1124,23 @@ identify(unsigned tries)
 					(functions[0] & SEC_TS_BIT_SETFUNC_PROXIMITY) != 0);
 			} else {
 				say("sec_ts: touch: functions could not be read\n");
+			}
+		}
+		/* the wet-mode and charger-mode bytes as the chip has them (the vendor reads the
+		 * same in get_wet_mode / ic_status_show, sec_ts_fn.c there): tokened only; a failed
+		 * read is said and stops nothing */
+		{
+			uint8_t wet = 0, charger = 0;
+
+			if (regs_read(SEC_TS_CMD_WET_MODE, &wet, 1)) {
+				say("sec_ts: touch: wetmode %02x\n", wet);
+			} else {
+				say("sec_ts: touch: wetmode could not be read\n");
+			}
+			if (regs_read(SEC_TS_CMD_SET_CHARGER_MODE, &charger, 1)) {
+				say("sec_ts: touch: charger %02x\n", charger);
+			} else {
+				say("sec_ts: touch: charger could not be read\n");
 			}
 		}
 		if (boot == SEC_TS_STATUS_BOOT_MODE) {
