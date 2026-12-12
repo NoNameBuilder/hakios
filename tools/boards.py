@@ -90,9 +90,14 @@ SOC_SCHEMA = {
                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
     'clocks': {'gcc': (int, True), 'gcc_disp_ahb_cbcr': (int, False), 'dispcc': (int, False),
                'dispcc_mdss_gdscr': (int, False), 'dispcc_mdss_ahb_cbcr': (int, False),
-               'dispcc_mdss_pclk0_cbcr': (int, False), 'dispcc_mdss_mdp_cbcr': (int, False)},
+               'dispcc_mdss_pclk0_cbcr': (int, False), 'dispcc_mdss_mdp_cbcr': (int, False),
+               'dispcc_mdss_byte0_cbcr': (int, False), 'dispcc_mdss_byte0_intf_cbcr': (int, False),
+               'dispcc_mdss_esc0_cbcr': (int, False), 'dispcc_mdss_byte0_src': (int, False),
+               'dispcc_mdss_byte0_div': (int, False), 'dispcc_mdss_pclk0_src': (int, False),
+               'dispcc_mdss_esc0_src': (int, False)},
     'display': {'dsi0': (int, True), 'intf1': (int, False), 'scanout_pipe': (int, False), 'scanout_flush_bit': (int, False),
-                'ctl0': (int, False), 'intf_flush_bit': (int, False)},
+                'ctl0': (int, False), 'intf_flush_bit': (int, False),
+                'dsi0_phy0': (int, False), 'dsi0_pll0': (int, False)},
     'thermal': {'tsens': ([int], True)},
     'spmi': {'core': (int, True), 'cnfg': (int, True), 'observer': (int, True), 'channels': (int, False),
              'ee': (int, False), 'channel_map': (int, False), 'bus': (int, False)},
@@ -656,7 +661,9 @@ def load_soc(path, problems):
                 (clocks['gcc_disp_ahb_cbcr'] & 3 or not 0 <= clocks['gcc_disp_ahb_cbcr'] < 0x80000):
             problems.add(f'{shown(path)} [clocks]', 'gcc_disp_ahb_cbcr is a register\'s offset in GCC: a multiple of 4 '
                          'below 0x80000 (the size the display drivers map of GCC)')
-        for key in ('dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr', 'dispcc_mdss_pclk0_cbcr', 'dispcc_mdss_mdp_cbcr'):
+        for key in ('dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr', 'dispcc_mdss_pclk0_cbcr', 'dispcc_mdss_mdp_cbcr',
+                    'dispcc_mdss_byte0_cbcr', 'dispcc_mdss_byte0_intf_cbcr', 'dispcc_mdss_esc0_cbcr',
+                    'dispcc_mdss_byte0_src', 'dispcc_mdss_byte0_div', 'dispcc_mdss_pclk0_src', 'dispcc_mdss_esc0_src'):
             if isinstance(clocks.get(key), int) and (clocks[key] & 3 or not 0 <= clocks[key] < 0x4000):
                 problems.add(f'{shown(path)} [clocks]', f'{key} is a register\'s offset in DISPCC: a multiple of 4 '
                              'below 0x4000 (the size the display drivers map of DISPCC)')
@@ -1074,6 +1081,13 @@ def table_text(socs, boards):
             if 'dispcc_mdss_pclk0_cbcr' in clocks or 'dispcc_mdss_mdp_cbcr' in clocks:
                 out.append(f'\t\t\t.dispcc_mdss_pclk0_cbcr = {clocks.get("dispcc_mdss_pclk0_cbcr", 0):#x}, '
                            f'.dispcc_mdss_mdp_cbcr = {clocks.get("dispcc_mdss_mdp_cbcr", 0):#x},')
+            out.append(f'\t\t\t.dispcc_mdss_byte0_cbcr = {clocks.get("dispcc_mdss_byte0_cbcr", 0):#x}, '
+                       f'.dispcc_mdss_byte0_intf_cbcr = {clocks.get("dispcc_mdss_byte0_intf_cbcr", 0):#x}, '
+                       f'.dispcc_mdss_esc0_cbcr = {clocks.get("dispcc_mdss_esc0_cbcr", 0):#x},')
+            out.append(f'\t\t\t.dispcc_mdss_byte0_src = {clocks.get("dispcc_mdss_byte0_src", 0):#x}, '
+                       f'.dispcc_mdss_byte0_div = {clocks.get("dispcc_mdss_byte0_div", 0):#x}, '
+                       f'.dispcc_mdss_pclk0_src = {clocks.get("dispcc_mdss_pclk0_src", 0):#x}, '
+                       f'.dispcc_mdss_esc0_src = {clocks.get("dispcc_mdss_esc0_src", 0):#x},')
             out.append('\t\t},')
         if 'intf1' in soc.get('display', {}):
             d = soc['display']
@@ -1083,7 +1097,8 @@ def table_text(socs, boards):
                                  f'(flipping): name the interface\'s bit in CTL_INTF_FLUSH, measured for this board')
             out.append(f'\t\t.display = {{ .intf = {d["intf1"]:#010x}, .scanout_pipe = {d.get("scanout_pipe", 0):#010x}, '
                        f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, '
-                       f'.intf_flush_bit = {d.get("intf_flush_bit", 0)}, .flip_region = {flip:#x} }},')
+                       f'.intf_flush_bit = {d.get("intf_flush_bit", 0)}, .flip_region = {flip:#x}, '
+                       f'.dsi0_phy0 = {d.get("dsi0_phy0", 0):#x}, .dsi0_pll0 = {d.get("dsi0_pll0", 0):#x} }},')
         kind = {'dcs': 'HAKIOS_BACKLIGHT_DCS', 'soft': 'HAKIOS_BACKLIGHT_SOFT'}.get(light.get('type'), 'HAKIOS_BACKLIGHT_NONE')
         if dcs:
             out += [
@@ -1741,7 +1756,10 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
         clocks = soc.get('clocks', {})
         if light.get('type') == 'dcs' or clocks:
             soc_section(out, 'clocks', clocks, above, after,
-                        ('gcc', 'gcc_disp_ahb_cbcr', 'dispcc', 'dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr'))
+                        ('gcc', 'gcc_disp_ahb_cbcr', 'dispcc', 'dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr',
+                         'dispcc_mdss_pclk0_cbcr', 'dispcc_mdss_byte0_cbcr', 'dispcc_mdss_byte0_intf_cbcr',
+                         'dispcc_mdss_esc0_cbcr', 'dispcc_mdss_byte0_src', 'dispcc_mdss_byte0_div',
+                         'dispcc_mdss_pclk0_src', 'dispcc_mdss_esc0_src'))
         for part in ('display', 'pins', 'spmi', 'rpmh', 'ipc', 'smmu', 'adreno', 'thermal', 'cpufreq'):
             if part in soc:
                 soc_section(out, part, soc[part], above, after)
