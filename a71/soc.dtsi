@@ -16,10 +16,20 @@
 		dispcc = <0x0af00000>;          // clock-controller@af00000 (qcom,dispcc-sdmmagpie)
 		dispcc-mdss-gdscr = <0x003000>; // mdss_gdsc.gdscr (mainline dispcc-sm7150.c:893, same SoC; 4.14 keeps the GDSC in the display driver)
 		dispcc-mdss-ahb-cbcr = <0x002080>; // disp_cc_mdss_ahb_clk.halt_reg (4.14 dispcc-sdmmagpie.c:577; also mainline dispcc-sm7150.c:451)
+		dispcc-mdss-pclk0-cbcr = <0x002004>; // disp_cc_mdss_pclk0_clk.halt_reg (dispcc-sdmmagpie.c:899)
+		dispcc-mdss-byte0-cbcr = <0x002028>; // disp_cc_mdss_byte0_clk.halt_reg (dispcc-sdmmagpie.c:596)
+		dispcc-mdss-byte0-intf-cbcr = <0x00202c>; // disp_cc_mdss_byte0_intf_clk.halt_reg (dispcc-sdmmagpie.c:631)
+		dispcc-mdss-byte0-src = <0x002110>; // disp_cc_mdss_byte0_clk_src.cmd_rcgr (dispcc-sdmmagpie.c:220)
+		dispcc-mdss-byte0-div = <0x002128>; // byte0_intf divider reg (dispcc-sdmmagpie.c:614)
+		dispcc-mdss-pclk0-src = <0x002098>; // disp_cc_mdss_pclk0_clk_src.cmd_rcgr (dispcc-sdmmagpie.c:451)
+		dispcc-mdss-esc0-cbcr = <0x002038>; // disp_cc_mdss_esc0_clk.halt_reg (dispcc-sdmmagpie.c:810)
+		dispcc-mdss-esc0-src = <0x002148>; // disp_cc_mdss_esc0_clk_src.cmd_rcgr (dispcc-sdmmagpie.c:378)
 	};
 
 	display {
 		dsi0 = <0x0ae94000>;            // the first DSI controller (cell-index 0), reg "dsi_ctrl"
+		dsi0-phy0 = <0x0ae94400>;       // DSI PHY0 registers (sdmmagpie-sde.dtsi:506)
+		dsi0-pll0 = <0x0ae94a00>;       // DSI PLL0 registers (sdmmagpie-sde-pll.dtsi:19)
 		// For frames shown by address through the MDP pipe the firmware scans its framebuffer out
 		// through (flipping/scanout in MiniIOMobileFramebuffer): from the stock tree's mdss_mdp node
 		// (reg 0xae00000): qcom,sde-intf-off[1] 0x6b800 is the first DSI interface (the list's types
