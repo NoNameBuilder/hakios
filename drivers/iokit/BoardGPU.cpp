@@ -1822,9 +1822,13 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		}
 		/*
 		 * (and no more words than an indirect buffer's size field holds, 20 bits: the ring takes the count as it is, and
-		 * the GPU would run it modulo 2^20 -- draws dropped, or a packet cut in two and the rest read as commands)
+		 * the GPU would run it modulo 2^20 -- draws dropped, or a packet cut in two and the rest read as commands.
+		 * And none at all: IB_SIZE is a word count (adreno_pm4.xml CP_INDIRECT_BUFFER), what the command processor
+		 * does with a count of 0 no source in tree says (mainline checks only the alignment), so it is refused here
+		 * as the metal plugin refuses it at its own door (plugin/src/gpu.cpp: words == 0 is EINVAL), rather than
+		 * handed to the ring on an unknown fetch.)
 		 */
-		if (b == NULL || cmds[i].nr_relocs != 0 || (cmds[i].size & 3) || (cmds[i].submit_offset & 3) ||
+		if (b == NULL || cmds[i].size == 0 || cmds[i].nr_relocs != 0 || (cmds[i].size & 3) || (cmds[i].submit_offset & 3) ||
 		    (uint64_t) cmds[i].submit_offset + cmds[i].size > b->size || cmds[i].size / 4 > GPU_IB_WORDS_MOST) {
 			if (gpuRefusalSaid()) {
 				IOLog("HakiosGPU: command buffer %u of a submission: buffer %u, offset %u, %u bytes, %u relocations: not taken\n",
