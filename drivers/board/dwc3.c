@@ -7,6 +7,9 @@
  * usb=2    the same, then EP0 alone brought up as a USB device: a host
  *          enumerates it (device and configuration descriptors; every other
  *          class/vendor request is stalled) -- no bulk endpoint exists yet.
+ * usb=3    the gadget as CDC-ACM instead of MSC (below): IAD + control/data
+ *          interfaces, bulk plus a notification interrupt endpoint, class
+ *          requests answered, bytes through /dev/dwc3-acm.
  *
  * Why EP0 only, and why polling: there is no UDC core in this tree (nothing
  * for endpoints to register with), and no driver here takes a hardware
@@ -57,6 +60,12 @@
 #include "board.h"
 #include "log.h"
 #include "sdhci.h"				/* hakios_sdhci_read_sectors(): the MSC backing store */
+#include <kern/locks.h>
+#include <miscfs/devfs/devfs.h>   /* devfs_make_node (board/hid.c) */
+#include <sys/conf.h>             /* struct cdevsw, eno_* */
+#include <sys/errno.h>
+#include <sys/uio.h>
+#include <sys/systm.h>            /* msleep, wakeup */
 
 HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 
@@ -189,7 +198,25 @@ static uint32_t g_msc_tag, g_msc_xfer, g_msc_done, g_msc_chunk, g_msc_lba, g_msc
 
 enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE };
 
-enum { EP0_SETUP, EP0_DATA_IN, EP0_STATUS_IN, EP0_STATUS_OUT };
+/* gadget mode: 2 = MSC (BOT FSM above), 3 = CDC-ACM (below); bit set at init */
+static int g_usb_mode = 2;
+#define ACM_TRB_NOTIFY              5               /* EP0 0/1, bulk 2/3/4 (MSC slots, reused) */
+#define ACM_RX_OFF                  0xe00           /* page tail halves: TX bounce 0xc00, RX 0xe00 */
+#define ACM_RING                    2048u
+
+static uint8_t *g_acm_rx;
+static uint64_t g_acm_rx_phys;
+static bool g_acm_on, g_acm_tx_busy, g_acm_notify_busy;
+static uint16_t g_acm_line_state;
+static uint8_t g_acm_coding[7] = { 0x80, 0x25, 0x00, 0x00, 0, 0, 8 };  /* 9600 8N1 (f_acm default) */
+static uint8_t g_acm_tx_ring[ACM_RING], g_acm_rx_ring[ACM_RING];
+static unsigned g_acm_tx_head, g_acm_tx_tail, g_acm_rx_head, g_acm_rx_tail;
+static int g_acm_rx_chan;
+
+LCK_GRP_DECLARE(acm_lck_grp, "dwc3-acm");
+static LCK_MTX_DECLARE(acm_lock, &acm_lck_grp);
+
+enum { EP0_SETUP, EP0_DATA_IN, EP0_STATUS_IN, EP0_STATUS_OUT, EP0_OUT_DATA };
 
 /* an endpoint command, its CMDACT clear within 10 ms (gadget.c: dwc3_send_gadget_ep_cmd) */
 static bool
@@ -340,6 +367,57 @@ static const uint8_t dwc3_langid_desc[] = {
 static const char dwc3_str_mfr[] = "Hakios";
 static const char dwc3_str_product[] = "DWC3 gadget";
 static const char dwc3_str_serial[] = "0000001";   /* placeholder: no device serial in this tree */
+
+/*
+ * CDC-ACM configuration (usb=3), f_acm.c's layout (acm_ss/acm_hs_function):
+ * IAD (comm+data, iFunction string 4 "CDC Serial"), control interface with
+ * header/call-mgmt/ACM/union functional descriptors and the EP3IN interrupt
+ * notification endpoint (0x83 = dep 7, wMaxPacketSize 10, the
+ * GS_NOTIFY_MAXPACKET; 32 ms FS interval), data interface with EP1IN/EP2OUT
+ * bulk (the MSC pair's addresses). SS form adds the bulk companions
+ * (bMaxBurst 0, f_acm's acm_ss_bulk_comp_desc); HS form does not.
+ */
+static const uint8_t dwc3_acm_config_desc[] = {
+	9, 2, 89, 0, 2, 1, 0, 0x80, 50,       /* wTotalLength 89, 2 interfaces */
+	8, 11, 0, 2, 2, 2, 1, 4,              /* IAD: first 0, comm+data, ACM, iFunction 4 */
+	9, 4, 0, 0, 1, 2, 2, 1, 4,            /* control interface 0, 1 endpoint, iInterface 4 */
+	5, 0x24, 0, 0x10, 0x01,               /* header: bcdCDC 0x0110 */
+	5, 0x24, 1, 0, 1,                     /* call management: caps 0, data interface 1 */
+	4, 0x24, 2, 0x02,                     /* ACM: USB_CDC_CAP_LINE */
+	5, 0x24, 6, 0, 1,                     /* union: master 0, subordinate 1 */
+	7, 5, 0x83, 3, 10, 0, 32,             /* EP3IN interrupt, notify, 32 ms */
+	9, 4, 1, 0, 2, 0x0a, 0, 0, 0,         /* data interface 1, 2 endpoints */
+	7, 5, 0x81, 2, 0x00, 0x04, 0,         /* EP1IN bulk 1024 (SS) */
+	7, 48, 0, 0, 0, 0, 0,                 /* SS companion: bMaxBurst 0 */
+	7, 5, 0x02, 2, 0x00, 0x04, 0,         /* EP2OUT bulk 1024 (SS) */
+	7, 48, 0, 0, 0, 0, 0,
+};
+static const uint8_t dwc3_acm_config_hs_desc[] = {
+	9, 2, 75, 0, 2, 1, 0, 0x80, 50,
+	8, 11, 0, 2, 2, 2, 1, 4,
+	9, 4, 0, 0, 1, 2, 2, 1, 4,
+	5, 0x24, 0, 0x10, 0x01,
+	5, 0x24, 1, 0, 1,
+	4, 0x24, 2, 0x02,
+	5, 0x24, 6, 0, 1,
+	7, 5, 0x83, 3, 10, 0, 32,
+	9, 4, 1, 0, 2, 0x0a, 0, 0, 0,
+	7, 5, 0x81, 2, 0x00, 0x02, 0,         /* bulk 512 (HS), no companions */
+	7, 5, 0x02, 2, 0x00, 0x02, 0,
+};
+static const uint8_t dwc3_acm_other_desc[] = {
+	9, 7, 75, 0, 2, 1, 0, 0x80, 50,       /* OTHER_SPEED_CONFIG: the HS bytes, type 7 */
+	8, 11, 0, 2, 2, 2, 1, 4,
+	9, 4, 0, 0, 1, 2, 2, 1, 4,
+	5, 0x24, 0, 0x10, 0x01,
+	5, 0x24, 1, 0, 1,
+	4, 0x24, 2, 0x02,
+	5, 0x24, 6, 0, 1,
+	7, 5, 0x83, 3, 10, 0, 32,
+	9, 4, 1, 0, 2, 0x0a, 0, 0, 0,
+	7, 5, 0x81, 2, 0x00, 0x02, 0,
+	7, 5, 0x02, 2, 0x00, 0x02, 0,
+};
 
 /* the link speed as the controller reports it (core.h:532 DWC3_DSTS_CONNECTSPD;
  * 4 = super-speed, 5 = super-speed-plus, 0 = high-speed, 1 = full-speed) */
@@ -698,12 +776,271 @@ msc_on_reset(void)
 	}
 }
 
-/* the bulk pair off: their DALEPENA bits (dep 3 and 4) cleared */
+/*
+ * CDC-ACM data plane (usb=3): EP1IN bulk carries /dev/dwc3-acm writes to
+ * the host, EP2OUT bulk carries host bytes to reads, EP3IN interrupt
+ * carries SerialState notifications (f_acm.c acm_cdc_notify: bmRequestType
+ * IN|CLASS|INTERFACE, bNotification SERIAL_STATE 0x20, wLength 8, data a
+ * le16 bitmap, DCD|DSR while DTR is asserted). Consumer ceiling: the tree
+ * has a devfs char idiom (board/hid.c: cdevsw + devfs_make_node), so this
+ * is wired for real, minimally: two 2048-byte static rings under one lock,
+ * write() appends TX, the poll thread pumps TX chunks (<=512, the bounce
+ * block) to EP1IN, read() blocks on the RX ring like hid_read.
+ *   ponytail: one TRB per endpoint (TX chunk 512 follow-on: queue depth);
+ *   rings drop nothing silently -- RX push truncates with a say, TX write
+ *   returns ENOSPC when full.
+ */
+
+static uint32_t
+acm_ring_put(uint8_t *ring, unsigned *head, unsigned *tail, const uint8_t *src, uint32_t n)
+{
+\tuint32_t i, free;
+
+\tfree = ACM_RING - (*head - *tail) - 1;
+\tif (n > free) {
+\t\tn = free;
+\t}
+\tfor (i = 0; i < n; i++) {
+\t\tring[(*head + i) % ACM_RING] = src[i];
+\t}
+\t*head += n;
+\treturn n;
+}
+
+static uint32_t
+acm_ring_get(uint8_t *ring, unsigned *head, unsigned *tail, uint8_t *dst, uint32_t n)
+{
+\tuint32_t i;
+
+\tif (n > *head - *tail) {
+\t\tn = *head - *tail;
+\t}
+\tfor (i = 0; i < n; i++) {
+\t\tdst[i] = ring[(*tail + i) % ACM_RING];
+\t}
+\t*tail += n;
+\treturn n;
+}
+
+/* pump queued TX bytes to EP1IN when it is idle (called from the poll loop) */
+static void
+acm_tx_pump(void)
+{
+\tuint32_t n;
+
+\tif (!g_acm_on || g_acm_tx_busy) {
+\t\treturn;
+\t}
+\tlck_mtx_lock(&acm_lock);
+\tn = acm_ring_get(g_acm_tx_ring, &g_acm_tx_head, &g_acm_tx_tail, g_msc_data, 512);
+\tlck_mtx_unlock(&acm_lock);
+\tif (n == 0) {
+\t\treturn;
+\t}
+\tg_acm_tx_busy = true;
+\tif (!msc_start(3, MSC_TRB_IN, g_msc_data_phys, n)) {
+\t\tsay("usb: acm: the TX TRB did not start\n");
+\t\tg_acm_tx_busy = false;
+\t}
+}
+
+/* EP1IN complete: token, then pump any queued remainder */
+static void
+acm_ep_in_event(void)
+{
+\tsay("usb: acm: tx complete\n");
+\tg_acm_tx_busy = false;
+\tacm_tx_pump();
+}
+
+/* EP2OUT complete: hex token (first 16 bytes), queue for read(), re-arm */
+static void
+acm_ep_out_event(void)
+{
+\tuint32_t actual = 512 - (g_trbs[MSC_TRB_CBW].size & 0x00ffffff);
+\tuint32_t put;
+
+\tsay("usb: acm: rx %u bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+\t    actual, g_acm_rx[0], g_acm_rx[1], g_acm_rx[2], g_acm_rx[3], g_acm_rx[4], g_acm_rx[5],
+\t    g_acm_rx[6], g_acm_rx[7], g_acm_rx[8], g_acm_rx[9], g_acm_rx[10], g_acm_rx[11],
+\t    g_acm_rx[12], g_acm_rx[13], g_acm_rx[14], g_acm_rx[15]);
+\tlck_mtx_lock(&acm_lock);
+\tput = acm_ring_put(g_acm_rx_ring, &g_acm_rx_head, &g_acm_rx_tail, g_acm_rx, actual);
+\tlck_mtx_unlock(&acm_lock);
+\tif (put < actual) {
+\t\tsay("usb: acm: rx ring full, %u bytes dropped\n", actual - put);
+\t}
+\twakeup(&g_acm_rx_chan);
+\tif (!msc_start(4, MSC_TRB_CBW, g_acm_rx_phys, 512)) {
+\t\tsay("usb: acm: the RX TRB did not rearm\n");
+\t}
+}
+
+/* SerialState notification on EP3IN (dep 7): DCD|DSR while DTR asserted */
+static void
+acm_send_notify(void)
+{
+\tuint16_t bitmap = (g_acm_line_state & 1) ? 0x03 : 0x00;
+
+\tif (g_acm_notify_busy) {
+\t\treturn;
+\t}
+\tg_msc_cbw[0] = 0xa1;
+\tg_msc_cbw[1] = 0x20;
+\tg_msc_cbw[2] = 0;
+\tg_msc_cbw[3] = 0;
+\tg_msc_cbw[4] = 0;
+\tg_msc_cbw[5] = 0;
+\tg_msc_cbw[6] = 8;
+\tg_msc_cbw[7] = 0;
+\tg_msc_cbw[8] = (uint8_t)bitmap;
+\tg_msc_cbw[9] = (uint8_t)(bitmap >> 8);
+\tg_acm_notify_busy = true;
+\tif (!msc_start(7, ACM_TRB_NOTIFY, g_msc_cbw_phys, 10)) {
+\t\tsay("usb: acm: the notify TRB did not start\n");
+\t\tg_acm_notify_busy = false;
+\t}
+}
+
+/* /dev/dwc3-acm: write() feeds EP1IN, read() drains EP2OUT (hid.c idiom) */
+static int
+acm_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+{
+\treturn 0;
+}
+
+static int
+acm_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+{
+\treturn 0;
+}
+
+static int
+acm_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+\tint error = 0, moved = 0;
+
+\tlck_mtx_lock(&acm_lock);
+\twhile (g_acm_rx_head == g_acm_rx_tail) {
+\t\terror = msleep(&g_acm_rx_chan, &acm_lock, PZERO | PCATCH, "dwc3-acm", NULL);
+\t\tif (error) {
+\t\t\tlck_mtx_unlock(&acm_lock);
+\t\t\treturn error;
+\t\t}
+\t}
+\twhile (g_acm_rx_head != g_acm_rx_tail && uio_resid(uio) > 0) {
+\t\tuint32_t seg = g_acm_rx_head - g_acm_rx_tail;
+
+\t\tif (seg > ACM_RING - (g_acm_rx_tail % ACM_RING)) {
+\t\t\tseg = ACM_RING - (g_acm_rx_tail % ACM_RING);
+\t\t}
+\t\tif ((long)uio_resid(uio) < (long)seg) {
+\t\t\tseg = (uint32_t)uio_resid(uio);
+\t\t}
+\t\terror = uiomove((caddr_t)&g_acm_rx_ring[g_acm_rx_tail % ACM_RING], (int)seg, uio);
+\t\tif (error) {
+\t\t\tbreak;
+\t\t}
+\t\tg_acm_rx_tail += seg;
+\t\tmoved += (int)seg;
+\t}
+\tlck_mtx_unlock(&acm_lock);
+\treturn moved ? 0 : error;
+}
+
+static int
+acm_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+\tint error = 0, moved = 0;
+
+\tlck_mtx_lock(&acm_lock);
+\twhile (uio_resid(uio) > 0) {
+\t\tuint32_t free = ACM_RING - (g_acm_tx_head - g_acm_tx_tail) - 1;
+\t\tuint32_t seg;
+
+\t\tif (free == 0) {
+\t\t\tif (moved == 0) {
+\t\t\t\terror = ENOSPC;
+\t\t\t}
+\t\t\tbreak;
+\t\t}
+\t\tseg = ACM_RING - (g_acm_tx_head % ACM_RING);
+\t\tif (seg > free) {
+\t\t\tseg = free;
+\t\t}
+\t\tif ((long)uio_resid(uio) < (long)seg) {
+\t\t\tseg = (uint32_t)uio_resid(uio);
+\t\t}
+\t\terror = uiomove((caddr_t)&g_acm_tx_ring[g_acm_tx_head % ACM_RING], (int)seg, uio);
+\t\tif (error) {
+\t\t\tbreak;
+\t\t}
+\t\tg_acm_tx_head += seg;
+\t\tmoved += (int)seg;
+\t}
+\tlck_mtx_unlock(&acm_lock);
+\treturn moved ? 0 : error;
+}
+
+static const struct cdevsw acm_cdevsw = {
+\t.d_open = acm_open, .d_close = acm_close, .d_read = acm_read, .d_write = acm_write,
+\t.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+\t.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+static void
+acm_devfs_init(void)
+{
+\tint major = cdevsw_add(-1, &acm_cdevsw);
+
+\tif (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, 501, 501, 0600, "dwc3-acm") == NULL) {
+\t\tsay("usb: acm: cannot create /dev/dwc3-acm\n");
+\t}
+}
+
+/*
+ * CDC endpoints on (dwc3_gadget_set_ep_config idiom, as dwc3_bulk_enable):
+ * dep 3 EP1IN bulk, dep 4 EP2OUT bulk (MPS by DSTS readback), dep 7 EP3IN
+ * interrupt (type 3, MPS 10, FIFO_NUMBER 3). One transfer resource each,
+ * DALEPENA bits 3/4/7, then the first RX TRB armed on EP2OUT.
+ */
+static void
+dwc3_acm_enable(void)
+{
+\tuint32_t mps = dwc3_speed() >= 4 ? 1024 : 512;
+
+\tif (!dep_cmd(3, DWC3_DEPCMD_SETEPCONFIG, (2u << 1) | (mps << 3) | (1u << 17),
+\t    (1u << 9) | (1u << 10) | (3u << 25), 0) ||
+\t    !dep_cmd(3, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+\t    !dep_cmd(4, DWC3_DEPCMD_SETEPCONFIG, (2u << 1) | (mps << 3),
+\t    (1u << 9) | (1u << 10) | (4u << 25), 0) ||
+\t    !dep_cmd(4, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+\t    !dep_cmd(7, DWC3_DEPCMD_SETEPCONFIG, (3u << 1) | (10u << 3) | (3u << 17),
+\t    (1u << 9) | (1u << 10) | (7u << 25), 0) ||
+\t    !dep_cmd(7, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
+\t\tsay("usb: acm: the endpoints did not configure\n");
+\t\treturn;
+\t}
+\twr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) | 0x98u);
+\tg_acm_on = true;
+\tg_acm_tx_busy = false;
+\tg_acm_notify_busy = false;
+\tsay("usb: acm: EP1IN/EP2OUT bulk + EP3IN notify enabled (MPS %u, %s); writes via /dev/dwc3-acm\n",
+\t    mps, dwc3_speed() >= 4 ? "super-speed" : "high/full-speed");
+\tif (!msc_start(4, MSC_TRB_CBW, g_acm_rx_phys, 512)) {
+\t\tsay("usb: acm: the RX TRB did not start\n");
+\t}
+}
+
+/* the bulk pair off: their DALEPENA bits (dep 3, 4 and ACM notify 7) cleared */
 static void
 dwc3_bulk_disable(void)
 {
-	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) & ~0x18u);
+	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) & ~0x98u);
 	g_msc_state = MSC_OFF;
+	g_acm_on = false;
+	g_acm_tx_busy = false;
+	g_acm_notify_busy = false;
 }
 
 /*
@@ -749,6 +1086,47 @@ ep0_handle_setup(void)
 	uint32_t desc_len = 0, n;
 	bool in = (req_type & 0x80) != 0;
 
+	if ((req_type & 0x60) == 0x20) {          /* class request to an interface: CDC-ACM (usb=3) */
+		if (g_usb_mode != 3 || (req_type & 0x1f) != 1 || (windex & 0xff) > 1) {
+			goto stall;
+		}
+		switch (req) {
+		case 0x22:                          /* SET_CONTROL_LINE_STATE: DTR/RTS in wValue */
+			if (in) {
+				goto stall;
+			}
+			g_acm_line_state = wvalue & 3;
+			say("usb: acm: control line state %#x (DTR %s)\n", g_acm_line_state,
+			    (g_acm_line_state & 1) ? "asserted" : "dropped");
+			acm_send_notify();
+			if (!queue_status_in()) {
+				say("usb: gadget: the status stage did not start\n");
+			}
+			return;
+		case 0x21:                          /* GET_LINE_CODING */
+			if (!in) {
+				goto stall;
+			}
+			memcpy(g_ep0_buf, g_acm_coding, 7);
+			if (!queue_in(7, EP0_DATA_IN)) {
+				say("usb: gadget: the line coding did not start\n");
+			}
+			return;
+		case 0x20:                          /* SET_LINE_CODING: 7-byte OUT data stage, then status */
+			if (in || wlength != 7) {
+				goto stall;
+			}
+			g_ep0_phase = EP0_OUT_DATA;
+			prepare_trb(0, g_buf_phys, 7, DWC3_TRB_DATA);
+			if (!dep_cmd(0, DWC3_DEPCMD_STARTTRANSFER, (uint32_t)(g_trbs_phys >> 32),
+			    (uint32_t)g_trbs_phys, 0)) {
+				goto stall;
+			}
+			return;
+		default:
+			goto stall;
+		}
+	}
 	if ((req_type & 0x60) != 0) {          /* not a standard request (ep0.c: inspect_setup) */
 		goto stall;
 	}
@@ -762,13 +1140,13 @@ ep0_handle_setup(void)
 			desc = dwc3_device_desc;
 			desc_len = sizeof(dwc3_device_desc);
 			break;
-		case 2:                           /* configuration: form follows the link speed */
+		case 2:                           /* configuration: form follows link speed and mode */
 			if (dwc3_speed() >= 4) {
-				desc = dwc3_config_desc;
-				desc_len = sizeof(dwc3_config_desc);
+				desc = g_usb_mode == 3 ? dwc3_acm_config_desc : dwc3_config_desc;
+				desc_len = g_usb_mode == 3 ? sizeof(dwc3_acm_config_desc) : sizeof(dwc3_config_desc);
 			} else {
-				desc = dwc3_config_hs_desc;
-				desc_len = sizeof(dwc3_config_hs_desc);
+				desc = g_usb_mode == 3 ? dwc3_acm_config_hs_desc : dwc3_config_hs_desc;
+				desc_len = g_usb_mode == 3 ? sizeof(dwc3_acm_config_hs_desc) : sizeof(dwc3_config_hs_desc);
 			}
 			break;
 		case 3:                           /* string: 0 = langid list, 1/2/3 = mfr/product/serial */
@@ -783,6 +1161,8 @@ ep0_handle_setup(void)
 				desc_len = dwc3_desc_string(dwc3_str_product);
 			} else if ((wvalue & 0xff) == 3) {
 				desc_len = dwc3_desc_string(dwc3_str_serial);
+			} else if ((wvalue & 0xff) == 4) {
+				desc_len = dwc3_desc_string("CDC Serial");   /* f_acm IAD string */
 			} else {
 				goto stall;
 			}
@@ -805,8 +1185,8 @@ ep0_handle_setup(void)
 			if (dwc3_speed() >= 4) {
 				goto stall;
 			}
-			desc = dwc3_other_desc;
-			desc_len = sizeof(dwc3_other_desc);
+			desc = g_usb_mode == 3 ? dwc3_acm_other_desc : dwc3_other_desc;
+			desc_len = g_usb_mode == 3 ? sizeof(dwc3_acm_other_desc) : sizeof(dwc3_other_desc);
 			break;
 		case 15:                          /* BOS: a superspeed gadget serves it at any speed */
 			desc = dwc3_bos_desc;
@@ -865,16 +1245,20 @@ ep0_handle_setup(void)
 		}
 		g_configured = (wvalue & 0xff) != 0;
 		if (g_configured) {
-			dwc3_bulk_enable();
+			if (g_usb_mode == 3) {
+				dwc3_acm_enable();
+			} else {
+				dwc3_bulk_enable();
+			}
 		} else {
 			dwc3_bulk_disable();
 		}
 		break;
 	case 11:                              /* SET_INTERFACE: alternate 0 is the only one */
-		if (in || (wvalue & 0xff) != 0 || (windex & 0xff) != 0) {
+		if (in || (wvalue & 0xff) != 0 || (windex & 0xff) >= (g_usb_mode == 3 ? 2u : 1u)) {
 			goto stall;
 		}
-		say("usb: gadget: SET_INTERFACE interface 0 alt 0 accepted (no-op)\n");
+		say("usb: gadget: SET_INTERFACE interface %u alt 0 accepted (no-op)\n", windex & 0xff);
 		break;
 	case 1:                               /* CLEAR_FEATURE */
 	case 3:                               /* SET_FEATURE */
@@ -907,18 +1291,38 @@ gadget_ep_event(uint32_t ev)
 	if (type != 1) {                      /* not XferComplete */
 		return;
 	}
-	if (ep == 3) {                        /* EP1IN: MSC data/CSW completions */
-		msc_ep_in_event();
+	if (ep == 3) {                        /* EP1IN: MSC data/CSW, or ACM TX (by mode) */
+		if (g_usb_mode == 3) {
+			acm_ep_in_event();
+		} else {
+			msc_ep_in_event();
+		}
 		return;
 	}
-	if (ep == 4) {                        /* EP2OUT: CBW / discard completions */
-		msc_ep_out_event();
+	if (ep == 4) {                        /* EP2OUT: MSC CBW/discard, or ACM RX (by mode) */
+		if (g_usb_mode == 3) {
+			acm_ep_out_event();
+		} else {
+			msc_ep_out_event();
+		}
+		return;
+	}
+	if (ep == 7) {                        /* EP3IN: ACM SerialState notification sent */
+		g_acm_notify_busy = false;
 		return;
 	}
 	if (ep == 0) {
 		if (g_ep0_phase == EP0_SETUP) {
 			if (((g_trbs[0].size >> 28) & 0xf) == DWC3_TRBSTS_SETUP_PENDING) {
 				ep0_handle_setup();
+			}
+		} else if (g_ep0_phase == EP0_OUT_DATA) {   /* SET_LINE_CODING landed */
+			memcpy(g_acm_coding, g_ep0_buf, 7);
+			say("usb: acm: line coding %u baud, %u stop bits, parity %u, %u data bits\n",
+			    g_acm_coding[0] | (g_acm_coding[1] << 8) | (g_acm_coding[2] << 16) |
+			    (g_acm_coding[3] << 24), g_acm_coding[4], g_acm_coding[5], g_acm_coding[6]);
+			if (!queue_status_in()) {
+				say("usb: gadget: the status stage did not start\n");
 			}
 		} else if (g_ep0_phase == EP0_STATUS_OUT) {
 			if (!arm_setup()) {
@@ -999,6 +1403,9 @@ gadget_poll(void)
 		}
 	}
 	wr(g_dwc3 + DWC3_GEVNTCOUNT, count);
+	if (g_usb_mode == 3) {
+		acm_tx_pump();
+	}
 }
 
 /* the events are looked for, not delivered: no interrupt reaches this kernel yet */
@@ -1050,6 +1457,11 @@ dwc3_gadget_start(const struct hakios_board *board, vm_offset_t dwc3)
 	g_msc_data_phys = phys + MSC_DATA_OFF;
 	g_msc_state = MSC_OFF;
 	g_msc_ignore = false;
+	g_acm_rx = (uint8_t *)(uncached + ACM_RX_OFF);
+	g_acm_rx_phys = phys + ACM_RX_OFF;
+	if (g_usb_mode == 3) {
+		acm_devfs_init();
+	}
 	g_sense_key = 0;
 	g_sense_asc = 0;
 	g_sense_ascq = 0;
@@ -1421,6 +1833,7 @@ hakios_dwc3_init(void)
 	if (!PE_parse_boot_argn("usb", &asked, sizeof(asked)) || asked == 0) {
 		return;
 	}
+	g_usb_mode = asked >= 3 ? 3 : 2;
 	board = hakios_board();
 	if (!dwc3_power_on(board, &gcc, &dwc3)) {
 		return;
