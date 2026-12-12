@@ -207,7 +207,7 @@ BOARD_SCHEMA = {
              'board_data': (str, False), 'regdb': (str, False),
              'dsp_memory_size': (int, False), 'pins': ([int], False), 'supplies': ([str], False),
              'msa_memory': (int, False), 'msa_memory_size': (int, False),
-             'ssid': (str, False), 'psk': (str, False)},
+             'ssid': (str, False), 'psk': (str, False), 'ce_irqs': ([int], False)},
     'panel': {'model': (str, True), 'supplies': ([str], True), 'supply_mv': ([int], True),
               'vddi_gpio': (int, True), 'vddr_gpio': (int, True), 'reset': (int, True), 'te': (int, True)},
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
@@ -1013,6 +1013,9 @@ def load(problems=None):
             if ('ssid' in radio) != ('psk' in radio) or not 1 <= len(radio.get('ssid', 'x')) <= 32 or \
                     not 8 <= len(radio.get('psk', 'x' * 8)) <= 63:
                 problems.add(f'{rel} [wifi]', 'ssid and psk go together or not at all: an ssid of 1-32 bytes and a WPA2 passphrase of 8-63 characters (in plaintext in the board file); neither: open networks only')
+            if 'ce_irqs' in radio and (len(radio['ce_irqs']) != 2 or radio['ce_irqs'][0] == radio['ce_irqs'][1] or
+                                      any(not 1 <= irq <= 987 for irq in radio['ce_irqs'])):
+                problems.add(f'{rel} [wifi]', 'ce_irqs: the CE1/CE2 interrupt lines (icnss interrupts, DT index order), GIC SPI numbers, distinct')
             if ('dsp_memory' in radio) != ('dsp_memory_size' in radio) or radio.get('dsp_memory', 0x1000) & 0xfff or \
                     radio.get('dsp_memory_size', 0x1000) & 0xfff or 0 in (radio.get('dsp_memory', 1), radio.get('dsp_memory_size', 1)):
                 problems.add(f'{rel} [wifi]', 'dsp_memory and dsp_memory_size go together: an address and a size in whole pages')
@@ -1449,6 +1452,8 @@ def table_text(socs, boards):
                 wifi += f', .msa_memory = {radio["msa_memory"]:#010x}, .msa_memory_size = {radio.get("msa_memory_size", 0):#010x}'
             if 'ssid' in radio:
                 wifi += f', .ssid = {c_string(radio["ssid"])}, .psk = {c_string(radio["psk"])}'
+            ce_irqs = radio.get('ce_irqs', [0, 0])
+            wifi += f', .ce_irqs = {{ {ce_irqs[0]}, {ce_irqs[1]} }}'
             out.append(wifi + ' },')
         panel = board.get('panel')
         if panel:
