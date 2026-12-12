@@ -1332,12 +1332,16 @@ power_step(const struct ctab_entry *e, bool up)
 	return true;
 }
 
+/* The front sensor's custom1 rail (ldoa13): voted in probe_front_main, given back in power_down (front_custom1, below). */
+static uint32_t custom1_at;           /* its RPMh address once the vote was sent; 0: not voted */
+static void front_custom1(bool on);
+
 /* Everything that was switched on, off again: the module file's power-down, then the rest as it was found. */
 static void
 power_down(void)
 {
 	bool was = powered || mclk_switched || gdsc_switched || reset_driven || chip_enable_switched || pgpio_changed ||
-	    supply_gpio_switched[0] || supply_gpio_switched[1] || supply_gpio_switched[2];
+	    supply_gpio_switched[0] || supply_gpio_switched[1] || supply_gpio_switched[2] || custom1_at != 0;
 	uint32_t count = 0;
 	const struct ctab_entry *e = ctab != NULL ? ctab_block(ctab_power, 2, "pwrdn", &count) : NULL;
 
@@ -1359,6 +1363,7 @@ power_down(void)
 	supply_off(&hw->vio);
 	supply_off(&hw->vana);
 	supply_off(&hw->vdig);
+	front_custom1(false);
 	gdsc_off();
 	cci_timed = 0;	/* the engine's timing died with the domain */
 	cci_warned = false;
@@ -1530,9 +1535,10 @@ read_chip_id(void)
  * MCLK tlmm 14 at 24 MHz, vio/vana/vdig the S2MPB03's L3/L6/L1 as the board
  * profile gives them; the node has no pwdn GPIO), read the ID register, say
  * the raw word, and stop -- power_down() at the call site undoes it.
- * custom1 (the PM6150's l13 at 1800 mV in the DTBO node) is NOT switched:
- * no supply kind encodes an RPMh rail for a sensor, so it is token-skipped
- * below and the read may legitimately go unanswered. No ID value for the
+ * custom1 (the PM6150's l13 at 1800 mV in the DTBO node) is voted through
+ * regulator.c's face (front_custom1, below); its RPMh address is quoted in
+ * the TWRP cmd-db dump but not yet in this board's fallback list, so the
+ * vote may refuse with a token and the read may legitimately go unanswered. No ID value for the
  * IMX616 is sourced on disk, so no match is claimed: 0x0016 is the Sony
  * pattern of the mainline drivers on disk (imx214, imx258, imx319, imx355,
  * imx412), with 0x0000 (imx208, imx219) read second as the pattern alt.
@@ -1551,7 +1557,7 @@ probe_front_main(void)
 	const struct hakios_camera_supply *order[3] = { &hw->vio, &hw->vdig, &hw->vana };
 	static const uint16_t id_regs[2] = { 0x0016, 0x0000 };
 
-	say("camera: front probe: custom1 (pm6150_l13 1800mV) not switched: no supply kind for it\n");
+	front_custom1(true);
 	reset_driven = true;
 	reset_pin(false);
 	sensor_delay(1000);
@@ -1837,6 +1843,25 @@ rpmh_resource(const char *name, uint16_t *levels, unsigned max, unsigned *count)
 		cmd_db = (const struct cmd_db_header *)ml_io_map_unmappable(CMD_DB_PHYS, CMD_DB_SIZE, VM_WIMG_WCOMB);
 	}
 	return hakios_cmd_db_levels(cmd_db, CMD_DB_SIZE, name, levels, max, count);
+}
+
+/* The front sensor's custom1 rail: PM6150 L13 ("ldoa13", 1800 mV in the DTBO node, live.dts:12662ff),
+ * voted through regulator.c's face (hakios_regulator_on: millivolts verbatim to VRM_VOLTAGE, the touch
+ * drivers' vote). Its RPMh address is quoted in the TWRP cmd-db dump (0x42100; tmp/cmddb_dump_twrp.txt:98)
+ * but the A71 fallback list does not carry it yet and cmd-db is 0, so the vote refuses with a token
+ * until the address-only fallback pair lands in soc.dtsi rpmh { } (the ldoc7 shape). */
+static void
+front_custom1(bool on)
+{
+	if (on) {
+		if (hakios_regulator_on("ldoa13", 1800, &custom1_at, leaving)) {
+			say("camera: rail ldoa13 at %#x: 1800 mV\n", custom1_at);
+		} else {
+			say("camera: rail ldoa13: vote refused\n");
+		}
+	} else if (custom1_at != 0) {
+		hakios_regulator_off("ldoa13", &custom1_at, leaving);
+	}
 }
 
 static void
