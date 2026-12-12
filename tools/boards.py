@@ -180,7 +180,7 @@ BOARD_SCHEMA = {
             'zap_header_name': (str, False), 'zap_segment_name': (str, False), 'zap_memory': (int, False), 'zap_memory_size': (int, False),
             'gmu_name': (str, False), 'sqe_name': (str, False), 'gmu_legacy': (bool, False),
             'speeds_khz': ([int], True), 'speed_levels': ([int], True), 'default_speed': (int, True),
-            'alt_model': (str, False), 'alt_bins': ([int], False)},
+            'alt_model': (str, False), 'alt_bins': ([int], False), 'gmu_irqs': ([int], False)},
     'mic': {'codec_reset': (int, False), 'codec_lpi_reset': (int, False), 'tx_slave_id': (int, False),
             'micbias_mv': ([int], False)},
     'camera': {'pmic_pins': ([int], True), 'pmic_reset': (int, True), 'sensors': ([CAMERA_SENSOR], True), 'test_sensor': (str, False),
@@ -929,6 +929,9 @@ def load(problems=None):
                 problems.add(f'{rel} [gpu]', 'gaming-fuse is missing (only the 618, whose stock tree has no gaming cell, may leave it out)')
             if ('alt_model' in gpu) != ('alt_bins' in gpu) or not 1 <= len(gpu.get('alt_bins', [0])) <= 2:
                 problems.add(f'{rel} [gpu]', 'alt_model goes with alt_bins, one or two speed bins')
+            if 'gmu_irqs' in gpu and (len(gpu['gmu_irqs']) != 2 or gpu['gmu_irqs'][0] == gpu['gmu_irqs'][1] or
+                                      any(not 1 <= irq <= 987 for irq in gpu['gmu_irqs'])):
+                problems.add(f'{rel} [gpu]', 'gmu_irqs: the two GMU interrupt lines (kgsl_hfi_irq, kgsl_gmu_irq), GIC SPI numbers, distinct')
         if 'mic' in data and 'codec_reset' in data['mic'] and not 0 <= data['mic']['codec_reset'] <= 255:
             problems.add(f'{rel} [mic]', 'codec_reset is a pin of the SoC, 0 to 255')
         if 'mic' in data and 'codec_lpi_reset' in data['mic'] and not 0 <= data['mic']['codec_lpi_reset'] <= 31:
@@ -1396,6 +1399,7 @@ def table_text(socs, boards):
                 f'\t\t\t.speed_count = {len(gpu["speeds_khz"])}, .default_speed = {gpu["default_speed"]},',
                 f'\t\t\t.speeds_khz = {{ {", ".join(str(v) for v in gpu["speeds_khz"])} }},',
                 f'\t\t\t.speed_levels = {{ {", ".join(str(v) for v in gpu["speed_levels"])} }},',
+                f'\t\t\t.gmu_irqs = {{ {gpu.get("gmu_irqs", [0, 0])[0]}, {gpu.get("gmu_irqs", [0, 0])[1]} }},',
                 '\t\t},',
             ]
         if has_thermal:

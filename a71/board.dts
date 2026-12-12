@@ -205,6 +205,7 @@
 		zap-memory-size = <0x2000>;       // that region's size
 		gmu-legacy;                       // GEN1: flat <=0x8000 GMU fw to ITCM; a618_gmu.bin tried, then a630_gmu.bin
 		sqe-name = "a630_sqe.fw";         // Linux catalog (a6xx_catalog.c:739)
+		gmu-irqs = <304 305>;             // interrupts <0 304 LEVEL_HIGH>, <0 305 LEVEL_HIGH>, names kgsl_hfi_irq/kgsl_gmu_irq (sdmmagpie-gpu.dtsi:640-642; live.dts:17550-17551)
 		zap-must-authenticate;            // bring-up choice: fail-stop if TrustZone confirms no zap shader of ours
 		speeds-khz = <180000 355000 565000 650000 825000>;
 		speed-levels = <48 128 256 320 416>;
