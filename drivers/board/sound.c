@@ -909,6 +909,7 @@ stream_on(void)
 	copp = answer.words[1] & 0xffff;        /* (the upper half is reserved) */
 	route.copp[0] = (uint16_t)copp;
 	say("sound: the device path is open: COPP %u\n", copp);
+	say("sound: aud: sess open rate %u ch %u bits %u adm %u afe %u\n", RATE, 2, (unsigned)write.bits, ADM_BITS, PORT_BITS);
 	if (!command("the stream, opened for writing: 16-bit linear PCM, no processing", APR_SVC_ASM, STREAM_PORT,
 	    ASM_STREAM_CMD_OPEN_WRITE_V3, &write, sizeof(write), 0, NULL)) {
 		return false;
