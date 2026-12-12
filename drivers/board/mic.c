@@ -38,7 +38,7 @@
  *            the way Android records from it: the codec set up as wcd938x_bind() and
  *            wcd938x_init_reg() set it up (its interrupts as edges, the mic biases' 2750 mV, its
  *            bias and sleep registers); the DSP's side (a stream read through our memory, ASM
- *            session 2; a device path for recording, ADM; the codec DMA port TX_CDC_DMA_TX_3, AFE
+ *            session 3; a device path for recording, ADM; the codec DMA port TX_CDC_DMA_TX_3, AFE
  *            port 0xB037, 48 kHz, 16 bits, one channel: decimator 1); the TX macro's decimator 1 fed
  *            from SWR_MIC0 (the mixer controls "TX DEC1 MUX" SWR_MIC, "TX SMIC MUX1" SWR_MIC0, and
  *            tx_macro_enable_dec()); "MIC BIAS1" and ADC1 in "low power" mode, "ADC1 Volume" 6 (Xiaomi's
@@ -53,6 +53,11 @@
  *            mic_main=1 (the bus and ports of Android's one-microphone tables: a tone, not the room),
  *            mic_tap=1 with haptic=5 (the vibration motor from 2 s to 3 s of listening, once in a run:
  *            the motor's 175.5 Hz in the samples)
+ *
+ * A board whose codec is a WCD937x (the A71's) answers with the 937x TX slave id (low word
+ * 0x01170223, downstream sm6150-audio-overlay.dtsi:55): codec_wait() takes it as well as the
+ * 938x id above, and codec_init()/adc1_on() then follow wcd937x_io_init() (mainline
+ * wcd937x.c:248's three mic-bias rails and efuse sleep bits) instead of wcd938x_init_reg().
  *
  * What is asked for is given back at the end, and before the DSP is shut down (hakios_mic_dsp_down()).
  */
@@ -568,6 +573,14 @@ pins_on(void)
 {
 	uint32_t slew;
 
+	if (SWR_PINS == 0 || lpi.phys == 0) {
+		/* (no pins of the master's are profiled: mapping phys 0 and writing the slew register
+		 * of a block that is not there is how a look becomes a hang; say so and stop) */
+		say("mic: no TX SoundWire pins are profiled (lpass swr-tx-pins, lpi): the master has no clock or data "
+			"to send on; NOTHING WRITTEN\n");
+		return false;
+	}
+
 	if (lpi.base == 0) {
 		lpi.base = ml_io_map(lpi.phys, lpi.size);
 	}
@@ -650,6 +663,7 @@ pins_restore(void)
 #define SWR_COLUMNS                     2
 #define SWR_FRAME_SYNC_HZ               4000
 #define CODEC_TX_ID	(hakios_board()->mic.tx_slave_id ? hakios_board()->mic.tx_slave_id : 0x000d01170223ull) /* the tree's wcd938x-tx-slave */
+#define CODEC_937X_TX_ID_LO32	0x01170223u	/* wcd937x-tx-slave reg low cell (downstream sm6150-audio-overlay.dtsi:55 <0x0 0x01170223>); the 938x id above ends in the same low word */
 #define SWRS_SCP_INT_STATUS_MASK_1      0x41
 
 static bool tx_clocks_taken, master_taken;
@@ -809,6 +823,7 @@ swr_read(uint8_t device, uint16_t reg, uint8_t *value)
 }
 
 static uint8_t codec_device;
+static bool codec_is_937x;	/* the codec answered as a WCD937x TX slave: its init is wcd937x_io_init()'s, not the 938x one */
 
 /* the codec's TX device, enumerated: its device number, 0 if it did not show up */
 static uint8_t
@@ -819,7 +834,9 @@ codec_wait(void)
 			uint64_t id = (uint64_t)swr_rd(SWRM_ENUMERATOR_SLAVE_DEV_ID_2(d)) << 32 | swr_rd(SWRM_ENUMERATOR_SLAVE_DEV_ID_1(d));
 			uint32_t status = (swr_rd(SWRM_MCP_SLV_STATUS) >> (2 * d)) & 3;
 
-			if ((id & 0xffffffffffffull) == CODEC_TX_ID && (status == 1 || status == 2)) {
+			if (((id & 0xffffffffffffull) == CODEC_TX_ID || (uint32_t)id == CODEC_937X_TX_ID_LO32) &&
+				(status == 1 || status == 2)) {
+				codec_is_937x = ((id >> 32) & 0xff) != 0x0d;	/* 0x0d is the 938x byte above the low word; the 937x reg high cell is 0 */
 				say("mic: the codec's TX device is device %u on the bus (ID %#llx, status %u) after %d ms\n", d,
 				    id & 0xffffffffffffull, status, waited);
 				return d;
@@ -893,6 +910,11 @@ codec_look(void)
 #define WCD_CDC_DMIC_CTL                0x345b
 #define WCD_INTR_LEVEL_0                0x3474
 #define WCD_EFUSE_REG_30                0x34ce
+#define WCD937X_EFUSE_REG_16            0x34c0
+#define WCD937X_EFUSE_REG_17            0x34c1
+#define WCD937X_EFUSE_REG_29            0x34cd
+#define WCD937X_HD2_CTL_L               0x3133
+#define WCD937X_HD2_CTL_R               0x3136
 #define WCD_TX_REQ_FB_CTL_0             0x34d0
 #define SWRS_SCP_CONTROL                0x0044
 #define SWRS_SCP_FRAME_CTRL_BANK(m)     (0x0060 + 0x10 * (m))
@@ -974,6 +996,57 @@ codec_init(void)
 	/* the tree's qcom,cdc-micbias1..4-mv: 2750 mV by default, (mv - 1000) / 50 */
 	const uint16_t micbias_mv = hakios_board()->mic.micbias_mv > 1000 ? hakios_board()->mic.micbias_mv : 2750;
 	const uint8_t vout = (micbias_mv - 1000) / 50;
+
+	if (codec_is_937x) {
+		/* wcd937x_io_init() (mainline wcd937x.c:248) in this file's read-back shape: three
+		 * mic-bias rails (stock DTBO 1800/2800/1800 mV, no fourth: mainline max_bias is 3),
+		 * the efuse-shaped sleep bits, and the 937x HD2/gain words. The 938x init below writes
+		 * MICB4, TX_REQ_FB and test-block registers that do not exist in wcd937x.h. */
+		uint16_t mv[3] = { 1800, 2800, 1800 };
+		uint8_t e29 = 0, e16 = 0, e17 = 0;
+
+		if (hakios_board()->mic.micbias_mv > 1000) {
+			mv[0] = mv[1] = mv[2] = hakios_board()->mic.micbias_mv;
+		}
+		if (!codec_put(WCD_INTR_LEVEL_0, 0, 0xff) || !codec_put(WCD_INTR_LEVEL_0 + 1, 0, 0xff) ||
+			!codec_put(WCD_INTR_LEVEL_0 + 2, 0, 0xff) ||
+			!codec_bits(WCD_ANA_MICB1, 0x3f, (uint8_t)((mv[0] - 1000) / 50)) ||
+			!codec_bits(WCD_ANA_MICB2, 0x3f, (uint8_t)((mv[1] - 1000) / 50)) ||
+			!codec_bits(WCD_ANA_MICB3, 0x3f, (uint8_t)((mv[2] - 1000) / 50)) ||
+			!swr_read(codec_device, WCD937X_EFUSE_REG_29, &e29) ||
+			!swr_read(codec_device, WCD937X_EFUSE_REG_16, &e16) ||
+			!swr_read(codec_device, WCD937X_EFUSE_REG_17, &e17) ||
+			!codec_bits(WCD_SLEEP_CTL, 0x0e, (e16 == 0x02 || e17 > 0x09) ? (uint8_t)(e29 & 0x0f) : 0x0e) ||
+			!codec_bits(WCD_SLEEP_CTL, 0x80, 0x80)) {
+			return false;
+		}
+		sleep_ms(1);
+		if (!codec_bits(WCD_SLEEP_CTL, 0x40, 0x40)) {
+			return false;
+		}
+		sleep_ms(1);
+		if (!codec_bits(WCD_LDORXTX_CONFIG, 0x10, 0x00) || !codec_bits(WCD_BIAS_VBG_FINE_ADJ, 0xf0, 0x80) ||
+			!codec_bits(WCD_ANA_BIAS, 0x80, 0x80) || !codec_bits(WCD_ANA_BIAS, 0x40, 0x40)) {
+			return false;
+		}
+		sleep_ms(10);
+		if (!codec_bits(WCD_ANA_BIAS, 0x40, 0x00) || !codec_bits(WCD_HPH_SURGE_HPHLR_SURGE_EN, 0xff, 0xd9) ||
+			!codec_bits(WCD_MICB1_TEST_CTL_1, 0xff, 0xfa) || !codec_bits(WCD_MICB2_TEST_CTL_1, 0xff, 0xfa) ||
+			!codec_bits(WCD_MICB3_TEST_CTL_1, 0xff, 0xfa) || !codec_bits(WCD_MICB1_TEST_CTL_2, 0x38, 0x00) ||
+			!codec_bits(WCD_MICB2_TEST_CTL_2, 0x38, 0x00) || !codec_bits(WCD_MICB3_TEST_CTL_2, 0x38, 0x00)) {
+			return false;
+		}
+		if (e16 == 0x01 && !codec_bits(WCD_BIAS_VBG_FINE_ADJ, 0xf0, 0xb0)) {
+			return false;
+		}
+		if (e16 == 0x02 &&
+			(!codec_bits(WCD937X_HD2_CTL_L, 0x1f, 0x04) || !codec_bits(WCD937X_HD2_CTL_R, 0x1f, 0x04) ||
+			 !codec_bits(WCD_BIAS_VBG_FINE_ADJ, 0xf0, 0xb0) || !codec_bits(WCD_HPH_NEW_INT_RDAC_GAIN_CTL, 0xf0, 0x50))) {
+			return false;
+		}
+		say("mic: the codec is set up as wcd937x_io_init() sets it up (efuse 29/16/17: %#x %#x %#x)\n", e29, e16, e17);
+		return true;
+	}
 
 	if (!codec_put(WCD_INTR_LEVEL_0, 0, 0xff) || !codec_put(WCD_INTR_LEVEL_0 + 1, 0, 0xff) ||
 	    !codec_put(WCD_INTR_LEVEL_0 + 2, 0, 0xff) ||
@@ -1072,12 +1145,14 @@ datapath_on(void)
 	uint8_t current = 0, bank, rate = main_timing ? 1 : 0;
 	uint32_t frame;
 
-	/* wcd938x_codec_enable_adc(): the codec's TX clock rate in the bank about to be used */
+	/* wcd938x_codec_enable_adc(): the codec's TX clock rate in the bank about to be used
+	 * (no SWR_TX_CLK_RATE register in wcd937x.h: on a 937x the two writes below are skipped
+	 * and the bus frame -- the part both sides must agree on -- is set all the same) */
 	if (!swr_read(codec_device, SWRS_SCP_CONTROL, &current)) {
 		return false;
 	}
 	bank = (current & 0x40) ? 0 : 1;
-	if (!codec_bits(WCD_SWR_TX_CLK_RATE, bank ? 0xf0 : 0x0f, (uint8_t)(bank ? rate << 4 : rate))) {
+	if (!codec_is_937x && !codec_bits(WCD_SWR_TX_CLK_RATE, bank ? 0xf0 : 0x0f, (uint8_t)(bank ? rate << 4 : rate))) {
 		return false;
 	}
 	/* swrm_slvdev_datapath_control() */
@@ -1102,7 +1177,7 @@ datapath_on(void)
 		return false;
 	}
 	/* and the codec's rate in the other bank */
-	if (!codec_bits(WCD_SWR_TX_CLK_RATE, bank ? 0x0f : 0xf0, (uint8_t)(bank ? rate : rate << 4))) {
+	if (!codec_is_937x && !codec_bits(WCD_SWR_TX_CLK_RATE, bank ? 0x0f : 0xf0, (uint8_t)(bank ? rate : rate << 4))) {
 		return false;
 	}
 	/* (what the codec's port says it is set to, both banks; its interrupts) */
@@ -1135,6 +1210,18 @@ datapath_on(void)
 static bool
 adc1_on(void)
 {
+	if (codec_is_937x) {
+		/* 937x: no MICB4 test register, and 0x3417/0x3410 are RX_DELAY_CTL /
+		 * DEM_BYPASS_DATA0 there (wcd937x.h), not the 938x TX clock/mode words below. */
+		return codec_bits(WCD_CDC_DIG_CLK_CTL, 0xf0, 0xf0) && codec_bits(WCD_CDC_ANA_CLK_CTL, 0x10, 0x10) &&
+			   codec_bits(WCD_MICB1_TEST_CTL_2, 0x01, 0x01) && codec_bits(WCD_MICB2_TEST_CTL_2, 0x01, 0x01) &&
+			   codec_bits(WCD_MICB3_TEST_CTL_2, 0x01, 0x01) && codec_bits(WCD_ANA_MICB1, 0xc0, (test_bits & 1) ? 0x00 : 0x40) &&
+			   codec_bits(WCD_ANA_TX_CH1, 0x1f, 6) &&
+			   codec_bits(WCD_CDC_ANA_CLK_CTL, 0x08, 0x08) && codec_bits(WCD_CDC_ANA_CLK_CTL, 0x10, 0x10) &&
+			   codec_bits(WCD_CDC_REQ_CTL, 0x02, 0x02) && codec_bits(WCD_CDC_REQ_CTL, 0x01, 0x00) &&
+			   codec_bits(WCD_ANA_TX_CH2, 0x40, 0x40) &&
+			   codec_bits(WCD_CDC_DIG_CLK_CTL, 0x10, 0x10) && codec_bits(WCD_ANA_TX_CH2, 0x40, (test_bits & 2) ? 0x40 : 0x00);
+	}
 	return codec_bits(WCD_CDC_DIG_CLK_CTL, 0xf0, 0xf0) && codec_bits(WCD_CDC_ANA_CLK_CTL, 0x10, 0x10) &&
 	       codec_bits(WCD_CDC_ANA_TX_CLK_CTL, 0x01, 0x01) && codec_bits(WCD_MICB1_TEST_CTL_2, 0x01, 0x01) &&
 	       codec_bits(WCD_MICB2_TEST_CTL_2, 0x01, 0x01) && codec_bits(WCD_MICB3_TEST_CTL_2, 0x01, 0x01) &&
@@ -1334,7 +1421,10 @@ va_mic_off(void)
 #define ASM_TOPOLOGY_NONE                       0x00010c68u
 #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2      0x00010da5u
 #define ASM_SHMEM_4K_POOL                       3
-#define MIC_SESSION                             2               /* (the speakers' is 1) */
+#define MIC_SESSION                             3               /* (sound.c playback is 1, the WSA speaker's is 2;
+	 * ASM sessions run 1..8: mainline q6asm.h MAX_SESSIONS 8, q6asm.c:583 rejects above it.
+	 * The DSP-memory slice and the events-second slot are still the speaker's too, so a
+	 * recording and a playback cannot both run; unshare those when both must) */
 #define MIC_STREAM_PORT                         (MIC_SESSION << 8 | 1)
 #define READ_TOKEN                              0x40000000u     /* | the period */
 #define PCM_CHANNEL_FC                          3
@@ -1476,7 +1566,7 @@ dsp_path_on(void)
 		not_done("the stream, opened for reading", answered, &answer, answer.words[1]);
 		return false;
 	}
-	say("mic: the stream (session 2), opened for reading 16-bit linear PCM, no processing: done\n");
+	say("mic: the stream (session 3), opened for reading 16-bit linear PCM, no processing: done\n");
 	answered = hakios_adsp_apr(APR_SVC_ASM, MIC_STREAM_PORT, 0, ASM_STREAM_CMD_SET_ENCDEC_PARAM, &encoder, sizeof(encoder),
 	    APR_WAIT_MS, &answer);
 	if (!answered || answer.opcode != APR_BASIC_RSP_RESULT || answer.words[1] != 0) {
@@ -1498,7 +1588,7 @@ dsp_path_on(void)
 	route.copp[0] = (uint16_t)mic_copp;
 	say("mic: the device path from port %#x is open: COPP %u (live recording, no processing, 1 channel, 16 bits, 48 kHz)\n",
 	    MIC_PORT, mic_copp);
-	return command("the device path routed to session 2", APR_SVC_ADM, ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), 0,
+	return command("the device path routed to session 3", APR_SVC_ADM, ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), 0,
 	           NULL);
 }
 
@@ -1674,7 +1764,7 @@ listen(bool for_darwin)
 		not_done("the session, run", answered, &answer, answer.words[1]);
 		return false;
 	}
-	say("mic: the session 2, run: done\n");
+	say("mic: the session 3, run: done\n");
 	for (unsigned p = 0; p < MIC_PERIODS; p++) {
 		if (!mic_read(p)) {
 			say("mic: a read could not be sent\n");
