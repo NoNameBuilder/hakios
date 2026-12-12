@@ -5,13 +5,21 @@
  *            version and capability registers read and said. Nothing else:
  *            no card is initialised, no command is sent, no interrupt taken.
  *
+ * sdmmc=2    identification only (below): the SDCC2 clocks on at the
+ *            400 kHz identification rate, the host software-reset, bus
+ *            power on at 3.3 V, then CMD0/CMD8/ACMD41/CMD2/CMD3/CMD9/
+ *            CMD7(/CMD16) and the card's RCA and capacity said. No data
+ *            block is ever transferred.
+ *   ponytail: data transfer and a block layer when an MMC core exists to
+ *   register the card with; the 400 kHz clock is only ever raised less,
+ *   never to a data rate, until then.
+ *
  * Why probe only: there is no MMC/SD core in this tree -- no mmc host API,
  * no block layer under it, nothing for a card init (CMD0/CMD8/ACMD41) to
  * register with. Inventing that core is a second driver, not part of this one.
- *   ponytail: card init, the SDHCI clock divider and bus power (PWRCTL), and
- *   data transfer when an MMC core exists (it is sdhci-msm.c + sdhci.c in
- *   Linux's drivers/mmc/host, on a core this tree has not got); card detect
- *   on the GPIO in sdhci { } when a card driver exists to care.
+ *   ponytail: at sdmmc=1 the card init below is not run; data transfer
+ *   waits for an MMC core (it is sdhci-msm.c + sdhci.c in Linux's
+ *   drivers/mmc/host, on a core this tree has not got).
  *
  * What is turned on, in the order Linux's sdhci-msm probe turns it on
  * (drivers/mmc/host/sdhci-msm.c: core reset, then the iface and core clocks):
@@ -31,8 +39,10 @@
  * sdhci_msm_v5_offset in sdhci-msm.c) plus the standard SDHCI capability and
  * version registers (sdhci.h).
  *
- * Nothing here is done unless sdmmc=1 asks for it, and every failure is said
- * and left there: the boot carries on.
+ * Nothing here is done unless sdmmc=1 (probe) or sdmmc=2 (identification)
+ * asks for it, and every failure is said and left there: the boot carries on.
+ * At sdmmc=2 a failed command halts the sequence and says so; nothing is
+ * reported as identified that was not.
  */
 #include <kern/clock.h>
 #include <libkern/libkern.h>
@@ -46,6 +56,10 @@
 HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 
 #include "mmio.h"
+
+static vm_offset_t tlmm;
+#define HAKIOS_TLMM tlmm
+#include "tlmm.h"				/* gpio_get(): the card-detect pin (sdhci { } cd_gpio) */
 
 /* the standard SDHCI registers (drivers/mmc/host/sdhci.h) */
 #define SDHCI_CAPABILITIES	0x40
@@ -72,6 +86,57 @@ HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 #define CBCR_ENABLE		(1u << 0)
 #define CBCR_OFF		(1u << 31)
 #define GCC_SIZE		0x1f0000	/* gcc-sm7150's reg size (sm7150.dtsi) */
+
+/* the standard SDHCI host registers and fields (drivers/mmc/host/sdhci.h).
+ * Only 32-bit accesses exist in this tree (mmio.h), so the 16-bit command
+ * register is written as the top half of the word at 0x0c (TRANSFER_MODE is
+ * its low half: sdhci.h:37,53), the clock control as the low half of the
+ * word at 0x2c (SDHCI_CLOCK_CONTROL :144, SOFTWARE_RESET byte at 0x2f
+ * :158), and the power byte as bits [15:8] of the word at 0x28
+ * (SDHCI_POWER_CONTROL :124). */
+#define SDHCI_ARGUMENT		0x08
+#define SDHCI_XFER_CMD		0x0c	/* TRANSFER_MODE (low) | COMMAND (high) */
+#define SDHCI_RESPONSE		0x10
+#define SDHCI_PRESENT_STATE	0x24
+#define SDHCI_CMD_INHIBIT	0x00000001u
+#define SDHCI_CARD_PRESENT	0x00010000u
+#define SDHCI_CD_LVL		0x00040000u
+#define SDHCI_HOST_POWER	0x28	/* HOST_CONTROL byte | POWER_CONTROL byte */
+#define SDHCI_POWER_ON		0x01u
+#define SDHCI_POWER_330		0x0eu
+#define SDHCI_CLOCK_RESET	0x2c	/* CLOCK_CONTROL (low) | TIMEOUT/SOFTWARE_RESET bytes */
+#define SDHCI_CLOCK_INT_EN	0x0001u
+#define SDHCI_CLOCK_INT_STABLE	0x0002u
+#define SDHCI_CLOCK_CARD_EN	0x0004u
+#define SDHCI_RESET_ALL_BYTE	(1u << 24)	/* SDHCI_RESET_ALL (0x01) in byte 0x2f */
+#define SDHCI_INT_STATUS	0x30
+#define SDHCI_INT_RESPONSE	0x00000001u
+#define SDHCI_INT_ERROR_MASK	0xffff8000u
+#define SDHCI_INT_NORMAL_MASK	0x00007fffu
+#define SDHCI_CMD_RESP_NONE	0x00u
+#define SDHCI_CMD_RESP_LONG	0x01u
+#define SDHCI_CMD_RESP_SHORT	0x02u
+#define SDHCI_CMD_CRC		0x08u
+#define SDHCI_CMD_INDEX		0x10u
+#define SDHCI_MAKE_CMD(c, f)	((((c) & 0xffu) << 8) | ((f) & 0xffu))
+
+/* the card identification constants (include/linux/mmc/mmc.h, sd.h, host.h;
+ * drivers/mmc/core/sd_ops.c, sd.c) */
+#define SD_CMD0_GO_IDLE		0
+#define SD_CMD2_SEND_CID	2	/* MMC_ALL_SEND_CID, R2 */
+#define SD_CMD3_SEND_RCA	3	/* SD_SEND_RELATIVE_ADDR, R6 */
+#define SD_CMD7_SELECT		7	/* MMC_SELECT_CARD, R1 */
+#define SD_CMD8_SEND_IF_COND	8	/* SD_SEND_IF_COND, R7 */
+#define SD_CMD9_SEND_CSD	9	/* MMC_SEND_CSD, R2 */
+#define SD_CMD16_SET_BLOCKLEN	16	/* MMC_SET_BLOCKLEN, R1 */
+#define SD_CMD41_APP_OP_COND	41	/* SD_APP_OP_COND, R3 */
+#define SD_CMD55_APP_CMD	55	/* MMC_APP_CMD, R1 */
+#define SD_R1_APP_CMD		(1u << 5)
+#define SD_OCR_BUSY		0x80000000u	/* MMC_CARD_BUSY */
+#define SD_OCR_CCS		(1u << 30)
+#define SD_OCR_VOLTAGE_32_34	0x00300000u	/* MMC_VDD_32_33 | MMC_VDD_33_34 (host.h:386-387) */
+#define SD_IF_COND_ARG		0x1aau	/* voltage supplied (bit 8) | check pattern 0xaa (sd_ops.c:229) */
+#define SD_IF_COND_PATTERN	0xaau
 
 /* a branch on, its halt bit clear within 10 ms; the dwc3/adreno idiom */
 static bool
@@ -102,6 +167,350 @@ rcgr_set(vm_offset_t base, uint32_t cmd, uint32_t cfg)
 	return false;
 }
 
+
+/* the SDCC2 apps clock at the 400 kHz identification rate: the freq table's
+ * F(400000, P_BI_TCXO, 12, 1, 4) (gcc_sdcc2_apps_clk_src, gcc-sm7150.c), put
+ * into the RCGR the way clk-rcg2.c puts it (__clk_rcg2_configure_mnd):
+ * M at +8, ~N at +12, ~D at +16, the config (hid_div register value
+ * pre_div*2-1 = 23, source TCXO = 0, dual-edge mode) at +4, then the update.
+ * 19.2 MHz * 2/(23+1) * 1/4 = 400 kHz, inside the cards' 100-400 kHz
+ * identification range; no other table entry is that slow. */
+static bool
+rcgr_set_ident(vm_offset_t base, uint32_t cmd)
+{
+	wr(base + cmd + 8, 1u);			/* M_REG: m = 1 */
+	wr(base + cmd + 12, ~(4u - 1u) & 0xffu);	/* N_REG: ~(n - m) */
+	wr(base + cmd + 16, ~4u & 0xffu);		/* D_REG: ~d, d = n = 4 */
+	wr(base + cmd + 4, 23u | (2u << 12));		/* CFG: hid_div 23, src 0 (TCXO), dual-edge */
+	wr(base + cmd, rd(base + cmd) | 1u);		/* RCG_UPDATE, as rcgr_set() */
+	for (unsigned w = 0; w <= 10000; w += 100) {
+		if (!(rd(base + cmd) & 1u)) {
+			return true;
+		}
+		delay(100);
+	}
+	return false;
+}
+
+/* software reset-all, its bit self-clearing within 100 ms (sdhci_reset(),
+ * drivers/mmc/host/sdhci.c: the bit is in byte 0x2f, the top byte of the
+ * word at 0x2c; reset-all also turns the bus power off) */
+static bool
+sdhc_reset_all(vm_offset_t sdhc)
+{
+	uint32_t word = rd(sdhc + SDHCI_CLOCK_RESET);
+
+	wr(sdhc + SDHCI_CLOCK_RESET, word | SDHCI_RESET_ALL_BYTE);
+	for (unsigned w = 0; w <= 100000; w += 100) {
+		if (!(rd(sdhc + SDHCI_CLOCK_RESET) & SDHCI_RESET_ALL_BYTE)) {
+			return true;
+		}
+		delay(100);
+	}
+	return false;
+}
+
+/* the internal clock on and stable within 150 ms, the card clock enabled
+ * (sdhci_enable_clk(), sdhci.c: INT_EN set, INT_STABLE polled). The MSM
+ * controller takes no SDHCI divider -- the GCC clock is the bus clock
+ * (__sdhci_msm_set_clock(), sdhci-msm.c) -- so the divider stays 0 and the
+ * 400 kHz above is what the card sees. */
+static bool
+sdhc_clock_on(vm_offset_t sdhc)
+{
+	uint32_t word = rd(sdhc + SDHCI_CLOCK_RESET);
+
+	wr(sdhc + SDHCI_CLOCK_RESET, (word & ~0xffffu) | SDHCI_CLOCK_INT_EN);
+	for (unsigned w = 0; w <= 150000; w += 100) {
+		if (rd(sdhc + SDHCI_CLOCK_RESET) & SDHCI_CLOCK_INT_STABLE) {
+			word = rd(sdhc + SDHCI_CLOCK_RESET);
+			wr(sdhc + SDHCI_CLOCK_RESET, word | SDHCI_CLOCK_CARD_EN);
+			return true;
+		}
+		delay(100);
+	}
+	return false;
+}
+
+/* bus power at 3.3 V on, the POWER_CONTROL byte of the word at 0x28
+ * (SDHCI_POWER_330 | SDHCI_POWER_ON, as sdhci_set_power_noreg() writes it,
+ * sdhci.c -- the MSM ops set_power is that function) */
+static void
+sdhc_power(vm_offset_t sdhc, bool on)
+{
+	uint32_t word = rd(sdhc + SDHCI_HOST_POWER);
+
+	if (on) {
+		wr(sdhc + SDHCI_HOST_POWER,
+		   (word & ~0xff00u) | ((SDHCI_POWER_330 | SDHCI_POWER_ON) << 8));
+	} else {
+		wr(sdhc + SDHCI_HOST_POWER, word & ~0xff00u);
+	}
+}
+
+/* one command, no data: wait out CMD_INHIBIT, clear the status, send the
+ * argument and the command word (transfer mode 0), then poll the normal and
+ * error status bits for 100 ms (sdhci_send_command()'s register sequence,
+ * sdhci.c; the response-type flags are that function's MMC_RSP_* mapping:
+ * R1/R6/R7 = short+CRC+index, R2 = long+CRC, R3 = short, none = none --
+ * include/linux/mmc/core.h:58-66). On a 136-bit response resp[] is filled
+ * the way sdhci_read_rsp_136() fills it (words reversed, CRC shift); else
+ * resp[0] is the 32-bit response. False on error bits or timeout; the
+ * caller halts and says so. */
+static bool
+sdhc_cmd(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint32_t flags,
+	 uint32_t resp[4])
+{
+	uint32_t status;
+	unsigned w;
+
+	for (w = 0; w <= 100000; w += 100) {
+		if (!(rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_CMD_INHIBIT)) {
+			break;
+		}
+		delay(100);
+	}
+	if (w > 100000) {
+		return false;
+	}
+	wr(sdhc + SDHCI_INT_STATUS, SDHCI_INT_NORMAL_MASK | SDHCI_INT_ERROR_MASK);
+	wr(sdhc + SDHCI_ARGUMENT, arg);
+	wr(sdhc + SDHCI_XFER_CMD, SDHCI_MAKE_CMD(opcode, flags) << 16);
+	for (w = 0; w <= 100000; w += 100) {
+		status = rd(sdhc + SDHCI_INT_STATUS);
+		if (status & SDHCI_INT_ERROR_MASK) {
+			return false;
+		}
+		if (status & SDHCI_INT_RESPONSE) {
+			break;
+		}
+		delay(100);
+	}
+	if (w > 100000) {
+		return false;
+	}
+	resp[0] = resp[1] = resp[2] = resp[3] = 0;
+	if ((flags & 3u) == SDHCI_CMD_RESP_LONG) {
+		for (unsigned i = 0; i < 4; i++) {
+			resp[i] = rd(sdhc + SDHCI_RESPONSE + (3u - i) * 4u);
+		}
+		for (unsigned i = 0; i < 4; i++) {	/* CRC stripped, as upstream */
+			resp[i] <<= 8;
+			if (i != 3) {
+				resp[i] |= resp[i + 1] >> 24;
+			}
+		}
+	} else if ((flags & 3u) != SDHCI_CMD_RESP_NONE) {
+		resp[0] = rd(sdhc + SDHCI_RESPONSE);
+	}
+	return true;
+}
+
+/* bits [start+len-1:start] of a 136-bit response the way mmc.c's
+ * unstuff_bits() reads resp[] (resp[0] is the most significant word) */
+static uint32_t
+sd_unstuff(const uint32_t resp[4], unsigned start, unsigned len)
+{
+	uint32_t value = 0;
+
+	for (unsigned b = start + len; b > start; b--) {
+		unsigned from_msb = 127u - (b - 1u);
+
+		value = (value << 1) | ((resp[from_msb / 32u] >> (31u - (from_msb % 32u))) & 1u);
+	}
+	return value;
+}
+
+/* the failure exit for a command: say the halt and the status, power off */
+static void
+sdhc_halt(vm_offset_t sdhc, const char *what, uint32_t status)
+{
+	say("sdmmc: halt: %s (INT_STATUS %#x): identification stopped\n", what, status);
+	sdhc_power(sdhc, false);
+}
+
+
+/* sdmmc=2: identify the card, and stop there. The sequence is the SD
+ * attach's in drivers/mmc/core/sd.c and sd_ops.c (mmc_go_idle,
+ * mmc_send_if_cond, mmc_send_app_op_cond, mmc_send_cid,
+ * mmc_send_relative_addr, mmc_sd_get_csd, mmc_select_card) with the
+ * register work of sdhci_send_command(). Data transfer is the deferred
+ * ponytail in the header. */
+static void
+sdhci_card_init(const struct hakios_board *board)
+{
+	vm_offset_t gcc, sdhc;
+	uint32_t size, resp[4], ocr_arg, rca = 0, sectors = 0, csd_struct;
+	bool sd2 = false, ccs = false, inserted;
+
+	if (board->clocks.gcc == 0 || board->sdhci.gcc_sdcc2_ahb_cbcr == 0 ||
+	    board->sdhci.gcc_sdcc2_apps_cbcr == 0 || board->sdhci.gcc_sdcc2_apps_src == 0) {
+		say("sdmmc: disabled: the SoC file's sdhci { } does not describe the GCC SDCC2 clocks\n");
+		return;
+	}
+	gcc = ml_io_map(board->clocks.gcc, GCC_SIZE);
+	if (gcc == 0) {
+		say("sdmmc: the clock controller could not be mapped\n");
+		return;
+	}
+	size = board->sdhci.sdhc2_size != 0 ? board->sdhci.sdhc2_size : 0x1000;
+	sdhc = ml_io_map(board->sdhci.sdhc2, size);
+	if (sdhc == 0) {
+		say("sdmmc: the SDCC2 host could not be mapped\n");
+		return;
+	}
+	/* the apps (core) clock at the identification rate, then both branches
+	 * on (the probe's sequence, at 400 kHz instead of 19.2 MHz) */
+	if (!rcgr_set_ident(gcc, board->sdhci.gcc_sdcc2_apps_src)) {
+		say("sdmmc: the SDCC2 identification clock did not take\n");
+		return;
+	}
+	if (!cbcr_on(gcc, board->sdhci.gcc_sdcc2_ahb_cbcr) ||
+	    !cbcr_on(gcc, board->sdhci.gcc_sdcc2_apps_cbcr)) {
+		say("sdmmc: a SDCC2 clock stays off\n");
+		return;
+	}
+	if (!sdhc_reset_all(sdhc)) {
+		say("sdmmc: halt: the host software reset never completed\n");
+		return;
+	}
+	if (!sdhc_clock_on(sdhc)) {
+		say("sdmmc: halt: the host internal clock never stabilised\n");
+		return;
+	}
+	sdhc_power(sdhc, true);
+	delay(10000);	/* 10 ms for the rail (mmc_power_up()'s settling) */
+
+	/* card detect: the TLMM pin sdhci { } names (GPIO_ACTIVE_HIGH, the A71
+	 * dts), read as left configured; without the pins block, the host's
+	 * own present/level bits. Low either way: said, and skipped. */
+	inserted = false;
+	if (board->pins.tlmm != 0 && board->sdhci.cd_gpio != 0) {
+		tlmm = ml_io_map(board->pins.tlmm, TLMM_SIZE);
+		if (tlmm != 0) {
+			inserted = gpio_get(board->sdhci.cd_gpio);
+		} else {
+			inserted = (rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_CARD_PRESENT) != 0 &&
+				   (rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_CD_LVL) != 0;
+		}
+	} else {
+		inserted = (rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_CARD_PRESENT) != 0 &&
+			   (rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_CD_LVL) != 0;
+	}
+	if (!inserted) {
+		say("sdmmc: no card (card detect low): identification skipped\n");
+		sdhc_power(sdhc, false);
+		return;
+	}
+
+	/* CMD0: go to idle, no response (mmc_go_idle()) */
+	if (!sdhc_cmd(sdhc, SD_CMD0_GO_IDLE, 0, SDHCI_CMD_RESP_NONE, resp)) {
+		sdhc_halt(sdhc, "CMD0 (go idle) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	delay(2000);
+
+	/* CMD8: the voltage/pattern echo (mmc_send_if_cond()). A failure or a
+	 * wrong pattern is the SD 1.x card's answer, not a halt: the card is
+	 * then treated as pre-SD2 and ACMD41 goes out without CCS (sd.c). */
+	sd2 = sdhc_cmd(sdhc, SD_CMD8_SEND_IF_COND, SD_IF_COND_ARG,
+		       SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, resp) &&
+	      (resp[0] & 0xffu) == SD_IF_COND_PATTERN;
+	if (!sd2) {
+		say("sdmmc: CMD8: no SD2.0 echo (SD 1.x card assumed)\n");
+	}
+	ccs = sd2;	/* SD_OCR_CCS is set iff CMD8 answered (sd.c: ocr |= SD_OCR_CCS) */
+
+	/* ACMD41: each attempt is CMD55 then ACMD41, busy polled for 2 s at a
+	 * 10 ms period (mmc_send_app_op_cond() + mmc_wait_for_app_cmd());
+	 * CMD55 must answer with the application-command bit set. */
+	ocr_arg = SD_OCR_VOLTAGE_32_34 | (ccs ? SD_OCR_CCS : 0);
+	for (unsigned tries = 0; ; tries++) {
+		if (!sdhc_cmd(sdhc, SD_CMD55_APP_CMD, 0,
+			      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, resp) ||
+		    (resp[0] & SD_R1_APP_CMD) == 0) {
+			sdhc_halt(sdhc, "CMD55: not an SD card (no APP_CMD in the reply)",
+				  rd(sdhc + SDHCI_INT_STATUS));
+			return;
+		}
+		if (!sdhc_cmd(sdhc, SD_CMD41_APP_OP_COND, ocr_arg,
+			      SDHCI_CMD_RESP_SHORT, resp)) {
+			sdhc_halt(sdhc, "ACMD41 failed", rd(sdhc + SDHCI_INT_STATUS));
+			return;
+		}
+		if (resp[0] & SD_OCR_BUSY) {
+			break;
+		}
+		if (tries >= 200) {
+			sdhc_halt(sdhc, "ACMD41: the card never left busy (2 s)",
+				  rd(sdhc + SDHCI_INT_STATUS));
+			return;
+		}
+		delay(10000);
+	}
+	ccs = (resp[0] & SD_OCR_CCS) != 0;	/* the card's own capacity status */
+
+	/* CMD2: the CID, all cards, said raw (mmc_send_cid()) */
+	if (!sdhc_cmd(sdhc, SD_CMD2_SEND_CID, 0,
+		      SDHCI_CMD_RESP_LONG | SDHCI_CMD_CRC, resp)) {
+		sdhc_halt(sdhc, "CMD2 (CID) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	say("sdmmc: CID %#08x %#08x %#08x %#08x\n", resp[0], resp[1], resp[2], resp[3]);
+
+	/* CMD3: the card publishes its relative address (mmc_send_relative_addr()) */
+	if (!sdhc_cmd(sdhc, SD_CMD3_SEND_RCA, 0,
+		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, resp)) {
+		sdhc_halt(sdhc, "CMD3 (RCA) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	rca = resp[0] >> 16;
+
+	/* CMD9: the CSD, and its capacity in 512-byte sectors with
+	 * mmc_decode_csd()'s arithmetic (sd.c): v1 (SDSC) from C_SIZE and
+	 * C_SIZE_MULT, v2 (SDHC/SDUC) from C_SIZE alone, block addressed */
+	if (!sdhc_cmd(sdhc, SD_CMD9_SEND_CSD, rca << 16,
+		      SDHCI_CMD_RESP_LONG | SDHCI_CMD_CRC, resp)) {
+		sdhc_halt(sdhc, "CMD9 (CSD) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	csd_struct = sd_unstuff(resp, 126, 2);
+	if (csd_struct == 0) {
+		uint32_t m = sd_unstuff(resp, 62, 12);
+		uint32_t e = sd_unstuff(resp, 47, 3);
+
+		sectors = (1u + m) << (e + 2u);
+	} else if (csd_struct == 1) {
+		sectors = (1u + sd_unstuff(resp, 48, 22)) << 10;
+	} else if (csd_struct == 2) {
+		sectors = (1u + sd_unstuff(resp, 48, 28)) << 10;
+	} else {
+		sdhc_halt(sdhc, "CMD9: unknown CSD structure", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+
+	/* CMD7: select the card (mmc_select_card()) */
+	if (!sdhc_cmd(sdhc, SD_CMD7_SELECT, rca << 16,
+		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, resp)) {
+		sdhc_halt(sdhc, "CMD7 (select) failed", rd(sdhc + SDHCI_INT_STATUS));
+		return;
+	}
+	/* CMD16: 512-byte blocks, only a byte-addressed card is told to
+	 * (mmc_set_blocklen() returns at once for a block-addressed one) */
+	if (!ccs) {
+		if (!sdhc_cmd(sdhc, SD_CMD16_SET_BLOCKLEN, 512,
+			      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, resp)) {
+			sdhc_halt(sdhc, "CMD16 (block length 512) failed",
+				  rd(sdhc + SDHCI_INT_STATUS));
+			return;
+		}
+	}
+	say("sdmmc: card identified: RCA %#x, CSD structure %u (%s), %u sectors (%u MiB)%s\n",
+	    rca, csd_struct, csd_struct == 0 ? "SDSC, byte addressed" : "SDHC/SDUC, block addressed",
+	    sectors, sectors >> 11, ccs ? "" : ", block length set to 512");
+	say("sdmmc: identification done: no data block transferred (no MMC core in this tree yet)\n");
+}
+
 void
 hakios_sdhci_init(void)
 {
@@ -116,6 +525,10 @@ hakios_sdhci_init(void)
 	board = hakios_board();
 	if (board == NULL || board->sdhci.sdhc2 == 0) {
 		say("sdmmc: disabled: the SoC file does not say where the SDCC2 host is (sdhci { })\n");
+		return;
+	}
+	if (asked >= 2) {
+		sdhci_card_init(board);
 		return;
 	}
 	if (board->clocks.gcc == 0 || board->sdhci.gcc_sdcc2_ahb_cbcr == 0 ||
