@@ -39,6 +39,11 @@ p.add_argument('--var-store', required=True, help='static var_store binary (smal
 p.add_argument('--var-skel', required=True,
                help='/private/var template for init (small image /etc/var.skel); '
                     'hakios darwin/tools/mkvarskel.py output over the iOS 16.5 rootfs listing')
+p.add_argument('--var-apfs-template', default=None,
+               help='empty Data-volume template for init (small image /etc/var-apfs.tmpl); '
+                    'hakios tools/apfs/mkvarapfs.py output (HKVAPFS1). Optional, like '
+                    '--darwin-jobs-dir: without it the var_apfs=1 first-boot format has no '
+                    'template and init falls back to ramfs on /private/var')
 p.add_argument('--darwin-jobs-dir', default=None,
                help='dir with the stock Darwin LaunchDaemons plists (com.apple.<label>.plist, '
                     'extracted from the os image); the DARWIN_JOBS set below is copied into '
@@ -130,6 +135,16 @@ open(os.path.join(small_tree, 'etc/rc.jobs'), 'w').write(
     "/sbin/mount\n/bin/df\n/bin/ps -A\n")
 open(os.path.join(small_tree, 'etc/motd'), 'w').write("Darwin with iOS 16.5 (20F66) user space, HakiOS\n")
 shutil.copy(a.var_skel, os.path.join(small_tree, 'etc/var.skel'))
+if a.var_apfs_template:
+    # init re-checks this header (init.c var_apfs_format: HKVAPFS1, version 1, 4096);
+    # fail here, at pack time, instead of silently falling back to ramfs on the phone
+    with open(a.var_apfs_template, 'rb') as f:
+        head = f.read(16)
+    if len(head) < 16 or head[:8] != b'HKVAPFS1' or int.from_bytes(head[8:12], 'little') != 1 \
+            or int.from_bytes(head[12:16], 'little') != 4096:
+        sys.exit(f'not an HKVAPFS1 var-apfs template: {a.var_apfs_template} '
+                 '(make one with hakios tools/apfs/mkvarapfs.py)')
+    shutil.copy(a.var_apfs_template, os.path.join(small_tree, 'etc/var-apfs.tmpl'))
 # 300000 bytes, byte i = (i*31 + (i>>8)) & 0xff -- same formula as
 # hakios userland/build.sh and init's pattern(); init verifies every byte.
 open(os.path.join(small_tree, 'share/pattern.bin'), 'wb').write(

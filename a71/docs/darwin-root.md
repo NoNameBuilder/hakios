@@ -273,6 +273,17 @@ token yet), and `/etc/var-apfs.tmpl` in the live root for a fresh var slice (the
 flash root and the ramdisk images do not carry it; `tools/apfs/mkvarapfs.py` makes it
 host-side). Until those land, `/private/var` falls back to ramfs.
 
+The flash Data volume rides the same gate: packing with `repack-userdata.py --var-apfs`
+appends `var_apfs=1 ufs_write=1` next to `root_apfs=ufs_darwin` (it refuses without
+`root_apfs=` in `--append`, and without the flag the cmdline is unchanged), and
+`mk-ramdisk-userdata.py --var-apfs-template FILE` puts the empty-Data template
+(`tools/apfs/mkvarapfs.py` output) at `/etc/var-apfs.tmpl` in the small image stage0
+mounts. With both, stage0 mounts `/dev/ufs_darwin_var` read-write on `/private/var`
+(instead of ramfs) and writes the template into the var slice on first boot when no
+container is there yet; `var_apfs=format` (rewrites it over an existing container) is
+never emitted by the packing scripts. Without the template the token alone still
+falls back to ramfs, fail-closed.
+
 Both build pieces for this path now exist on the host (2026-12-08, not yet run on the phone):
 
 1. The payload ramdisk is a Boot volume whose `/sbin/launchd` is `stage0`, with the small image

@@ -14,6 +14,12 @@ p.add_argument('--payload', required=True, help='input .payload file')
 p.add_argument('--out', required=True, help='output .payload file')
 p.add_argument('--ramdisk', required=True, help='APFS ramdisk to put in the ramdisk entry')
 p.add_argument('--append', default='', help='boot arguments appended to the cmdline entry')
+p.add_argument('--var-apfs', action='store_true',
+               help='flash-root boots only: also append var_apfs=1 ufs_write=1, so stage0 '
+                    'mounts /dev/ufs_darwin_var read-write on /private/var (init.c '
+                    'mount_var_apfs; the template comes from mk-ramdisk-userdata.py '
+                    '--var-apfs-template). Requires root_apfs= in --append; without this '
+                    'flag the cmdline is byte-identical to before')
 p.add_argument('--loader', default=None, help='replace the loader.efi entry with this file')
 p.add_argument('--allow-placeholder-loader', action='store_true',
                help='pack a placeholder-identity loader anyway (a publishable payload: publish takes only those)')
@@ -25,6 +31,11 @@ hakios = a.hakios_root or os.path.normpath(os.path.join(here, '..', '..', '..', 
 spec = importlib.util.spec_from_file_location('img', os.path.join(hakios, 'tools/image.py'))
 img = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(img)
+
+if a.var_apfs:
+    if not any(t.startswith('root_apfs=') for t in a.append.split()):
+        sys.exit('repack-userdata: --var-apfs needs root_apfs= in --append (flash-root boots only)')
+    a.append = a.append.strip() + ' var_apfs=1 ufs_write=1'
 
 entries = img.payload_entries(open(a.payload, 'rb').read())
 loader = open(a.loader, 'rb').read() if a.loader else dict(entries).get('loader.efi', b'')
