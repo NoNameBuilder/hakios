@@ -3218,6 +3218,42 @@ chan_vcf_ok(unsigned center, unsigned bw)
 	return (center - bw / 2 - 5945) % bw == 0;
 }
 
+/* Usable local-cap half, computed-only: cfg80211_chandef_usable
+ * (chan.c:1133) width-switch checks on LOCAL sband caps;
+ * per-subchan flags loop (chan.c:1296) NOT modeled (see
+ * vdev_chan_cand header). ath10k constructions: ht_supported
+ * iff WMI_HT_CAP_ENABLED (mac.c:4955), SUP_WIDTH_20_40 always
+ * set and 40MHZ_INTOLERANT never set (mac.c:4962, grep 0 in
+ * mac.c) so cap40==cap20; vht_supported=1 whenever the 5GHz
+ * band was set up (mac.c:4901,5024: phy 11A); 160 needs supp
+ * mask exactly 160 or 160+80p80 (chan.c:1248; ext disjunct
+ * dead, ext_nss_cap=0); 80+80 needs disjuncts 1-2
+ * (chan.c:1222). Bits: 1=20 2=40 4=80 8=160 16=80+80. */
+static unsigned
+usable_cap_bits(void)
+{
+	unsigned ht = (htc_ctx.fw_ht_cap & 0x0001) != 0;
+	unsigned vht = (htc_ctx.phy_capab & 0x0001) != 0;
+	unsigned supp = htc_ctx.fw_vht_cap & 0x0000000c;
+	unsigned bits = 0;
+
+	if (ht) {
+		bits |= 1 | 2;
+	}
+	if (vht) {
+		bits |= 4;
+		if (supp == 0x04 || supp == 0x08) {
+			bits |= 8;
+		}
+		if ((htc_ctx.fw_vht_cap & 0x00000008) != 0 ||
+		    ((htc_ctx.fw_vht_cap & 0x00000004) != 0 &&
+		     (htc_ctx.fw_vht_cap & 0xc0000000) != 0)) {
+			bits |= 16;
+		}
+	}
+	return bits;
+}
+
 /* Vdev channel candidate, computed-only (start bytes unchanged).
  * Follows mac80211 ieee80211_determine_ap_chan (mlme.c:151) +
  * ieee80211_chandef_ht_oper (util.c:2907: sec-offset bits0-1 only,
@@ -3260,6 +3296,7 @@ chan_vcf_ok(unsigned center, unsigned bw)
  * ext_nss_cap=0 constant for WCN3990: hw_params entry
  * has no vht160 fields (core.c:714), tx_highest stays
  * 0 (mac.c:4940), so usable supp disjunct 3 is dead.
+ * Local-cap half modeled as token (usable_cap_bits).
  * bcf1/bcf2 units: MHz. */
 static void
 vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
@@ -3494,6 +3531,7 @@ wmi_vdev_create_start(void)
 		vdev_chan_cand(&cmode, &bcf1, &bcf2);
 		say("wifi: vdev chan cand mode %u bcf1 %u bcf2 %u\n",
 			cmode, bcf1, bcf2);
+		say("wifi: usable cap %u\n", usable_cap_bits());
 	}
 	return NULL;
 }
