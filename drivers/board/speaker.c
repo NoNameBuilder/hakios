@@ -1608,14 +1608,14 @@ wsa_clocks_off(void)
  * blocks are not its own: LPASS_HW_MACRO/DCODEC (blocks 3 and 4, q6afe.h) are the LPASS core's,
  * shared by every macro, and sound=2 already holds them, so this asks only for the two clocks, on
  * top. (Mainline's sm7150.dtsi lists the TX ids for rxmacro too, the same list it lists for
- * wsamacro; downstream's separate rx clocks are what is followed here, and the profile has no
- * afe-clock fields of its own for RX: ponytail, add them with the profile when a board says
- * otherwise. The fifth dtsi clock, fsgen from the VA macro, mic.c does not vote either.)
+ * wsamacro; downstream's separate rx clocks are what is followed here, and the profile may say
+ * its own (lpass afe-clk-rx-core/afe-clk-rx-npl, 0 keeping 0x30e/0x30f below). The fifth dtsi
+ * clock, fsgen from the VA macro, mic.c does not vote either.)
  * Only called with sound=2's votes held (wsa_thread), so a refused clock here stops sound=3 short
  * without undoing sound=2. */
 
-#define WSA_CLOCK_RX_CORE               0x30e   /* Q6AFE_LPASS_CLK_ID_RX_CORE_MCLK */
-#define WSA_CLOCK_RX_NPL                0x30f   /* Q6AFE_LPASS_CLK_ID_RX_CORE_NPL_MCLK */
+#define WSA_CLOCK_RX_CORE       (hakios_board()->lpass.afe_clk_rx_core ? hakios_board()->lpass.afe_clk_rx_core : 0x30e)
+#define WSA_CLOCK_RX_NPL        (hakios_board()->lpass.afe_clk_rx_npl ? hakios_board()->lpass.afe_clk_rx_npl : 0x30f)
 
 static bool wsa_rx_core_clock, wsa_rx_npl_clock;
 
