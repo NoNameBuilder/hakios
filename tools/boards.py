@@ -513,6 +513,11 @@ def check_table(where, table, schema, problems):
         elif isinstance(kind, tuple):
             if value not in kind:
                 problems.add(where, f'{key} = {value!r}: one of {", ".join(kind)}')
+        elif isinstance(kind, list) and kind and isinstance(kind[0], list):
+            if not isinstance(value, list) or any(not isinstance(v, list) or any(type(x) is not kind[0][0] for x in v) for v in value):
+                problems.add(where, f'{key}: a list of lists of {kind[0][0].__name__}')
+            elif kind[0][0] is int and any(not 0 <= x <= 0xffffffff for v in value for x in v):
+                problems.add(where, f'{key}: values of 32 bits')
         elif isinstance(kind, list):
             if not isinstance(value, list) or any(type(v) is not kind[0] for v in value):
                 problems.add(where, f'{key}: a list of {kind[0].__name__}')
@@ -636,14 +641,15 @@ def load_soc(path, problems):
         names = rpmh.get('fallback_names') if isinstance(rpmh.get('fallback_names'), list) else []
         addrs = rpmh.get('fallback_addrs') if isinstance(rpmh.get('fallback_addrs'), list) else []
         levels = rpmh.get('fallback_levels') if isinstance(rpmh.get('fallback_levels'), list) else None
-        if len(names) != len(addrs) or not names or len(names) > 12 or len(set(names)) != len(names) or \
+        if len(names) != len(addrs) or not names or len(names) > 16 or len(set(names)) != len(names) or \
                 any(not re.fullmatch(r'[A-Za-z0-9.]{1,7}', name) for name in names) or any(not addr for addr in addrs) or \
                 (levels is not None and (len(levels) != len(names) or
-                 any(not isinstance(row, list) or len(row) > 16 or any(not 0 <= lv <= 0xffff for lv in row) for row in levels))):
-            problems.add(f'{shown(path)} [rpmh]', 'fallback-names and fallback-addrs go together, paired, one to twelve: '
+                 any(not isinstance(row, list) or len(row) > 16 or any(not 0 <= lv <= 0xffff for lv in row) or
+                     any(row[i] >= row[i + 1] for i in range(len(row) - 1)) for row in levels))):
+            problems.add(f'{shown(path)} [rpmh]', 'fallback-names and fallback-addrs go together, paired, one to sixteen: '
                          'different command-database resource names ("ldoa9") and the RPMh address each is asked at, '
                          'for while cmd-db itself is 0; fallback-levels, if given, is one list of at most sixteen '
-                         'levels per name, in the same order (a rail\'s levels, "gfx.lvl"; an empty list: address only)')
+                         'increasing levels per name, in the same order (a rail\'s levels, "gfx.lvl"; an empty list: address only)')
     camera = data.get('camera')
     if isinstance(camera, dict) and all(isinstance(camera.get(key), list) for key in CAMCC_LISTS):
         mclks, phys = [len(camera[key]) for key in CAMCC_LISTS[:2]], [len(camera[key]) for key in CAMCC_LISTS[2:]]

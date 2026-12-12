@@ -89,6 +89,7 @@ enum {
 enum {
 	HAKIOS_SUPPLY_NONE = 0,                 /* not switched: always on, or not there */
 	HAKIOS_SUPPLY_LDO  = 1,                 /* "ldoN MVmV": a regulator of the sensors' PMIC (a PM8008's LDO1 to LDO7), at a set point */
+	HAKIOS_SUPPLY_S2MPB03 = 3,              /* "s2mN MVmV": LDO N of the sensors' S2MPB03, at a fixed set point (board/s2mpb03.c) */
 	HAKIOS_SUPPLY_GPIO = 2,                 /* "gpioN MVmV USus": a fixed regulator that a pin of the SoC switches */
 };
 
@@ -239,12 +240,13 @@ struct hakios_board {
 		uint32_t rsc, tcs_offset;       /* the application processor's "drv-2"; where its slot sets begin */
 		/* ponytail: board-data addresses for named resources, asked only while cmd_db == 0 (no blob
 		 * base harvested); a NULL name is an empty slot. Blob first when its base is known. */
-		const char *fallback_name[12];
-		uint32_t fallback_addr[12];
+		const char *fallback_name[16];
+		uint32_t fallback_addr[16];
 		/* per-slot level lists for rail resources (gfx.lvl/cx.lvl/mx.lvl), from the same
-		 * command-database data; 0 count: address only (the regulator fallback above) */
-		uint16_t fallback_levels[12][16];
-		uint8_t fallback_level_count[12];
+		 * command-database data; 0 count: address only (the regulator fallback above).
+		 * ponytail: 16 slots; raise here and in tools/boards.py together when a board outgrows it. */
+		uint16_t fallback_levels[16][16];
+		uint8_t fallback_level_count[16];
 	} rpmh;
 
 	/* the keys on the PMICs (board: buttons { }); a peripheral is slave << 8 | the high byte of its registers */

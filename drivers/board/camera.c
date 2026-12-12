@@ -119,6 +119,7 @@ give_up(const char *why)
 static vm_offset_t tlmm;
 #define HAKIOS_TLMM             tlmm
 #include "tlmm.h"                    /* a pin's two registers, and the four things done with them */
+#include "s2mpb03.h"            /* a sensor supply of the S2MPB03 kind (board/s2mpb03.c) */
 
 /*
  * The sensors come from the board (camera { } and its sensor@N { } in board.dts): where each is wired
@@ -1188,6 +1189,9 @@ supply_on(const struct hakios_camera_supply *s)
 	if (s->kind == HAKIOS_SUPPLY_LDO) {
 		return ldo_on(s->ldo, s->mv);
 	}
+	if (s->kind == HAKIOS_SUPPLY_S2MPB03) {   /* the A71's sensor PMIC (board/s2mpb03.c) */
+		return hakios_s2mpb03_ldo_on(s->ldo, s->mv);
+	}
 	if (s->kind == HAKIOS_SUPPLY_GPIO) {
 		unsigned which = supply_gpio(s);
 
@@ -1217,6 +1221,8 @@ supply_off(const struct hakios_camera_supply *s)
 {
 	if (s->kind == HAKIOS_SUPPLY_LDO) {
 		ldo_off(s->ldo);
+	} else if (s->kind == HAKIOS_SUPPLY_S2MPB03) {
+		hakios_s2mpb03_ldo_off(s->ldo);
 	} else if (s->kind == HAKIOS_SUPPLY_GPIO && supply_gpio_switched[supply_gpio(s)]) {
 		unsigned which = supply_gpio(s);
 

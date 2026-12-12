@@ -101,6 +101,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/board/fts.c	standard
 +bsd/dev/board/ft5x06.c	standard
 +bsd/dev/board/regulator.c	standard
++bsd/dev/board/s2mpb03.c	standard
 +bsd/dev/board/sec_ts.c	standard
 +bsd/dev/board/cputop.c	standard
 +bsd/dev/board/buttons.c	standard
