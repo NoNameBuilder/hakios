@@ -60,6 +60,7 @@
 #include "board.h"
 #include "log.h"
 #include "sdhci.h"				/* hakios_sdhci_read_sectors(): the MSC backing store */
+extern uint32_t loader_log_drain(char *dst, uint32_t maxlen);   /* osfmk/arm64/loader_return.c */
 #include <kern/locks.h>
 #include <miscfs/devfs/devfs.h>   /* devfs_make_node (board/hid.c) */
 #include <sys/conf.h>             /* struct cdevsw, eno_* */
@@ -196,10 +197,12 @@ static bool g_msc_ignore;
 static uint8_t g_msc_opcode, g_msc_status, g_sense_key, g_sense_asc, g_sense_ascq;
 static uint32_t g_msc_tag, g_msc_xfer, g_msc_done, g_msc_chunk, g_msc_lba, g_msc_left;
 
-enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE };
+enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE, MSC_WRITE_OUT };
 
 /* gadget mode: 2 = MSC (BOT FSM above), 3 = CDC-ACM (below); bit set at init */
 static int g_usb_mode = 2;
+static int32_t g_acm_console;           /* acm_console=1: mirror the kernel log to the TX ring */
+static uint32_t g_acm_console_dropped;
 #define ACM_TRB_NOTIFY              5               /* EP0 0/1, bulk 2/3/4 (MSC slots, reused) */
 #define ACM_RX_OFF                  0xe00           /* page tail halves: TX bounce 0xc00, RX 0xe00 */
 #define ACM_RING                    2048u
@@ -602,6 +605,50 @@ msc_read_next(void)
 	}
 }
 
+
+/* next WRITE(10) block expected on EP2OUT through the bounce buffer, or
+ * the CSW when no blocks are left to receive (the msc_read_next mirror,
+ * direction reversed; the per-sector loop below is what lands it) */
+static void
+msc_write_next(void)
+{
+	uint32_t chunk;
+
+	if (g_msc_left == 0 || g_msc_done >= g_msc_xfer) {
+		msc_send_csw();
+		return;
+	}
+	chunk = 512;
+	if (g_msc_xfer - g_msc_done < chunk) {
+		chunk = g_msc_xfer - g_msc_done;
+	}
+	g_msc_chunk = chunk;
+	g_msc_state = MSC_WRITE_OUT;
+	if (!msc_start(4, MSC_TRB_OUT, g_msc_data_phys, chunk)) {
+		say("usb: msc: the data TRB did not start\n");
+		g_msc_status = 1;
+		msc_send_csw();
+	}
+}
+
+/* one more discard chunk of an OUT phase being swallowed (512 at a time,
+ * so a mid-WRITE failure can drain what is left of a long transfer) */
+static void
+msc_discard_next(void)
+{
+	uint32_t chunk = 512;
+
+	if (g_msc_xfer - g_msc_done < chunk) {
+		chunk = g_msc_xfer - g_msc_done;
+	}
+	g_msc_chunk = chunk;
+	g_msc_state = MSC_DATA_OUT;
+	if (!msc_start(4, MSC_TRB_OUT, g_msc_data_phys, chunk)) {
+		say("usb: msc: the discard TRB did not start\n");
+		msc_send_csw();
+	}
+}
+
 /* an OUT data phase nobody wants (unknown opcode): swallowed, then the CSW */
 static void
 msc_discard_out(void)
@@ -708,6 +755,41 @@ msc_handle_cbw(void)
 			msc_read_next();
 		}
 		break;
+	case 0x2a:                            /* WRITE(10): LBA at cdb[2..5], blocks at cdb[7..8] */
+		g_msc_lba = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) |
+		    ((uint32_t)cdb[4] << 8) | cdb[5];
+		g_msc_left = ((uint32_t)cdb[7] << 8) | cdb[8];
+		if (g_msc_cbw[12] & 0x80) {         /* flags bit 7: CBW claims IN, WRITE(10) is OUT */
+			say("usb: msc: WRITE(10) with IN direction flag: CSW fail\n");
+			g_msc_status = 1;
+			g_sense_key = 0x05;
+			g_sense_asc = 0x24;
+			g_sense_ascq = 0x00;
+			msc_send_csw();
+		} else if (g_msc_xfer == 0 || g_msc_left == 0) {
+			say("usb: msc: WRITE(10) zero blocks/length (blocks %u len %u)\n",
+			    g_msc_left, g_msc_xfer);
+			msc_send_csw();
+		} else if ((uint64_t)g_msc_lba + g_msc_left > hakios_sdhci_sector_count()) {
+			/* fsg checks the same bound per buffer (f_mass_storage.c:815-824,
+			 * SS_LOGICAL_BLOCK_ADDRESS_OUT_OF_RANGE): never write past the
+			 * identified card -- swallow the OUT phase, CSW fail */
+			say("usb: msc: WRITE(10) lba %u blocks %u past card end (%u sectors): refused\n",
+			    g_msc_lba, g_msc_left, hakios_sdhci_sector_count());
+			g_msc_status = 1;
+			g_sense_key = 0x05;
+			g_sense_asc = 0x21;
+			g_sense_ascq = 0x00;
+			msc_discard_out();
+		} else {
+			if (g_msc_xfer != (uint64_t)g_msc_left * 512) {
+				say("usb: msc: WRITE(10) length mismatch (len %u, blocks %u): "
+				    "only complete received sectors are written\n",
+				    g_msc_xfer, g_msc_left);
+			}
+			msc_write_next();
+		}
+		break;
 	default:                              /* unknown opcode: fail, NOT READY sense */
 		say("usb: msc: unknown opcode %#x: CSW fail\n", g_msc_opcode);
 		g_msc_status = 1;
@@ -755,9 +837,45 @@ msc_ep_out_event(void)
 		msc_arm_cbw();
 		return;
 	}
+	if (g_msc_state == MSC_WRITE_OUT) {
+		if (g_msc_chunk != 512) {         /* host sent less than a sector: never pad it */
+			say("usb: msc: WRITE short block %u bytes at lba %u: not written\n",
+			    g_msc_chunk, g_msc_lba);
+			g_msc_done += g_msc_chunk;
+			g_msc_status = 1;
+			g_sense_key = 0x03;
+			g_sense_asc = 0x0c;
+			g_sense_ascq = 0x00;
+			msc_send_csw();
+			return;
+		}
+		if (hakios_sdhci_write_sectors(g_msc_lba, 1, g_msc_data) != 0) {
+			say("usb: msc: WRITE block %u could not be written\n", g_msc_lba);
+			g_msc_status = 1;
+			g_sense_key = 0x03;           /* medium error / write error (fsg SS_WRITE_ERROR) */
+			g_sense_asc = 0x0c;
+			g_sense_ascq = 0x00;
+			g_msc_done += g_msc_chunk;
+			if (g_msc_done < g_msc_xfer) {
+				msc_discard_next();     /* swallow the rest, CSW fail after */
+			} else {
+				msc_send_csw();
+			}
+			return;
+		}
+		g_msc_done += g_msc_chunk;
+		g_msc_lba++;
+		g_msc_left--;
+		msc_write_next();
+		return;
+	}
 	if (g_msc_state == MSC_DATA_OUT) {
 		g_msc_done += g_msc_chunk;
-		msc_send_csw();
+		if (g_msc_done < g_msc_xfer) {
+			msc_discard_next();
+		} else {
+			msc_send_csw();
+		}
 		return;
 	}
 	if (g_msc_state == MSC_IDLE) {
@@ -820,6 +938,39 @@ acm_ring_get(uint8_t *ring, unsigned *head, unsigned *tail, uint8_t *dst, uint32
 \t}
 \t*tail += n;
 \treturn n;
+}
+
+/*
+ * Kernel-console mirror (acm_console=1, usb=3): copy newly logged bytes
+ * from the loader log ring (loader_log_drain, under the log's own lock)
+ * into the TX ring, from the poll thread. Never blocks the logger: the
+ * drain only reads, and a full TX ring drops with a counter -- the mirror
+ * is lossy by design, the loader log keeps the whole stream.
+ */
+static void
+acm_console_drain(void)
+{
+	uint32_t dropped_before = g_acm_console_dropped;
+
+	if (g_usb_mode != 3 || !g_acm_console) {
+		return;
+	}
+	for (int i = 0; i < 8; i++) {
+		uint32_t n = loader_log_drain((char *)g_msc_data, 512);
+		uint32_t put;
+
+		if (n == 0) {
+			break;
+		}
+		lck_mtx_lock(&acm_lock);
+		put = acm_ring_put(g_acm_tx_ring, &g_acm_tx_head, &g_acm_tx_tail, g_msc_data, n);
+		lck_mtx_unlock(&acm_lock);
+		g_acm_console_dropped += n - put;
+	}
+	if (g_acm_console_dropped != dropped_before) {
+		say("usb: acm: console mirror dropped %u bytes total (TX ring full)\n",
+		    g_acm_console_dropped);
+	}
 }
 
 /* pump queued TX bytes to EP1IN when it is idle (called from the poll loop) */
@@ -1404,6 +1555,7 @@ gadget_poll(void)
 	}
 	wr(g_dwc3 + DWC3_GEVNTCOUNT, count);
 	if (g_usb_mode == 3) {
+		acm_console_drain();
 		acm_tx_pump();
 	}
 }
@@ -1834,6 +1986,10 @@ hakios_dwc3_init(void)
 		return;
 	}
 	g_usb_mode = asked >= 3 ? 3 : 2;
+	if (g_usb_mode == 3 &&
+	    PE_parse_boot_argn("acm_console", &g_acm_console, sizeof(g_acm_console)) && g_acm_console) {
+		say("usb: acm: kernel console mirrors to /dev/dwc3-acm here (acm_console=1)\n");
+	}
 	board = hakios_board();
 	if (!dwc3_power_on(board, &gcc, &dwc3)) {
 		return;
