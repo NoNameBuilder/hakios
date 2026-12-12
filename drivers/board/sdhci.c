@@ -5,6 +5,13 @@
  *            version and capability registers read and said. Nothing else:
  *            no card is initialised, no command is sent, no interrupt taken.
  *
+ * sdmmc=5    as sdmmc=4, plus: when the MBR carries a protective 0xee
+ *            entry, LBA 1 is read and said as a GPT header (signature,
+ *            revision, header size, my-LBA, entries-LBA/count/size,
+ *            header CRC checked) and the first entries sector's first
+ *            four present entries said. No 0xee: the sdmmc=4 MBR say
+ *            is the whole parse.
+ *
  * sdmmc=4    identification, then sector 0 read through the sector-read
  *            API below (hakios_sdhci_read_sectors(), for a future MSC
  *            gadget to share) and its MBR said entry by entry; a type
@@ -53,13 +60,14 @@
  * version registers (sdhci.h).
  *
  * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
- * (block 0) or =4 (MBR) asks for it, and every failure is said and left
- * there: the boot carries on.
+ * (block 0), =4 (MBR) or =5 (GPT) asks for it, and every failure is
+ * said and left there: the boot carries on.
  * At sdmmc=2 a failed command halts the sequence and says so; nothing is
  * reported as identified that was not.
  */
 #include <kern/clock.h>
 #include <libkern/libkern.h>
+#include <libkern/crc.h>			/* crc32(): the GPT header CRC (ufs.c) */
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 
@@ -515,15 +523,17 @@ hakios_sdhci_sector_count(void)
 /* say a sector-0 buffer as an MBR: the signature word at 510, then the
  * four 16-byte entries at 446 (boot flag, type at +4, start LBA and
  * sector count little-endian at +8/+12). A type 0xee entry is a GPT
- * protective MBR -- said as such; parsing GPT itself is a later task. */
-static void
+ * protective MBR -- said as such. Returns true iff such an entry is
+ * present (the sdmmc=5 GPT parse follows it). */
+static bool
 sdhc_mbr_say(const uint8_t *buf)
 {
 	uint32_t sig = buf[510] | ((uint32_t)buf[511] << 8);
+	bool protective = false;
 
 	if (sig != 0x55aau) {
 		say("sdmmc: MBR: no signature (%#x at 510): sector 0 is not an MBR\n", sig);
-		return;
+		return false;
 	}
 	say("sdmmc: MBR signature 0x55aa present\n");
 	for (unsigned n = 0; n < 4; n++) {
@@ -536,10 +546,123 @@ sdhc_mbr_say(const uint8_t *buf)
 		say("sdmmc: part %u type 0x%02x lba %u sectors %u\n",
 		    n + 1, e[4], lba, sectors);
 		if (e[4] == 0xeeu) {
-			say("sdmmc: part %u: GPT protective MBR (type 0xee); "
-			    "GPT parsing is a later task\n", n + 1);
+			protective = true;
+			say("sdmmc: part %u: GPT protective MBR (type 0xee; "
+			    "sdmmc=5 parses the GPT)\n", n + 1);
 		}
 	}
+	return protective;
+}
+
+
+static uint32_t
+sd_le32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+	       ((uint32_t)p[3] << 24);
+}
+
+static uint64_t
+sd_le64(const uint8_t *p)
+{
+	return (uint64_t)sd_le32(p) | ((uint64_t)sd_le32(p + 4) << 32);
+}
+
+/* sdmmc=5: say LBA 1 as a GPT header and the first entries sector's
+ * first four present entries. Offsets are the UEFI GPT ones, as the
+ * UFS driver's own GPT check reads them (drivers/board/ufs.c:1725-1745:
+ * entries LBA at +72, count at +80, entry size at +84, header size at
+ * +12, CRC field at +16 zeroed before crc32(0, h, header_size) -- the
+ * same computation here, over the one 512-byte sector this driver
+ * holds; ufs's 92..4096 guard becomes 92..512). The entries CRC is
+ * checked only when the whole table (count * entry size, from the
+ * untrusted header) fits that same one sector -- the usual 128 x 128
+ * table does not, and is said unchecked rather than half-summed.
+ * buf (the caller's sector buffer) is reused for LBA 1 and then the
+ * entries sector; sector 0's MBR has already been said by the caller.
+ * False only when a read failed (the API already halted and said).
+ * ponytail: one entries sector and four entries -- enough to prove the
+ * parse; a table walk belongs with a partition layer. */
+static bool
+sdhc_gpt_say(uint8_t *buf)
+{
+	static const char part_sig[] = "EFI PART";
+	uint64_t entries_lba, my_lba;
+	uint32_t revision, header_size, n_entries, entry_size, want_crc, entries_crc;
+	unsigned i;
+
+	if (hakios_sdhci_read_sectors(1, 1, buf) != 0) {
+		return false;
+	}
+	for (i = 0; i < 8; i++) {
+		if (buf[i] != (uint8_t)part_sig[i]) {
+			break;
+		}
+	}
+	if (i != 8) {
+		say("sdmmc: gpt: no EFI PART signature at LBA 1: not a GPT header\n");
+		return true;
+	}
+	revision = sd_le32(buf + 8);
+	header_size = sd_le32(buf + 12);
+	want_crc = sd_le32(buf + 16);
+	my_lba = sd_le64(buf + 24);
+	entries_lba = sd_le64(buf + 72);
+	n_entries = sd_le32(buf + 80);
+	entry_size = sd_le32(buf + 84);
+	entries_crc = sd_le32(buf + 88);
+	say("sdmmc: gpt: EFI PART rev %#x header-size %u my-lba %llu\n",
+	    revision, header_size, my_lba);
+	say("sdmmc: gpt: entries-lba %llu total-entries %u entry-size %u\n",
+	    entries_lba, n_entries, entry_size);
+	buf[16] = buf[17] = buf[18] = buf[19] = 0;	/* the CRC field sums as zero (ufs.c) */
+	if (header_size >= 92 && header_size <= SD_BLOCK_LEN) {
+		uint32_t got = crc32(0, buf, header_size);
+
+		say("sdmmc: gpt header crc %s (%#x)\n", got == want_crc ? "right" : "WRONG", got);
+	} else {
+		say("sdmmc: gpt header crc unchecked (header size %u outside one sector)\n",
+		    header_size);
+	}
+	if (entry_size < 56) {
+		say("sdmmc: gpt: entry size %u smaller than an entry's fixed fields: entries not parsed\n",
+		    entry_size);
+		return true;
+	}
+	if (hakios_sdhci_read_sectors(entries_lba, 1, buf) != 0) {
+		return false;
+	}
+	if ((uint64_t)n_entries * entry_size <= SD_BLOCK_LEN) {
+		uint32_t got = crc32(0, buf, (size_t)((uint64_t)n_entries * entry_size));
+
+		say("sdmmc: gpt entries crc %s (%#x, %llu bytes in one sector)\n",
+		    got == entries_crc ? "right" : "WRONG", got,
+		    (uint64_t)n_entries * entry_size);
+	} else {
+		say("sdmmc: gpt entries crc unchecked (table %llu bytes > one sector)\n",
+		    (uint64_t)n_entries * entry_size);
+	}
+	for (i = 0; i < 4 && i < n_entries; i++) {
+		const uint8_t *e = buf + (uint64_t)i * entry_size;
+		bool present = false;
+
+		if ((uint64_t)i * entry_size + 56 > SD_BLOCK_LEN) {
+			say("sdmmc: gpt: entry %u starts past the one sector read\n", i + 1);
+			break;
+		}
+		for (unsigned b = 0; b < 16; b++) {
+			if (e[b] != 0) {
+				present = true;
+				break;
+			}
+		}
+		if (!present) {
+			continue;	/* an unused slot: a zero type GUID */
+		}
+		say("sdmmc: gpt part %u first %llu last %llu (type guid %02x%02x%02x%02x...)\n",
+		    i + 1, sd_le64(e + 32), sd_le64(e + 40), e[0], e[1], e[2], e[3]);
+	}
+	return true;
 }
 
 /* the one block a sdmmc=3 read lands in: file-scope, as bt_host.c's buffers
@@ -737,11 +860,23 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 		return;
 	}
 	if (level >= 4) {
-		/* sdmmc=4: sector 0 through the read API, said as an MBR */
+		/* sdmmc=4: sector 0 through the read API, said as an MBR.
+		 * sdmmc=5 adds the GPT parse when the MBR is protective. */
+		bool protective;
+
 		if (hakios_sdhci_read_sectors(0, 1, sd_block0) != 0) {
 			return;	/* the API already said, halted and powered off */
 		}
-		sdhc_mbr_say(sd_block0);
+		protective = sdhc_mbr_say(sd_block0);
+		if (level >= 5) {
+			if (protective) {
+				if (!sdhc_gpt_say(sd_block0)) {
+					return;	/* the API already said and halted */
+				}
+			} else {
+				say("sdmmc: gpt: no protective 0xee entry: the MBR above is the whole parse\n");
+			}
+		}
 		say("sdmmc: block0 read done: one 512-byte PIO block; no writes issued\n");
 		return;
 	}
