@@ -104,8 +104,15 @@ SOC_SCHEMA = {
     'camera': {'camcc': (int, True), 'ife': (int, True), 'csid': (int, True), 'csiphy': (int, True),
                **{key: (int, True) for key in CAMCC_OFFSETS + CAMCC_SOURCES},
                **{key: ([int], True) for key in CAMCC_LISTS + tuple(CAMCC_PLLS)}},
-    'lpass': {'tx_macro': (int, True), 'va_macro': (int, True), 'tx_swr': (int, True), 'tx_swr_hctl': (int, True),
-              'lpi': (int, True), 'lpi_slew': (int, True), 'swr_tx_pins': ([int], True), 'swr_tx_slew': ([int], True)},
+    # the capture (TX) lpass fields are optional: a playback-only lpass (rx/wsa, e.g. sm7150 whose TX pins are
+    # gpio18-20, past the 0-15 validator range below) need not carry them; mic.c refuses on tx_macro 0
+    'lpass': {'tx_macro': (int, False), 'va_macro': (int, False), 'tx_swr': (int, False), 'tx_swr_hctl': (int, False),
+              'lpi': (int, False), 'lpi_slew': (int, False), 'swr_tx_pins': ([int], False), 'swr_tx_slew': ([int], False),
+              'afe_vote_macro': (int, False), 'afe_vote_dcodec': (int, False),
+              'afe_clk_tx_core': (int, False), 'afe_clk_tx_npl': (int, False), 'afe_clk_hz': (int, False),
+              'afe_clk_rx_core': (int, False), 'afe_clk_rx_npl': (int, False),
+              'rx_macro': (int, False), 'wsa_macro': (int, False), 'wsa_swr': (int, False), 'wsa_swr_hctl': (int, False),
+              'swr_wsa_pins': ([int], False), 'swr_wsa_function': ([int], False)},
     'ipc': {'aoss': (int, True), 'ipcc': (int, True), 'smem': (int, True), 'smem_size': (int, True),
             'smem_lock': (int, True)},
     'rpmh': {'cmd_db': (int, True), 'cmd_db_size': (int, True), 'rsc': (int, True), 'tcs_offset': (int, True),
@@ -1152,12 +1159,18 @@ def table_text(socs, boards):
         lpass = soc.get('lpass')
         if lpass:
             out += ['\t\t.lpass = {',
-                    f'\t\t\t.tx_macro = {lpass["tx_macro"]:#010x}, .va_macro = {lpass["va_macro"]:#010x},',
-                    f'\t\t\t.tx_swr = {lpass["tx_swr"]:#010x}, .tx_swr_hctl = {lpass["tx_swr_hctl"]:#010x},',
-                    f'\t\t\t.lpi = {lpass["lpi"]:#010x}, .lpi_slew = {lpass["lpi_slew"]:#010x},',
-                    f'\t\t\t.swr_tx_pin_count = {len(lpass["swr_tx_pins"])}, '
-                    f'.swr_tx_pins = {{ {", ".join(str(v) for v in lpass["swr_tx_pins"])} }}, '
-                    f'.swr_tx_slew = {{ {", ".join(str(v) for v in lpass["swr_tx_slew"])} }},',
+                    f'\t\t\t.tx_macro = {lpass.get("tx_macro", 0):#010x}, .va_macro = {lpass.get("va_macro", 0):#010x},',
+                    f'\t\t\t.tx_swr = {lpass.get("tx_swr", 0):#010x}, .tx_swr_hctl = {lpass.get("tx_swr_hctl", 0):#010x},',
+                    f'\t\t\t.lpi = {lpass.get("lpi", 0):#010x}, .lpi_slew = {lpass.get("lpi_slew", 0):#010x},',
+                    f'\t\t\t.swr_tx_pin_count = {len(lpass.get("swr_tx_pins", []))}, '
+                    f'.swr_tx_pins = {{ {", ".join(str(v) for v in lpass.get("swr_tx_pins", []))} }}, '
+                    f'.swr_tx_slew = {{ {", ".join(str(v) for v in lpass.get("swr_tx_slew", []))} }}'
+                    + ''.join(f', .{key} = {lpass[key]:#x}' for key in ('afe_vote_macro', 'afe_vote_dcodec',
+                                'afe_clk_tx_core', 'afe_clk_tx_npl', 'afe_clk_hz', 'afe_clk_rx_core', 'afe_clk_rx_npl',
+                                'rx_macro', 'wsa_macro', 'wsa_swr', 'wsa_swr_hctl') if key in lpass)
+                    + ''.join(f', .{key} = {{ {", ".join(str(v) for v in (lpass[key][:2] + [0, 0])[:2])} }}'
+                              for key in ('swr_wsa_pins', 'swr_wsa_function') if key in lpass)
+                    + ',',
                     '\t\t},']
         if 'smmu' in soc:
             streams = ''.join(f', .{key} = {{ {soc["smmu"][key][0]:#x}, {soc["smmu"][key][1]:#x} }}'

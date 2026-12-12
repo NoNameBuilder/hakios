@@ -186,6 +186,20 @@
 		smem-size = <0x00200000>;   // (live.dts:17757-17759)
 		smem-lock = <0x01f43000>;   // smem hwlocks <&tcsr_mutex 3>: 0x1f40000 + 3*0x1000 (live.dts:3066-3075)
 	};
+	// Playback (RX/WSA macros) for the feature "speaker-wsa88xx" (not in board.dts yet, so sound=3
+	// stays refused there until it and speaker-wsa { shutdown } land). Capture (TX) fields stay absent:
+	// sm7150's TX SoundWire pins are gpio18/19/20 (past boards.py's 0-15 LPASS-pin validator range) and
+	// its slew rate is two registers downstream (0x62b6f000/4), so TX lands with mic.c plumbing, not here;
+	// mic.c already refuses while tx-macro is 0. Votes/clock rate keep defaults (afe-vote-*/afe-clk-tx-*).
+	lpass {
+		rx-macro = <0x62ee0000>;        // rx-macro@62ee0000 reg 0x1000 (sm7150.dtsi:3536; stock live.dts:16555)
+		wsa-macro = <0x62f00000>;       // wsa-macro@62f00000 reg 0x1000 (sm7150.dtsi:3582; stock live.dts:16563)
+		wsa-swr = <0x62f10000>;         // swr0 soundwire@62f10000 reg 0x2000 (sm7150.dtsi:3599); hctl-reg absent (v1.5.1)
+		swr-wsa-pins = <49 50>;         // TLMM wsa_clk/wsa_data (stock live.dts:11657/11690)
+		swr-wsa-function = <3 3>;       // pinctrl-sm7150 PINGROUP index of wsa_clk (49) / wsa_data (50)
+		afe-clk-rx-core = <0x30e>;      // Q6AFE_LPASS_CLK_ID_RX_CORE_MCLK (q6afe.h:139; downstream rx_core_clk)
+		afe-clk-rx-npl = <0x30f>;       // Q6AFE_LPASS_CLK_ID_RX_CORE_NPL_MCLK (q6afe.h:140; downstream rx_npl_clk)
+	};
 
 	// CPU freq: OSM (live.dts qcom,clk-cpu-osm-sdmmagpie: osm_l3 0x18321000 excluded,
 	// osm_pwrcl 0x18323000 / osm_perfcl 0x18325800, 0x1400 each; cpu0-5 pwrcl, cpu6-7 perfcl).
