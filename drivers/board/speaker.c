@@ -1971,7 +1971,7 @@ static int
 wsa_pcm_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 {
 	int16_t discard[64 * 2];
-	int error = 0;
+	int error = 0, moved = 0;
 
 	lck_mtx_lock(&wsa_pcm_lock);
 	if (!wsa_pcm_stream_open) {
@@ -1986,12 +1986,18 @@ wsa_pcm_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 			/* the DSP is still reading this period: drop whole periods' worth, never overwrite it */
 			chunk = frames < WSA_PCM_PERIOD_FRAMES ? frames : WSA_PCM_PERIOD_FRAMES;
 			error = uiomove((caddr_t)discard, (int)(chunk * 4 > sizeof(discard) ? sizeof(discard) : chunk * 4), uio);
+			if (error == 0) {
+				moved += (int)(chunk * 4 > sizeof(discard) ? sizeof(discard) : chunk * 4);
+			}
 			if (error == 0 && chunk * 4 > sizeof(discard)) {
 				/* discard in the rest of this chunk too (the accounting is the chunk's, once) */
 				uint32_t left = chunk * 4 - (uint32_t)sizeof(discard);
 				while (left > 0 && error == 0) {
 					uint32_t n = left < sizeof(discard) ? left : (uint32_t)sizeof(discard);
 					error = uiomove((caddr_t)discard, (int)n, uio);
+					if (error == 0) {
+						moved += (int)n;
+					}
 					left -= n;
 				}
 			}
@@ -2007,6 +2013,7 @@ wsa_pcm_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		samples = (int16_t *)(wsa_pcm_memory + 4096 * wsa_pcm_period) + wsa_pcm_fill * WSA_PCM_CHANNELS;
 		error = uiomove((caddr_t)samples, (int)(chunk * 4), uio);
 		if (error == 0) {
+			moved += (int)(chunk * 4);
 			wsa_pcm_frames += chunk;
 			wsa_pcm_fill += chunk;
 			if (wsa_pcm_fill == WSA_PCM_PERIOD_FRAMES) {
@@ -2015,7 +2022,7 @@ wsa_pcm_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		}
 	}
 	lck_mtx_unlock(&wsa_pcm_lock);
-	return error;
+	return moved ? 0 : error;   /* (bytes taken first, the fault after: the short write stands, as acm_write's) */
 }
 
 /* what is playing, and how much has been taken in: two words once (board/torch.c's one-word read) */
@@ -2054,7 +2061,7 @@ static int
 wsa_pcm_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
 {
 	lck_mtx_lock(&wsa_pcm_lock);
-	if (wsa_pcm_stream_open && wsa_pcm_fill > 0) {
+	if (wsa_pcm_stream_open && wsa_pcm_opens == 1 && wsa_pcm_fill > 0) {   /* (the last close only, as said above: an earlier close flushes nothing) */
 		int16_t *samples = (int16_t *)(wsa_pcm_memory + 4096 * wsa_pcm_period) + wsa_pcm_fill * WSA_PCM_CHANNELS;
 
 		memset(samples, 0, (WSA_PCM_PERIOD_FRAMES - wsa_pcm_fill) * 4);
