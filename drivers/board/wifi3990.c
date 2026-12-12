@@ -3206,10 +3206,12 @@ chan_freq_mhz(unsigned chan, unsigned band5)
  * mac.c:574 set this round). Wrong-control-chan (IE61 primary
  * freq != scan freq) or missing HT cap/fw -> LEGACY, i.e. exactly
  * the bytes sent today (mode 11A/11G, bcf1=ap_freq, bcf2=0).
- * ponytail: mainline enc1 ccf1 adjustment (diff8 ->160,
- * diff>8 ->80+80, cfg80211_chandef selection via supp-width/
- * ext-nss bits + HT opmode CCFS2) not modeled; upgrade when the
- * 160/80+80 landing scope quotes that switch end to end.
+ * Enc1 ccf1 adjustment modeled (util.c:2946 switch + enc1
+ * branch): AP supp field (AP vht_cap bits2-3) 1/2 -> ccf1=seg1
+ * (ext-nss forced 0: ath10k sets no SUPPORTS_VHT_EXT_NSS_BW,
+ * 0 hits in ath10k mac.c); diff8+fw160 -> 160 center=cf1,
+ * diff>8+fw80_80 -> 80+80 center2=cf1. ponytail: ext-nss cases
+ * (CCFS2 from IE61 opmode) unmodeled until hw flag exists.
  * bcf1/bcf2 units: MHz. */
 static void
 vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
@@ -3242,9 +3244,31 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 		unsigned cf1 = chan_freq_mhz(htc_ctx.ap_vhtop[2], band5);
 
 		if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 1) {
+			unsigned supp = (get32(htc_ctx.ap_vht) >> 2) & 3;
+			unsigned ccf1 = supp == 1 || supp == 2 ?
+				htc_ctx.ap_vhtop[2] : 0;
+
 			width = 3;	/* VHT80 */
 			*bcf1 = cf0;
 			*bcf2 = 0;
+			if (ccf1 != 0) {
+				unsigned diff = ccf1 > htc_ctx.ap_vhtop[1] ?
+					ccf1 - htc_ctx.ap_vhtop[1] :
+					htc_ctx.ap_vhtop[1] - ccf1;
+
+				if (diff == 8 && (htc_ctx.fw_vht_cap &
+					(0x0000000c | 0xc0000000)) != 0) {
+					width = 5;	/* 160 via enc1 */
+					*bcf1 = cf1;
+				} else if (diff > 8 &&
+					((htc_ctx.fw_vht_cap & 0x00000008) != 0 ||
+					((htc_ctx.fw_vht_cap & 0x00000004) != 0 &&
+					(htc_ctx.fw_vht_cap & 0xc0000000) != 0) ||
+					((htc_ctx.fw_vht_cap & 0xc0000000) >> 30) > 1)) {
+					width = 4;	/* 80+80 via enc1 */
+					*bcf2 = cf1;
+				}
+			}
 		} else if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 2) {
 			width = 5;	/* deprecated enc 160 */
 			*bcf1 = cf0;
