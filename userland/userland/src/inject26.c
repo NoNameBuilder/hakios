@@ -351,6 +351,9 @@ send_touch_locked(IOHIDServiceClientRef screen, const struct hakios_touch *t)
 	bool any = false;
 	unsigned f = t->finger;
 
+	if (t->kind == HAKIOS_TOUCH_KIND_PALM && t->type != HAKIOS_TOUCH_UP) {
+		return;	/* a palm is not a finger: the chip reports it flagged, the hand is not it */
+	}
 	if (f >= MAX_FINGERS || (t->type != HAKIOS_TOUCH_DOWN && !fingers[f].touching)) {
 		return;
 	}

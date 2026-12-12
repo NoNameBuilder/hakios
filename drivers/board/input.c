@@ -162,7 +162,7 @@ count_fingers(uint32_t type, uint32_t finger)
 extern void hakios_cpufreq_hint(void);         /* board/cpufreq.c */
 
 static void
-touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_driver)
+touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, uint32_t kind, bool from_driver)
 {
 	struct hakios_touch *t;
 
@@ -182,6 +182,7 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 	}
 	t->type = type;
 	t->finger = finger;
+	t->kind = kind > HAKIOS_TOUCH_KIND_GLOVE ? HAKIOS_TOUCH_KIND_NORMAL : kind;
 	t->x = x > 65535 ? 65535 : x;
 	t->y = y > 65535 ? 65535 : y;
 	if (from_driver) {
@@ -195,10 +196,16 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 uint64_t hakios_touch_last;
 
 void
-hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+hakios_touch_post_kind(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, uint32_t kind)
 {
 	hakios_touch_last = mach_absolute_time();
-	touch_post(type, finger, x, y, true);
+	touch_post(type, finger, x, y, kind, true);
+}
+
+void
+hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+{
+	hakios_touch_post_kind(type, finger, x, y, HAKIOS_TOUCH_KIND_NORMAL);
 }
 
 /* the program reading the queue (its process ID), 0: none yet; with touch_lock held */
@@ -304,7 +311,7 @@ touch_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if (t.type < HAKIOS_TOUCH_DOWN || t.type > HAKIOS_BUTTON_UP) {
 			return EINVAL;
 		}
-		touch_post(t.type, t.finger, t.x, t.y, false);
+		touch_post(t.type, t.finger, t.x, t.y, t.kind, false);
 	}
 	return error;
 }

@@ -28,14 +28,20 @@
 #define HAKIOS_BUTTON_VOLUME_DOWN 3
 #define HAKIOS_BUTTON_HOME     4
 
+#define HAKIOS_TOUCH_KIND_NORMAL 0       /* an ordinary finger (what a producer with no kind posts) */
+#define HAKIOS_TOUCH_KIND_PALM   1       /* a palm on the screen, not a finger */
+#define HAKIOS_TOUCH_KIND_WET    2       /* a finger on a wet screen */
+#define HAKIOS_TOUCH_KIND_GLOVE    3
+
 struct hakios_touch {
 	uint64_t time;                  /* mach_absolute_time() when the sample was posted */
 	uint32_t type;                  /* HAKIOS_TOUCH_* or HAKIOS_BUTTON_DOWN/UP */
 	uint32_t finger;                /* which finger, from 0 (or which button) */
 	uint32_t x, y;                  /* position on the display, 0 = left/top edge, 65535 = right/bottom edge */
+	uint32_t kind;                  /* HAKIOS_TOUCH_KIND_* what sort of touch this sample is */
 };
 /* (posted by the kernel, read by the Darwin side, built apart: its size changes in both or not at all) */
-_Static_assert(sizeof(struct hakios_touch) == 24, "a touch sample is 24 bytes");
+_Static_assert(sizeof(struct hakios_touch) == 32, "a touch sample is 32 bytes");
 
 /*
  * /dev/hakios-hid: the HID devices programs make through IOHIDUserDevice (bluetoothd, for a Bluetooth keyboard, mouse or
@@ -58,6 +64,7 @@ struct hakios_hid_record {
 #ifdef KERNEL
 /* For drivers; not from interrupt context. */
 void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
+void hakios_touch_post_kind(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, uint32_t kind); /* the same, saying what sort of touch it is */
 void hakios_drivers_init(void);         /* every driver started, in order: bsd_init() calls it (bsd/dev/board/drivers.c) */
 void hakios_input_init(void);          /* /dev/hakios-touch */
 void hakios_hid_init(void);            /* /dev/hakios-hid */
