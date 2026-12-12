@@ -1613,7 +1613,7 @@ image_file(const char *directory, const char *name, uint64_t *size)
 
 static bool gmu_legacy(void) { return gpu_profile && gpu_profile->gmu_legacy; }	/* GEN1: flat GMU fw; no gmu_name: try a618, then a630 */
 static const char *sqe_file(void) { return gpu_profile && gpu_profile->sqe_name ? gpu_profile->sqe_name : "a660_sqe.fw"; }
-static const uint8_t *gmu_image(uint64_t *size) { const char *d = gpu_profile ? gpu_profile->firmware_directory : "fw"; const uint8_t *fw; if (gpu_profile && gpu_profile->gmu_name) return image_file(d, gpu_profile->gmu_name, size); if (gmu_legacy()) { fw = image_file(d, "a618_gmu.bin", size); return fw ? fw : image_file(d, "a630_gmu.bin", size); } return image_file(d, "a660_gmu.bin", size); }
+static const uint8_t *gmu_image(uint64_t *size) { const char *d = gpu_profile ? gpu_profile->firmware_directory : "fw"; const uint8_t *fw; if (gpu_profile && gpu_profile->gmu_name) return image_file(d, gpu_profile->gmu_name, size); if (gmu_legacy()) { image_asked_quietly = true; fw = image_file(d, "a618_gmu.bin", size); image_asked_quietly = false; return fw ? fw : image_file(d, "a630_gmu.bin", size); }	/* (the a630 fallback is normal: no "no a618" line for it, as in the start_by_itself probe) */ return image_file(d, "a660_gmu.bin", size); }
 
 /*
  * The first of the three calls with which Linux has a zap shader loaded (mdt_loader.c:
