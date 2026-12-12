@@ -201,7 +201,8 @@
 		cx-misc = <0x0509e000>;         // qcom,kgsl-3d0 reg "cx_misc" (live.dts:17077)
 		rscc = <0x0508d000>;            // legacy GMU: gmu + 0x23000 (Linux a6xx_gmu.c:1799, the non-a650/a7xx branch)
 		smmu = <0x05040000>;            // qcom,kgsl-iommu reg (live.dts:17518-17520)
-		pdc = <0x0b290000>;             // qcom,gmu reg "kgsl_gmu_pdc_cfg" (live.dts:17548)
+		pdc = <0x0b290000>;
+		pdc-seq = <0xb490000>;        // qcom,gmu reg "kgsl_gmu_pdc_seq" (sdmmagpie-gpu.dtsi:634-638)             // qcom,gmu reg "kgsl_gmu_pdc_cfg" (live.dts:17548)
 		qfprom = <0x00780000>;          // qcom,kgsl-3d0 reg "qfprom_memory" (live.dts:17077)
 	};
 
