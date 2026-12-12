@@ -5,12 +5,18 @@
  *            version and capability registers read and said. Nothing else:
  *            no card is initialised, no command is sent, no interrupt taken.
  *
+ * sdmmc=4    identification, then sector 0 read through the sector-read
+ *            API below (hakios_sdhci_read_sectors(), for a future MSC
+ *            gadget to share) and its MBR said entry by entry; a type
+ *            0xee entry is said as a GPT protective MBR. Still no writes.
+ *
  * sdmmc=3    identification, then one single-block PIO read of block 0
  *            (512 bytes through the data port, no DMA): the first 32 and
  *            last 16 bytes said, with the bytes at 510-511 as the MBR
  *            signature check. Nothing is written to the card.
- *   ponytail: no DMA (SDMA/ADMA unprogrammed), no multi-block reads, no
- *   writes: CMD17 PIO only, at the 400 kHz identification clock.
+ *   ponytail: no DMA (SDMA/ADMA unprogrammed), no writes, and no CMD18:
+ *   the read API loops CMD17 per sector, so no CMD12 stop is ever needed.
+ *   Still only at the 400 kHz identification clock.
  *
  * sdmmc=2    identification only (below): the SDCC2 clocks on at the
  *            400 kHz identification rate, the host software-reset, bus
@@ -46,8 +52,9 @@
  * sdhci_msm_v5_offset in sdhci-msm.c) plus the standard SDHCI capability and
  * version registers (sdhci.h).
  *
- * Nothing here is done unless sdmmc=1 (probe) or sdmmc=2 (identification)
- * asks for it, and every failure is said and left there: the boot carries on.
+ * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
+ * (block 0) or =4 (MBR) asks for it, and every failure is said and left
+ * there: the boot carries on.
  * At sdmmc=2 a failed command halts the sequence and says so; nothing is
  * reported as identified that was not.
  */
@@ -59,6 +66,7 @@
 #include "kernel.h"
 #include "board.h"
 #include "log.h"
+#include "sdhci.h"				/* hakios_sdhci_read_sectors(): the read API */
 
 HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 
@@ -348,24 +356,44 @@ sdhc_halt(vm_offset_t sdhc, const char *what, uint32_t status)
 
 
 
-/* one single-block PIO read (CMD17) into buf, the sdhci_read_block_pio()
- * shape (drivers/mmc/host/sdhci.c:536-573): the block size and count go in
- * first (sdhci_set_block_info() :1103-1121, DMA boundary 0 as the MSM probe
- * sets host->sdma_boundary), the command carries the data-present bit
- * (sdhci_send_command() :1723), and each word is taken from the data port
- * (SDHCI_BUFFER) only while PRESENT_STATE says data is available
- * (sdhci_transfer_pio() :623-645 polls exactly that bit per block; here it
- * is polled per word, which the 400 kHz clock makes cheap). Block 0's
- * argument is 0 whichever card this is: a byte-addressed SDSC takes
- * byte addresses (block * 512) and a block-addressed SDHC sector
- * addresses, and 0 is both. The read ends at the data-end interrupt
- * (sdhci_finish_data()'s completion, :3500). False on any error bit or
- * timeout; the caller halts. No DMA is programmed (the header). */
+/* one single-block PIO read (CMD17) of sector lba into buf, the
+ * sdhci_read_block_pio() shape (drivers/mmc/host/sdhci.c:536-573): the
+ * block size and count go in first (sdhci_set_block_info() :1103-1121,
+ * DMA boundary 0 as the MSM probe sets host->sdma_boundary), the command
+ * carries the data-present bit (sdhci_send_command() :1723), and each
+ * word is taken from the data port (SDHCI_BUFFER) only while
+ * PRESENT_STATE says data is available (sdhci_transfer_pio() :623-645
+ * polls exactly that bit per block; here it is polled per word, which
+ * the 400 kHz clock makes cheap). The argument follows the card's
+ * addressing, as mmc_blk_rw_rq_prep() forms it (drivers/mmc/core/
+ * block.c:1700-1702): a block-addressed (CCS) card takes sector
+ * addresses, a byte-addressed SDSC takes lba * SD_BLOCK_LEN; block 0 is
+ * 0 either way, which is why sdmmc=3 needed no addressing choice. An
+ * lba the 32-bit argument cannot name is refused before any register
+ * is touched. The read ends at the data-end interrupt
+ * (sdhci_finish_data()'s completion, :3500). False on any error bit,
+ * timeout or unnameable lba; the caller halts. No DMA is programmed
+ * (the header), and no CMD18/CMD12: one sector at a time is one CMD17,
+ * needing no stop command (block.c:1706-1718 sets a stop request only
+ * on the CMD18 multi-block path, and falls back to per-sector CMD17
+ * reads itself, mmc_blk_read_single() :1791). */
 static bool
-sdhc_read_block0(vm_offset_t sdhc, uint8_t buf[SD_BLOCK_LEN])
+sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
 {
-	uint32_t resp[4], status, word;
+	uint32_t resp[4], status, word, arg;
 	unsigned w;
+
+	if (ccs) {
+		if (lba > 0xffffffffull) {
+			return false;
+		}
+		arg = (uint32_t)lba;
+	} else {
+		if (lba > 0xffffffffull / SD_BLOCK_LEN) {
+			return false;
+		}
+		arg = (uint32_t)(lba * SD_BLOCK_LEN);
+	}
 
 	wr(sdhc + SDHCI_BLOCK_SIZE_COUNT,
 	   SDHCI_MAKE_BLKSZ(0, SD_BLOCK_LEN) | (1u << 16));
@@ -378,7 +406,7 @@ sdhc_read_block0(vm_offset_t sdhc, uint8_t buf[SD_BLOCK_LEN])
 	if (w > 100000) {
 		return false;
 	}
-	if (!sdhc_cmd(sdhc, SD_CMD17_READ_SINGLE, 0,
+	if (!sdhc_cmd(sdhc, SD_CMD17_READ_SINGLE, arg,
 		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA,
 		      SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_READ, resp)) {
 		return false;
@@ -416,6 +444,95 @@ sdhc_read_block0(vm_offset_t sdhc, uint8_t buf[SD_BLOCK_LEN])
 	return false;
 }
 
+
+/* what a successful identification (sdmmc>=2) leaves behind for the read
+ * API: the mapped host, the card's RCA/CCS and its sector count from the
+ * CSD decode. ready is the API's gate -- no identified card, no reads. */
+static struct {
+	vm_offset_t sdhc;
+	uint32_t rca;
+	uint32_t sectors;
+	bool ccs;
+	bool ready;
+} sd_state;
+
+/* read count 512-byte sectors starting at lba into buf (caller-owned, no
+ * alignment or contiguity need: PIO fills it word by word; no count cap
+ * beyond the card -- an MSC CBW's 64 KiB is simply 128 CMD17s). 0 on
+ * success, -1 said and refused: no identified card, a bad argument
+ * (NULL, zero count, past the card's last sector, or an lba the CMD17
+ * argument cannot name) is refused with the card left powered, while a
+ * hardware failure mid-read halts like identification does (token,
+ * power off, ready cleared). ponytail: CMD17 per sector, no CMD18 --
+ * see sdhc_read_sector(); add CMD18+CMD12 only if 400 kHz PIO through
+ * every sector of a real MSC transfer ever profiles as the limit. */
+int
+hakios_sdhci_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf)
+{
+	if (!sd_state.ready) {
+		say("sdmmc: read refused: no card identified (sdmmc>=2 first)\n");
+		return -1;
+	}
+	if (buf == NULL || count == 0) {
+		say("sdmmc: read refused: bad argument (buf %p, count %u)\n", buf, count);
+		return -1;
+	}
+	if (sd_state.sectors != 0 &&
+	    (lba >= sd_state.sectors || (uint64_t)count > sd_state.sectors - lba)) {
+		say("sdmmc: read refused: lba %llu count %u past card end (%u sectors)\n",
+		    lba, count, sd_state.sectors);
+		return -1;
+	}
+	if (sd_state.ccs ? (lba + count - 1 > 0xffffffffull) :
+	    (lba + count - 1 > 0xffffffffull / SD_BLOCK_LEN)) {
+		say("sdmmc: read refused: lba %llu count %u unnameable in a CMD17 argument\n",
+		    lba, count);
+		return -1;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		if (!sdhc_read_sector(sd_state.sdhc, lba + i, sd_state.ccs,
+				       buf + (uint64_t)i * SD_BLOCK_LEN)) {
+			say("sdmmc: halt: read sector %llu failed (INT_STATUS %#x): "
+			    "card power off, read API closed\n",
+			    lba + i, rd(sd_state.sdhc + SDHCI_INT_STATUS));
+			sdhc_power(sd_state.sdhc, false);
+			sd_state.ready = false;
+			return -1;
+		}
+	}
+	return 0;
+}
+
+/* say a sector-0 buffer as an MBR: the signature word at 510, then the
+ * four 16-byte entries at 446 (boot flag, type at +4, start LBA and
+ * sector count little-endian at +8/+12). A type 0xee entry is a GPT
+ * protective MBR -- said as such; parsing GPT itself is a later task. */
+static void
+sdhc_mbr_say(const uint8_t *buf)
+{
+	uint32_t sig = buf[510] | ((uint32_t)buf[511] << 8);
+
+	if (sig != 0x55aau) {
+		say("sdmmc: MBR: no signature (%#x at 510): sector 0 is not an MBR\n", sig);
+		return;
+	}
+	say("sdmmc: MBR signature 0x55aa present\n");
+	for (unsigned n = 0; n < 4; n++) {
+		const uint8_t *e = buf + 446 + 16 * n;
+		uint32_t lba = e[8] | ((uint32_t)e[9] << 8) | ((uint32_t)e[10] << 16) |
+			       ((uint32_t)e[11] << 24);
+		uint32_t sectors = e[12] | ((uint32_t)e[13] << 8) |
+				   ((uint32_t)e[14] << 16) | ((uint32_t)e[15] << 24);
+
+		say("sdmmc: part %u type 0x%02x lba %u sectors %u\n",
+		    n + 1, e[4], lba, sectors);
+		if (e[4] == 0xeeu) {
+			say("sdmmc: part %u: GPT protective MBR (type 0xee); "
+			    "GPT parsing is a later task\n", n + 1);
+		}
+	}
+}
+
 /* the one block a sdmmc=3 read lands in: file-scope, as bt_host.c's buffers
  * are, because PIO needs no contiguity (SDMA is not programmed -- the
  * ponytail in the header) and 512 bytes is a needless stack guest */
@@ -428,11 +545,12 @@ static uint8_t sd_block0[SD_BLOCK_LEN];
  * register work of sdhci_send_command(). Data transfer is the deferred
  * ponytail in the header. */
 static void
-sdhci_card_init(const struct hakios_board *board, bool read_block0)
+sdhci_card_init(const struct hakios_board *board, unsigned level)
 {
 	vm_offset_t gcc, sdhc;
 	uint32_t size, resp[4], ocr_arg, rca = 0, sectors = 0, csd_struct;
 	bool sd2 = false, ccs = false, inserted;
+	bool read_block0 = level >= 3;
 
 	if (board->clocks.gcc == 0 || board->sdhci.gcc_sdcc2_ahb_cbcr == 0 ||
 	    board->sdhci.gcc_sdcc2_apps_cbcr == 0 || board->sdhci.gcc_sdcc2_apps_src == 0) {
@@ -596,6 +714,12 @@ sdhci_card_init(const struct hakios_board *board, bool read_block0)
 			return;
 		}
 	}
+	/* the read API's state, left powered for whatever reads follow */
+	sd_state.sdhc = sdhc;
+	sd_state.rca = rca;
+	sd_state.sectors = sectors;
+	sd_state.ccs = ccs;
+	sd_state.ready = true;
 	say("sdmmc: card identified: RCA %#x, CSD structure %u (%s), %u sectors (%u MiB)%s\n",
 	    rca, csd_struct, csd_struct == 0 ? "SDSC, byte addressed" : "SDHC/SDUC, block addressed",
 	    sectors, sectors >> 11, ccs ? "" : ", block length set to 512");
@@ -603,9 +727,18 @@ sdhci_card_init(const struct hakios_board *board, bool read_block0)
 	if (!read_block0) {
 		return;
 	}
+	if (level >= 4) {
+		/* sdmmc=4: sector 0 through the read API, said as an MBR */
+		if (hakios_sdhci_read_sectors(0, 1, sd_block0) != 0) {
+			return;	/* the API already said, halted and powered off */
+		}
+		sdhc_mbr_say(sd_block0);
+		say("sdmmc: block0 read done: one 512-byte PIO block; no writes issued\n");
+		return;
+	}
 	/* sdmmc=3: read block 0 by PIO and say what came back. The signature
 	 * word is said as it is: a card with no MBR still reads honestly. */
-	if (!sdhc_read_block0(sdhc, sd_block0)) {
+	if (!sdhc_read_sector(sdhc, 0, ccs, sd_block0)) {
 		sdhc_halt(sdhc, "CMD17 (read block 0) data phase failed",
 			  rd(sdhc + SDHCI_INT_STATUS));
 		return;
@@ -640,7 +773,7 @@ hakios_sdhci_init(void)
 		return;
 	}
 	if (asked >= 2) {
-		sdhci_card_init(board, asked >= 3);
+		sdhci_card_init(board, (unsigned)asked);
 		return;
 	}
 	if (board->clocks.gcc == 0 || board->sdhci.gcc_sdcc2_ahb_cbcr == 0 ||
