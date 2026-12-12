@@ -38,6 +38,7 @@ the two the same. What each key means is in `arch/arm64/boot/dts/_template/soc.d
 | `wifi-wcn3990` | `rpmh { }` | `wifi { }`: `radio-model`, `msa-memory`, `msa-memory-size` | `nothing yet: no driver for this radio` |
 | `panel-s6e3fa9` | `pins { }`; `display { }` | `panel { }`: `model`, `supplies`, `supply-mv`, `vddi-gpio`, `vddr-gpio`, `reset`, `te` | `nothing yet: no panel driver (a look-only boot argument is planned)` |
 | `modem-sm7150` | nothing | nothing | `modem=1` |
+| `speaker-wsa88xx` | `pins { }`; `lpass { }` | `speaker-wsa { }`: `shutdown` | `sound=1 looks; sound=2 starts the WSA SoundWire master and enumerates` |
 
 The brightness (`backlight { }`), the thermal floors (`thermal { }`), the PMIC's clock (`rtc { }`, which
 needs `spmi { }` in the SoC file) and the partition that may be written (`storage { }`) are not

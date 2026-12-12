@@ -149,6 +149,7 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_SPEAKER_AMPS) {
 		hakios_speaker_init();  /* boot-arg speaker_probe=N: a look at the speaker amplifiers */
+		hakios_speaker_wsa_init();  /* boot-arg sound=N, feature "speaker-wsa88xx": a look at the WSA amplifiers */
 	}
 	if (CONFIG_HAPTIC) {
 		hakios_haptic_init();  /* boot-arg haptic=N: the vibration motor */

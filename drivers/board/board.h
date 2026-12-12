@@ -50,6 +50,7 @@ enum {
 	HAKIOS_HAS_TOUCH_GOODIX    = 1u << 5,   /* Goodix GT9916 or FocalTech FT3680 on SPI, wired as touch { } says (board/goodix.c) */
 	HAKIOS_HAS_TOUCH_FT3658U   = 1u << 6,   /* FocalTech FT3658U on SPI, wired as touch { } says (board/fts.c) */
 	HAKIOS_HAS_SPEAKER_AW88261 = 1u << 7,   /* two Awinic AW88261 amplifiers on I2C (board/speaker.c, board/sound.c) */
+	HAKIOS_HAS_SPEAKER_WSA88XX = 1u << 27,  /* WSA-macro SoundWire speaker amplifiers (board/speaker.c, WSA section) */
 	HAKIOS_HAS_HAPTIC_AW86927  = 1u << 8,   /* an Awinic AW86927 vibration motor driver (board/haptic.c) */
 	HAKIOS_HAS_TORCH_PM8350C   = 1u << 9,   /* the flash LED module of a PM8350C (board/torch.c) */
 	HAKIOS_HAS_CAMERA_SM7325   = 1u << 10,  /* cameras on an SM7325's camera blocks, powered by a PM8008, wired as
@@ -211,7 +212,11 @@ struct hakios_board {
 	/* the low-power audio subsystem's blocks the microphones' path goes through (soc: lpass { }) */
 	struct {
 		uint32_t tx_macro, va_macro;    /* the codec macros for capture */
+		uint32_t rx_macro, wsa_macro;   /* the codec macros for playback (0: the SoC file does not say) */
 		uint32_t tx_swr, tx_swr_hctl;   /* the SoundWire master of the capture side, and its hardware control register */
+		uint32_t wsa_swr, wsa_swr_hctl; /* the WSA SoundWire master (swr0), and its hardware control register */
+		uint8_t swr_wsa_pins[2];        /* the WSA SoundWire's TLMM pins: its clock, then its data */
+		uint8_t swr_wsa_function[2];    /* ... each one's function on those pins (0: not measured) */
 		uint32_t lpi, lpi_slew;         /* the subsystem's own pins, and their slew rates */
 		uint8_t swr_tx_pin_count;
 		uint8_t swr_tx_pins[4];         /* the TX SoundWire's pins among them: its clock, then its data lines */
@@ -339,6 +344,11 @@ struct hakios_board {
 		uint8_t sound_function;         /* which of those pins' functions is the sound's (the SoC's first MI2S: 1) */
 		uint8_t tdm;                    /* which of the SoC's TDM interfaces they are on: 0 the primary ... 4 the quinary */
 	} speaker;
+
+	/* the WSA amplifiers' shutdown pins (board: speaker-wsa { }): high, the amplifiers run. 0, 0: no section */
+	struct {
+		uint8_t shutdown[2];
+	} speaker_wsa;
 
 	/*
 	 * The one partition of the phone's storage a write may reach, the port's own (board: storage { }):

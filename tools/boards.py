@@ -232,6 +232,7 @@ FEATURE_BOOTARGS = {
     'touch-ft5x06': 'touchscreen=-1 looks; touchscreen=1',
     'touch-sec-ts': 'touchscreen=-1 looks; touchscreen=1',
     'speaker-aw88261': 'speaker_probe=N looks; sound=N with adsp=1',
+    'speaker-wsa88xx': 'sound=1 looks; sound=2 starts the WSA SoundWire master and enumerates',
     'haptic-aw86927': 'haptic=N',
     'imu-lsm6dso': 'sensors=1 looks; sensors=2 follows the orientation',
     'imu-bmi160': 'sensors=1 looks; sensors=2 follows the orientation',
@@ -249,7 +250,7 @@ FEATURE_BOOTARGS = {
 PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'camera', 'wifi', 'mic', 'modem', 'panel')
 # ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
-                          'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
+                          'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'speaker-wsa88xx': 'speaker_wsa', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
                           'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'touch-sec-ts': 'touch_i2c',
                           'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
                           'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750', 'panel-s6e3fa9': 'panel'}
@@ -1148,7 +1149,10 @@ def table_text(socs, boards):
                     f'.swr_tx_pins = {{ {", ".join(str(v) for v in lpass["swr_tx_pins"])} }}, '
                     f'.swr_tx_slew = {{ {", ".join(str(v) for v in lpass["swr_tx_slew"])} }}'
                     + ''.join(f', .{key} = {lpass[key]:#x}' for key in ('afe_vote_macro', 'afe_vote_dcodec',
-                                'afe_clk_tx_core', 'afe_clk_tx_npl', 'afe_clk_hz') if key in lpass)
+                                'afe_clk_tx_core', 'afe_clk_tx_npl', 'afe_clk_hz',
+                                'rx_macro', 'wsa_macro', 'wsa_swr', 'wsa_swr_hctl') if key in lpass)
+                    + ''.join(f', .{key} = {{ {", ".join(str(v) for v in (lpass[key][:2] + [0, 0])[:2])} }}'
+                              for key in ('swr_wsa_pins', 'swr_wsa_function') if key in lpass)
                     + ',',
                     '\t\t},']
         if 'smmu' in soc:
@@ -1245,6 +1249,9 @@ def table_text(socs, boards):
                        f'.interrupt = {{ {amps["interrupts"][0]}, {amps["interrupts"][1]} }},\n\t\t\t'
                        f'.sound_pin = {{ {", ".join(str(pin) for pin in amps["sound_pins"])} }}, '
                        f'.sound_function = {amps["sound_function"]}, .tdm = {amps.get("tdm", 0)} }},')
+        wsa = board.get('speaker_wsa')
+        if wsa:
+            out.append(f'\t\t.speaker_wsa = {{ .shutdown = {{ {wsa["shutdown"][0]}, {wsa["shutdown"][1]} }} }},')
         torch = board.get('torch')
         if torch:
             out.append(f'\t\t.torch = {{ .flash = {torch["flash"]:#05x}, .temp_alarm = {torch["alarm"]:#05x} }},')

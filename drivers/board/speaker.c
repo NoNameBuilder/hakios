@@ -1188,3 +1188,348 @@ hakios_speaker_init(void)
 		thread_deallocate(thread);
 	}
 }
+
+/* ---- the WSA amplifiers, on the WSA macro's SoundWire master ------------------------------------------
+ *
+ * A board with WSA speaker amplifiers (feature "speaker-wsa88xx") has no Awinic pair and no I2C bus
+ * above: its amplifiers sit on the SoundWire bus of the WSA macro (swr0 in the stock tree), fed by
+ * the RX macro. Nothing here plays a note. This is the bring-up-and-enumerate probe the TX master in
+ * board/mic.c already does for the capture side, copied in shape to the WSA master (below, the
+ * register offsets and the FIFO protocol are that master's, as mic.c has them):
+ *
+ *   sound=1    a look: the WSA SoundWire and amplifier-shutdown pins as found, and the profile's
+ *              macro/master addresses said (nothing is written to any pin or block)
+ *   sound=2    ... and the master started and asked who is on its bus: the shutdown pins driven high
+ *              (as the stock tree's active state has them), the SoundWire pins to the profile's
+ *              functions, the master on as in mic.c, every enumerated device's ID said; then the
+ *              master off and every pin as it was found
+ *
+ * ponytail: probe + enumerate only. No WSA-slave register tables, port programming or RX/WSA-macro
+ * clock sequence are sourced for any phone yet (the stock tree names the macros and pins but carries
+ * no swr0 register base, no pin-function numbers and no slave IDs), so sound=2 refuses, with a line
+ * saying so, until the SoC file gives wsa-swr, wsa-swr-hctl and swr-wsa-function; and it assumes the
+ * LPASS macro clocks the boot chain or the DSP left running, as mic.c's votes are not repeated here.
+ * Add the macro clock sequence and the slave programming when a phone's values are measured.
+ */
+
+#define WSA_SWRM_COMP_CFG               0x0004
+#define WSA_SWRM_COMP_SW_RESET          0x0008
+#define WSA_SWRM_COMP_STATUS            0x0014
+#define WSA_SWRM_INTERRUPT_EN           0x0204
+#define WSA_SWRM_INTERRUPT_CLEAR        0x0208
+#define WSA_SWRM_CPU1_INTERRUPT_EN      0x0210
+#define WSA_SWRM_CMD_FIFO_WR_CMD        0x0300
+#define WSA_SWRM_CMD_FIFO_RD_CMD        0x0304
+#define WSA_SWRM_CMD_FIFO_STATUS        0x030c
+#define WSA_SWRM_CMD_FIFO_CFG           0x0314
+#define WSA_SWRM_CMD_FIFO_RD_FIFO       0x0318
+#define WSA_SWRM_ENUMERATOR_CFG         0x0500
+#define WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_1(m) (0x0530 + 0x8 * (m))
+#define WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_2(m) (0x0534 + 0x8 * (m))
+#define WSA_SWRM_MCP_FRAME_CTRL_BANK0   0x101c
+#define WSA_SWRM_MCP_BUS_CTRL           0x1044
+#define WSA_SWRM_MCP_CFG                0x1048
+#define WSA_SWRM_MCP_SLV_STATUS         0x1090
+#define WSA_SWRM_INTERRUPT_STATUS_MASK  0x1fdfd
+#define WSA_BUS_HZ                      9600000         /* as mic.c's TX bus (FREQ_MCLK 1); unmeasured for swr0 */
+#define WSA_ROWS                        50
+#define WSA_COLUMNS                     2
+#define WSA_FRAME_SYNC_HZ               4000
+#define WSA_HCTL_OFF                    (hakios_board()->lpass.wsa_swr_hctl & 0xfffu)
+
+struct wsa_block {
+	const char *name;
+	uint32_t phys, size;
+	vm_offset_t base;
+};
+
+static struct wsa_block wsa_swr_block = { "the WSA SoundWire master", 0, 0x2000 };
+static struct wsa_block wsa_hctl_block = { "the WSA SoundWire master's HCTL", 0, 0x1000 };
+static bool wsa_broken, wsa_master_taken, wsa_pins_taken;
+static uint32_t wsa_found_hctl, wsa_found_cfg[4], wsa_found_io[4];
+static uint8_t wsa_read_id;
+static uint32_t wsa_level;
+
+static bool
+wsa_put(struct wsa_block *b, const char *name, uint32_t offset, uint32_t value, uint32_t check)
+{
+	uint32_t back;
+
+	if (wsa_broken) {
+		return false;
+	}
+	if (b->base == 0) {
+		b->base = ml_io_map(b->phys, b->size);
+	}
+	wr(b->base + offset, value);
+	back = rd(b->base + offset);
+	if ((back & check) != (value & check)) {
+		say("speaker-wsa: %s %s (%#x) <- %#x, but it reads %#x: STOPPING HERE\n", b->name, name, b->phys + offset, value, back);
+		wsa_broken = true;
+		return false;
+	}
+	say("speaker-wsa: %s %s (%#x) <- %#x%s\n", b->name, name, b->phys + offset, value, check ? ", reads back" : "");
+	return true;
+}
+
+static uint32_t
+wsa_swr_rd(uint32_t offset)
+{
+	if (wsa_swr_block.base == 0) {
+		wsa_swr_block.base = ml_io_map(wsa_swr_block.phys, wsa_swr_block.size);
+	}
+	return rd(wsa_swr_block.base + offset);
+}
+
+/* the master on, as mic.c's master_on() starts the TX one: HCTL gate, the reset written twice,
+ * 50 rows x 2 columns, auto-enumeration, 31 pings, 3 FIFO retries, the link polled */
+static bool
+wsa_master_on(void)
+{
+	uint32_t ssp = WSA_BUS_HZ * 2 / (WSA_ROWS * WSA_COLUMNS * WSA_FRAME_SYNC_HZ), cfg;
+	bool linked = false;
+
+	if (wsa_hctl_block.base == 0) {
+		wsa_hctl_block.base = ml_io_map(wsa_hctl_block.phys, wsa_hctl_block.size);
+	}
+	wsa_found_hctl = rd(wsa_hctl_block.base + WSA_HCTL_OFF);
+	wsa_master_taken = true;
+	if (!wsa_put(&wsa_hctl_block, "HCTL: bit 1 cleared", WSA_HCTL_OFF, wsa_found_hctl & ~2u, 0x3)) {
+		return false;
+	}
+	spin_us(505);
+	if (!wsa_put(&wsa_swr_block, "COMP_SW_RESET", WSA_SWRM_COMP_SW_RESET, 1, 0) ||
+	    !wsa_put(&wsa_swr_block, "COMP_SW_RESET", WSA_SWRM_COMP_SW_RESET, 1, 0) ||
+	    !wsa_put(&wsa_swr_block, "MCP_BUS_CTRL", WSA_SWRM_MCP_BUS_CTRL, 1, 0)) {
+		return false;
+	}
+	cfg = (wsa_swr_rd(WSA_SWRM_MCP_CFG) & ~0x3e0000u) | 0x1fu << 17;
+	if (!wsa_put(&wsa_swr_block, "MCP_FRAME_CTRL_BANK0: 50 rows, 2 columns", WSA_SWRM_MCP_FRAME_CTRL_BANK0,
+	    1u << 3 | (ssp - 1) << 16, 0xffffffff) ||
+	    !wsa_put(&wsa_swr_block, "ENUMERATOR_CFG: auto", WSA_SWRM_ENUMERATOR_CFG, 1, 1) ||
+	    !wsa_put(&wsa_swr_block, "MCP_CFG: 31 pings", WSA_SWRM_MCP_CFG, cfg, 0x3e0000) ||
+	    !wsa_put(&wsa_swr_block, "CMD_FIFO_CFG: 3 retries", WSA_SWRM_CMD_FIFO_CFG, 3, 0xff) ||
+	    !wsa_put(&wsa_swr_block, "MCP_BUS_CTRL", WSA_SWRM_MCP_BUS_CTRL, 2, 0) ||
+	    !wsa_put(&wsa_swr_block, "COMP_CFG: interrupts as pulses", WSA_SWRM_COMP_CFG, 2, 0) ||
+	    !wsa_put(&wsa_swr_block, "INTERRUPT_CLEAR", WSA_SWRM_INTERRUPT_CLEAR, 0xffffffff, 0) ||
+	    !wsa_put(&wsa_swr_block, "INTERRUPT_EN", WSA_SWRM_INTERRUPT_EN, WSA_SWRM_INTERRUPT_STATUS_MASK, 0) ||
+	    !wsa_put(&wsa_swr_block, "CPU1_INTERRUPT_EN", WSA_SWRM_CPU1_INTERRUPT_EN, WSA_SWRM_INTERRUPT_STATUS_MASK, 0) ||
+	    !wsa_put(&wsa_swr_block, "COMP_CFG: on", WSA_SWRM_COMP_CFG, 3, 0)) {
+		return false;
+	}
+	for (int i = 0; i < 100 && !linked; i++) {
+		linked = wsa_swr_rd(WSA_SWRM_COMP_STATUS) & 1;
+		if (!linked) {
+			spin_us(510);
+		}
+	}
+	say("speaker-wsa: the SoundWire link %s (COMP_STATUS %#x)\n", linked ? "IS UP" : "DID NOT COME UP",
+	    wsa_swr_rd(WSA_SWRM_COMP_STATUS));
+	if (!linked) {
+		return false;
+	}
+	return wsa_put(&wsa_swr_block, "CMD_FIFO_CFG: | 0x80000000", WSA_SWRM_CMD_FIFO_CFG,
+	    wsa_swr_rd(WSA_SWRM_CMD_FIFO_CFG) | 0x80000000u, 0);
+}
+
+static void
+wsa_master_off(void)
+{
+	if (!wsa_master_taken) {
+		return;
+	}
+	wsa_broken = false;
+	(void)wsa_put(&wsa_swr_block, "COMP_CFG: off", WSA_SWRM_COMP_CFG, 0, 0);
+	(void)wsa_put(&wsa_swr_block, "INTERRUPT_EN: none", WSA_SWRM_INTERRUPT_EN, 0, 0);
+	(void)wsa_put(&wsa_swr_block, "CPU1_INTERRUPT_EN: none", WSA_SWRM_CPU1_INTERRUPT_EN, 0, 0);
+	(void)wsa_put(&wsa_swr_block, "COMP_SW_RESET", WSA_SWRM_COMP_SW_RESET, 1, 0);
+	(void)wsa_put(&wsa_hctl_block, "HCTL, as it was found", WSA_HCTL_OFF, wsa_found_hctl, 0x3);
+	wsa_master_taken = false;
+}
+
+/* one register read over the command FIFO, as mic.c's swr_read: false if the answer does not come */
+static bool
+wsa_swr_read(uint8_t device, uint16_t reg, uint8_t *value)
+{
+	uint32_t answer = 0;
+
+	wsa_read_id = wsa_read_id < 14 ? wsa_read_id + 1 : 0;
+	wr(wsa_swr_block.base + WSA_SWRM_CMD_FIFO_RD_CMD,
+	    reg | (uint32_t)wsa_read_id << 16 | (uint32_t)device << 20 | 1u << 24);
+	spin_us(255);
+	for (int tries = 0; tries < 4; tries++) {
+		for (int i = 0; i < 20 && ((wsa_swr_rd(WSA_SWRM_CMD_FIFO_STATUS) >> 16) & 0x1f) == 0; i++) {
+			spin_us(500);
+		}
+		answer = wsa_swr_rd(WSA_SWRM_CMD_FIFO_RD_FIFO);
+		if (((answer >> 8) & 0xf) == wsa_read_id) {
+			*value = (uint8_t)answer;
+			return true;
+		}
+		spin_us(505);
+	}
+	say("speaker-wsa: SoundWire: device %u register %#x: no answer (fifo %#x, last %#x)\n", device, reg,
+	    wsa_swr_rd(WSA_SWRM_CMD_FIFO_STATUS), answer);
+	return false;
+}
+
+/* who is on the bus: every enumerated device's ID said. The amplifiers' own IDs are not known for
+ * any board yet, so any nonzero ID counts; a count of 0 after the wait is the token that says none came. */
+static unsigned
+wsa_enumerate(void)
+{
+	unsigned found = 0, waited;
+
+	for (waited = 0; waited < 200; waited++) {
+		for (uint8_t d = 1; d <= 11; d++) {
+			uint64_t id = (uint64_t)wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_2(d)) << 32 |
+			    wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_1(d));
+
+			if ((id & 0xffffffffffffull) != 0) {
+				found++;
+				break;
+			}
+		}
+		if (found != 0) {
+			break;
+		}
+		sleep_ms(1);
+	}
+	found = 0;
+	for (uint8_t d = 1; d <= 11; d++) {
+		uint64_t id = (uint64_t)wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_2(d)) << 32 |
+		    wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_1(d));
+		uint32_t status = (wsa_swr_rd(WSA_SWRM_MCP_SLV_STATUS) >> (2 * d)) & 3;
+
+		if ((id & 0xffffffffffffull) != 0) {
+			uint8_t scp_id = 0;
+
+			say("speaker-wsa:   device %u: ID %#llx, status %u\n", d, id & 0xffffffffffffull, status);
+			if (wsa_swr_read(d, 0x0050, &scp_id)) {   /* the SoundWire SCP DEVICE_ID_0, as mic.c reads it */
+				say("speaker-wsa:   device %u: SCP DEVICE_ID_0 (0x50) = %#x\n", d, scp_id);
+			}
+			found++;
+		}
+	}
+	say("speaker-wsa: %u SoundWire device(s) enumerated on swr0 after %u ms (slave status %#x)\n", found, waited,
+	    wsa_swr_rd(WSA_SWRM_MCP_SLV_STATUS));
+	return found;
+}
+
+/* the four pins, in order: the SoundWire clock and data (the SoC file's), then the two shutdowns (the board's) */
+static unsigned
+wsa_pin(unsigned i)
+{
+	const struct hakios_board *b = hakios_board();
+
+	return i < 2 ? b->lpass.swr_wsa_pins[i] : b->speaker_wsa.shutdown[i - 2];
+}
+
+static bool
+wsa_pins_on(void)
+{
+	const struct hakios_board *b = hakios_board();
+
+	for (unsigned i = 0; i < 4; i++) {
+		wsa_found_cfg[i] = rd(GPIO_CFG(wsa_pin(i)));
+		wsa_found_io[i] = rd(GPIO_IO(wsa_pin(i)));
+	}
+	wsa_pins_taken = true;
+	for (unsigned i = 0; i < 2; i++) {
+		/* the stock tree's active states: the shutdowns output high at 16 mA, no pull */
+		gpio_output(wsa_pin(i + 2), true, PULL_NONE, 16);
+	}
+	sleep_ms(2);
+	for (unsigned i = 0; i < 2; i++) {
+		/* the SoundWire pins: the profile's functions, bus-hold, 2 mA (clock) and 4 mA (data) */
+		gpio_configure(wsa_pin(i), b->lpass.swr_wsa_function[i], PULL_KEEPER, i == 0 ? 2 : 4, false);
+	}
+	return !wsa_broken;
+}
+
+static void
+wsa_pins_restore(void)
+{
+	if (!wsa_pins_taken) {
+		return;
+	}
+	for (unsigned i = 0; i < 4; i++) {
+		wr(GPIO_CFG(wsa_pin(i)), wsa_found_cfg[i]);
+		wr(GPIO_IO(wsa_pin(i)), wsa_found_io[i] & 2);
+	}
+	wsa_pins_taken = false;
+}
+
+static void
+wsa_thread(__unused void *parameter, __unused wait_result_t result)
+{
+	const struct hakios_board *b = hakios_board();
+	bool done = false;
+
+	if (tlmm == 0) {
+		tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
+	}
+	say("speaker-wsa: a look at the phone's WSA speaker amplifiers (level %u; nothing is switched on yet)\n", wsa_level);
+	for (unsigned i = 0; i < 4; i++) {
+		static const char *const what[4] = { "the WSA SoundWire clock", "the WSA SoundWire data",
+		    "amplifier 1's shutdown", "amplifier 2's shutdown" };
+
+		if (i < 2 && b->lpass.swr_wsa_pins[i] == 0 && b->lpass.swr_wsa_pins[1 - i] == 0) {
+			continue;               /* (the SoC file names no WSA SoundWire pins) */
+		}
+		show_pin(wsa_pin(i), what[i]);
+	}
+	say("speaker-wsa: rx-macro %#x, wsa-macro %#x, wsa-swr %#x, wsa-swr-hctl %#x (0: not measured for this SoC)\n",
+	    b->lpass.rx_macro, b->lpass.wsa_macro, b->lpass.wsa_swr, b->lpass.wsa_swr_hctl);
+	if (wsa_level < 2) {
+		say("speaker-wsa: look only (sound=1): no pin and no register written\n");
+	} else if (b->lpass.wsa_swr == 0 || b->lpass.wsa_swr_hctl == 0) {
+		say("speaker-wsa: no wsa-swr/wsa-swr-hctl in lpass { }: the master is not touched\n");
+	} else if (b->lpass.swr_wsa_function[0] == 0 || b->lpass.swr_wsa_function[1] == 0) {
+		say("speaker-wsa: the WSA SoundWire pins' functions are not measured (swr-wsa-function): the master is not touched\n");
+	} else {
+		wsa_swr_block.phys = b->lpass.wsa_swr;
+		wsa_hctl_block.phys = b->lpass.wsa_swr_hctl & ~0xfffu;
+		say("speaker-wsa: the LPASS macro clocks are not voted here: this assumes the boot chain or the DSP left them running\n");
+		done = wsa_pins_on() && wsa_master_on() && wsa_enumerate() != 0;
+		wsa_master_off();
+		wsa_pins_restore();
+	}
+	say("speaker-wsa: %s\n", done || wsa_level < 2 ? "done" : "STOPPED SHORT: see above; every pin restored as found");
+	thread_terminate(current_thread());
+}
+
+void
+hakios_speaker_wsa_init(void)
+{
+	const struct hakios_board *b = hakios_board();
+	thread_t thread;
+
+	if (!PE_parse_boot_argn("sound", &wsa_level, sizeof(wsa_level)) || wsa_level == 0) {
+		return;
+	}
+	if (!hakios_board_has(HAKIOS_HAS_SPEAKER_WSA88XX)) {
+		/* every address below is one phone's: not on a board that does not say it is wired the same */
+		say("speaker-wsa: disabled: this board's board.dts lists no \"speaker-wsa88xx\"\n");
+		wsa_level = 0;
+		return;
+	}
+	if (b->pins.tlmm == 0 || b->lpass.wsa_macro == 0) {
+		say("speaker-wsa: disabled: the SoC file does not say where the pins and the WSA macro are (pins { }, lpass { })\n");
+		wsa_level = 0;
+		return;
+	}
+	if ((b->speaker_wsa.shutdown[0] == 0 && b->speaker_wsa.shutdown[1] == 0) ||
+	    b->speaker_wsa.shutdown[0] == b->speaker_wsa.shutdown[1]) {
+		say("speaker-wsa: disabled: the board file does not say which pins shut the amplifiers down (speaker-wsa { })\n");
+		wsa_level = 0;
+		return;
+	}
+	wsa_level = wsa_level > 2 ? 2 : wsa_level;  /* (no playback here yet: sound=3 and up are this probe's level 2) */
+	if (kernel_thread_start(wsa_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	} else {
+		say("speaker-wsa: no thread\n");
+		wsa_level = 0;
+	}
+}
