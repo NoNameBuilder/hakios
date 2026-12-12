@@ -469,6 +469,35 @@ sdhc_clock_on(vm_offset_t sdhc)
 	return false;
 }
 
+/* the host clock gate off: the CLOCK_CONTROL low word cleared (INT_EN,
+ * CARD_EN and the divider), the stop hs200's restore already does inline.
+ * The unwind half of sdhc_clock_on; called after bus power-off, as
+ * mainline's remove path powers off in sdhci_remove_host and gates the
+ * clocks afterwards (sdhci-msm remove). A re-probe re-enables symmetric-
+ * ally (sdhc_clock_on sets the bits again). */
+static void
+sdhc_clock_off(vm_offset_t sdhc)
+{
+	wr(sdhc + SDHCI_CLOCK_RESET, rd(sdhc + SDHCI_CLOCK_RESET) & ~0xffffu);
+}
+
+/* the GCC branches off: ENABLE bits cleared (adreno.c's teardown idiom),
+ * no poll -- nothing reads the host again after a halt. gcc == 0 (state
+ * never stored) is a no-op. */
+static void
+sdhc_gcc_off(vm_offset_t gcc, uint32_t ahb_cbcr, uint32_t apps_cbcr)
+{
+	if (gcc == 0) {
+		return;
+	}
+	if (ahb_cbcr != 0) {
+		wr(gcc + ahb_cbcr, rd(gcc + ahb_cbcr) & ~CBCR_ENABLE);
+	}
+	if (apps_cbcr != 0) {
+		wr(gcc + apps_cbcr, rd(gcc + apps_cbcr) & ~CBCR_ENABLE);
+	}
+}
+
 /* bus power at 3.3 V on, the POWER_CONTROL byte of the word at 0x28
  * (SDHCI_POWER_330 | SDHCI_POWER_ON, as sdhci_set_power_noreg() writes it,
  * sdhci.c -- the MSM ops set_power is that function) */
@@ -564,12 +593,21 @@ sd_unstuff(const uint32_t resp[4], unsigned start, unsigned len)
 	return value;
 }
 
-/* the failure exit for a command: say the halt and the status, power off */
+/* defined below the API state structs: gate the stored GCC branches
+ * for whichever state owns this host (stored at clock-on time, before
+ * the first halt can fire; ready stays false until identification). */
+static void sdhc_halt_gcc_unwind(vm_offset_t sdhc);
+
+/* the failure exit for a command: say the halt and the status, then
+ * unwind -- bus power off, host clock gate off, then the GCC branches.
+ * Tokens print first, as before; nothing reads the host after. */
 static void
 sdhc_halt(vm_offset_t sdhc, const char *what, uint32_t status)
 {
 	say("sdmmc: halt: %s (INT_STATUS %#x): identification stopped\n", what, status);
 	sdhc_power(sdhc, false);
+	sdhc_clock_off(sdhc);
+	sdhc_halt_gcc_unwind(sdhc);
 }
 
 
@@ -833,6 +871,8 @@ static struct {
 	uint32_t sectors;
 	bool ccs;
 	bool ready;
+	vm_offset_t gcc;	/* for the API halt's GCC unwind; 0 until stored */
+	uint32_t ahb_cbcr, apps_cbcr;
 } sd_state;
 
 /* the eMMC read/write APIs' gate, left behind only by an emmc>=6
@@ -845,8 +885,23 @@ static struct {
 	vm_offset_t sdhc;
 	bool sector_mode;
 	bool ready;
+	vm_offset_t gcc;	/* for the API halt's GCC unwind; 0 until stored */
+	uint32_t ahb_cbcr, apps_cbcr;
 } emmc_state;
 static uint32_t emmc_sectors;
+
+/* sdhc_halt's GCC tail: the state that owns this host (matched on the
+ * host base, gcc stored at clock-on) loses its branches. No match or
+ * gcc == 0 (never stored): no-op, fail-soft. */
+static void
+sdhc_halt_gcc_unwind(vm_offset_t sdhc)
+{
+	if (sdhc == sd_state.sdhc) {
+		sdhc_gcc_off(sd_state.gcc, sd_state.ahb_cbcr, sd_state.apps_cbcr);
+	} else if (sdhc == emmc_state.sdhc) {
+		sdhc_gcc_off(emmc_state.gcc, emmc_state.ahb_cbcr, emmc_state.apps_cbcr);
+	}
+}
 
 /* read count 512-byte sectors starting at lba into buf (caller-owned, no
  * alignment or contiguity need: PIO fills it word by word; no count cap
@@ -888,6 +943,8 @@ hakios_sdhci_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf)
 			    "card power off, read/write API closed\n",
 			    lba + i, rd(sd_state.sdhc + SDHCI_INT_STATUS));
 			sdhc_power(sd_state.sdhc, false);
+			sdhc_clock_off(sd_state.sdhc);
+			sdhc_gcc_off(sd_state.gcc, sd_state.ahb_cbcr, sd_state.apps_cbcr);
 			sd_state.ready = false;
 			return -1;
 		}
@@ -934,6 +991,8 @@ hakios_sdhci_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf)
 			    "card power off, read/write API closed\n",
 			    lba + i, rd(sd_state.sdhc + SDHCI_INT_STATUS));
 			sdhc_power(sd_state.sdhc, false);
+			sdhc_clock_off(sd_state.sdhc);
+			sdhc_gcc_off(sd_state.gcc, sd_state.ahb_cbcr, sd_state.apps_cbcr);
 			sd_state.ready = false;
 			return -1;
 		}
@@ -1007,6 +1066,8 @@ hakios_emmc_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf)
 			    "card power off, read/write API closed\n",
 			    lba + i, rd(emmc_state.sdhc + SDHCI_INT_STATUS));
 			sdhc_power(emmc_state.sdhc, false);
+			sdhc_clock_off(emmc_state.sdhc);
+			sdhc_gcc_off(emmc_state.gcc, emmc_state.ahb_cbcr, emmc_state.apps_cbcr);
 			emmc_state.ready = false;
 			return -1;
 		}
@@ -1057,6 +1118,8 @@ hakios_emmc_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf)
 			    "card power off, read/write API closed\n",
 			    lba + i, rd(emmc_state.sdhc + SDHCI_INT_STATUS));
 			sdhc_power(emmc_state.sdhc, false);
+			sdhc_clock_off(emmc_state.sdhc);
+			sdhc_gcc_off(emmc_state.gcc, emmc_state.ahb_cbcr, emmc_state.apps_cbcr);
 			emmc_state.ready = false;
 			return -1;
 		}
@@ -1643,19 +1706,35 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 	 * on (the probe's sequence, at 400 kHz instead of 19.2 MHz) */
 	if (!rcgr_set_ident(gcc, board->sdhci.gcc_sdcc2_apps_src)) {
 		say("sdmmc: the SDCC2 identification clock did not take\n");
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(gcc, board->sdhci.gcc_sdcc2_ahb_cbcr,
+			     board->sdhci.gcc_sdcc2_apps_cbcr);
 		return;
 	}
 	if (!cbcr_on(gcc, board->sdhci.gcc_sdcc2_ahb_cbcr) ||
 	    !cbcr_on(gcc, board->sdhci.gcc_sdcc2_apps_cbcr)) {
 		say("sdmmc: a SDCC2 clock stays off\n");
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(gcc, board->sdhci.gcc_sdcc2_ahb_cbcr,
+			     board->sdhci.gcc_sdcc2_apps_cbcr);
 		return;
 	}
+	/* record the unwind targets before the first halt can fire (the
+	 * API gate stays closed: ready is set only at identification) */
+	sd_state.sdhc = sdhc;
+	sd_state.gcc = gcc;
+	sd_state.ahb_cbcr = board->sdhci.gcc_sdcc2_ahb_cbcr;
+	sd_state.apps_cbcr = board->sdhci.gcc_sdcc2_apps_cbcr;
 	if (!sdhc_reset_all(sdhc)) {
 		say("sdmmc: halt: the host software reset never completed\n");
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(sd_state.gcc, sd_state.ahb_cbcr, sd_state.apps_cbcr);
 		return;
 	}
 	if (!sdhc_clock_on(sdhc)) {
 		say("sdmmc: halt: the host internal clock never stabilised\n");
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(sd_state.gcc, sd_state.ahb_cbcr, sd_state.apps_cbcr);
 		return;
 	}
 	sdhc_power(sdhc, true);
@@ -1680,6 +1759,8 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 	if (!inserted) {
 		say("sdmmc: no card (card detect low): identification skipped\n");
 		sdhc_power(sdhc, false);
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(sd_state.gcc, sd_state.ahb_cbcr, sd_state.apps_cbcr);
 		return;
 	}
 
@@ -2241,19 +2322,35 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 	}
 	if (!rcgr_set_ident(gcc, board->sdhci.gcc_sdcc1_apps_src)) {
 		say("emmc: the SDCC1 identification clock did not take\n");
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(gcc, board->sdhci.gcc_sdcc1_ahb_cbcr,
+			     board->sdhci.gcc_sdcc1_apps_cbcr);
 		return;
 	}
 	if (!cbcr_on(gcc, board->sdhci.gcc_sdcc1_ahb_cbcr) ||
 	    !cbcr_on(gcc, board->sdhci.gcc_sdcc1_apps_cbcr)) {
 		say("emmc: a SDCC1 clock stays off\n");
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(gcc, board->sdhci.gcc_sdcc1_ahb_cbcr,
+			     board->sdhci.gcc_sdcc1_apps_cbcr);
 		return;
 	}
+	/* record the unwind targets before the first halt can fire (the
+	 * API gate stays closed: ready is set only by an arming below) */
+	emmc_state.sdhc = sdhc;
+	emmc_state.gcc = gcc;
+	emmc_state.ahb_cbcr = board->sdhci.gcc_sdcc1_ahb_cbcr;
+	emmc_state.apps_cbcr = board->sdhci.gcc_sdcc1_apps_cbcr;
 	if (!sdhc_reset_all(sdhc)) {
 		say("emmc: halt: the host software reset never completed\n");
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(emmc_state.gcc, emmc_state.ahb_cbcr, emmc_state.apps_cbcr);
 		return;
 	}
 	if (!sdhc_clock_on(sdhc)) {
 		say("emmc: halt: the host internal clock never stabilised\n");
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(emmc_state.gcc, emmc_state.ahb_cbcr, emmc_state.apps_cbcr);
 		return;
 	}
 	sdhc_power(sdhc, true);
@@ -2525,6 +2622,8 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 	} else {
 		say("emmc: identification done: sector 0 read once by PIO; power off, no writes issued\n");
 		sdhc_power(sdhc, false);
+		sdhc_clock_off(sdhc);
+		sdhc_gcc_off(emmc_state.gcc, emmc_state.ahb_cbcr, emmc_state.apps_cbcr);
 	}
 }
 
