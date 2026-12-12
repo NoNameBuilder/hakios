@@ -104,6 +104,12 @@ int hakios_guard_decibels(uint64_t ratio);                     /* 10 log10 of a 
 /* boot-arg rec_sound_fed=1: the recording (rec_sound=N) has what the guard let through instead of what Darwin wrote */
 bool hakios_audio_recording_fed(void);
 void hakios_audio_record_fed(const int16_t *frames, uint32_t count);
+/* USB audio IN (dwc3 usb=8): the mic path pushes mono 48 kHz frames here
+ * from its listen loop (gated at the dwc3 side: alt1 + endpoint on only,
+ * else dropped there); hakios_mic_capture_want raises the listen loop
+ * itself -- the counted twin of the /dev/hakios-mic open. */
+void hakios_uac_in_feed(const int16_t *mono, uint32_t frames);
+void hakios_mic_capture_want(bool want);
 
 /*
  * The audio DSP's services, for the sound's path (bsd/dev/board/adsp.c, bsd/dev/board/sound.c).

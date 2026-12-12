@@ -1741,7 +1741,8 @@ static uint64_t ring_read;                      /* frames taken from it (one rea
 static bool ring_primed;                        /* the reader is RING_KEEP behind; false after it ran dry */
 static uint64_t ring_skipped, ring_dry;         /* frames skipped, reads that found too little: said when Darwin stops */
 static volatile uint32_t darwin_wants;             /* the device is open */
-static unsigned mic_opens;                         /* opens of the node: wants goes only at the last close */
+static unsigned mic_opens;
+static unsigned mic_usb_wants;   /* USB capture wants (dwc3 usb=8): folded into darwin_wants like mic_opens */                         /* opens of the node: wants goes only at the last close */
 static volatile bool stopping;                  /* the run ends (hakios_mic_dsp_down()) */
 
 static void
@@ -1812,8 +1813,24 @@ mic_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unuse
 	if (mic_opens > 0) {
 		mic_opens--;
 	}
-	darwin_wants = mic_opens > 0 ? 1 : 0;
+	darwin_wants = (mic_opens > 0 || mic_usb_wants > 0) ? 1 : 0;
 	return 0;
+}
+
+/* USB audio IN (dwc3 usb=8): one more capture consumer. The listen loop
+ * runs while the count is nonzero (for_darwin waits on it) and pushes
+ * mono frames to hakios_uac_in_feed beside ring_put. Counted so a
+ * Darwin close cannot stop a USB capture Darwin never opened. */
+void
+hakios_mic_capture_want(bool want)
+{
+	if (want) {
+		mic_usb_wants++;
+	} else if (mic_usb_wants) {
+		mic_usb_wants--;
+	}
+	darwin_wants = (mic_opens > 0 || mic_usb_wants > 0) ? 1 : 0;
+	say("mic: capture want %u (usb in)\n", mic_usb_wants);
 }
 
 static const struct cdevsw mic_cdevsw = {
@@ -1926,6 +1943,7 @@ listen(bool for_darwin)
 			if (for_darwin) {
 				ring_put(samples, got);
 			}
+			hakios_uac_in_feed(samples, got);
 			if (hakios_audio_recording_mic()) {
 				for (uint32_t i = 0; i < got; i += 240) {
 					uint32_t n = got - i < 240 ? got - i : 240;
