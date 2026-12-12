@@ -2005,12 +2005,28 @@ step_gmu_start(void)
  * The GMU raises and drops the 3D core's supply by itself, through command slots of its own
  * (step 7) and a sequencer in the always-on part of the SoC, "PDC". On this SoC the always-on
  * processor programs the PDC; left to us are its two enabling registers and the GMU side's
- * little program (vendor's a6xx_load_pdc_ucode with pdc_in_aop, a6xx_load_rsc_ucode: after the
- * firmware has started and before the message queues are).
+ * little program. GEN1 is the exception: no AOP program there, so the stock driver loads
+ * the sequencer's own program and command slots itself (below; vendor _load_gmu_rpmh_ucode
+ * and a6xx_load_rsc_ucode: after the firmware has started and before the queues are).
  */
 static struct block pdc = { "pdc", 0, 0x10000 };        /* soc: adreno { } pdc (dt: qcom,gmu "kgsl_gmu_pdc_cfg") */
+static struct block pdc_seq = { "pdc_seq", 0, 0x10000 };        /* soc: adreno { } pdc-seq ("kgsl_gmu_pdc_seq"); 0: GEN1 PDC program skipped */
 #define PDC_GPU_ENABLE          (4 * 0x1140)
 #define PDC_GPU_SEQ_START_ADDR  (4 * 0x1148)
+/* word offsets: stock a6xx_reg.h:1104-1136; command slots stride 4 words (PDC_CMD_OFFSET, adreno_a6xx_gmu.c:72) */
+#define PDC_GPU_SEQ_MEM_0       (4 * 0x0000)
+#define PDC_GPU_TCS1_CONTROL    (4 * 0x1572)
+#define PDC_GPU_TCS1_CMD_ENABLE_BANK    (4 * 0x1573)
+#define PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK    (4 * 0x1574)
+#define PDC_GPU_TCS1_CMD0_MSGID    (4 * 0x1575)
+#define PDC_GPU_TCS1_CMD0_ADDR    (4 * 0x1576)
+#define PDC_GPU_TCS1_CMD0_DATA    (4 * 0x1577)
+#define PDC_GPU_TCS3_CONTROL    (4 * 0x15d6)
+#define PDC_GPU_TCS3_CMD_ENABLE_BANK    (4 * 0x15d7)
+#define PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK    (4 * 0x15d8)
+#define PDC_GPU_TCS3_CMD0_MSGID    (4 * 0x15d9)
+#define PDC_GPU_TCS3_CMD0_ADDR    (4 * 0x15da)
+#define PDC_GPU_TCS3_CMD0_DATA    (4 * 0x15db)
 #define RSCC_PDC_SEQ_START_ADDR (4 * 0x008)
 #define RSCC_PDC_MATCH_VALUE_LO (4 * 0x009)
 #define RSCC_PDC_MATCH_VALUE_HI (4 * 0x00a)
@@ -2034,6 +2050,42 @@ step_gmu_queues(void)
 	    "touched before)");
 	get(&pdc, "gpu_enable", PDC_GPU_ENABLE);
 	get(&pdc, "gpu_seq_start_addr", PDC_GPU_SEQ_START_ADDR);
+	if (gmu_legacy() && pdc_seq.phys != 0) {
+		/* GEN1 loads its own PDC program (stock _load_gmu_rpmh_ucode, adreno_a6xx_gmu.c:164-266,
+		 * a618 command address 0x30090; Linux a6xx_gmu.c:611-656): seq mem to pdc-seq, TCS1/TCS3
+		 * command slots to pdc-cfg, then the enabling below. a650-and-later: the AOP's part. */
+		static const uint32_t pdc_program[5] = { 0xfebea1e1, 0xa5a4a3a2, 0x8382a6e0, 0xbce3e284, 0x002081fc };
+
+		announce("load the sequencer's program and its command slots (pdc seq)");
+		for (unsigned i = 0; i < 5; i++) {
+			put(&pdc_seq, "gpu_seq_mem", PDC_GPU_SEQ_MEM_0 + 4 * i, pdc_program[i]);
+		}
+		put(&pdc, "tcs1_cmd_enable_bank", PDC_GPU_TCS1_CMD_ENABLE_BANK, 7);
+		put(&pdc, "tcs1_cmd_wait_for_cmpl_bank", PDC_GPU_TCS1_CMD_WAIT_FOR_CMPL_BANK, 0);
+		put(&pdc, "tcs1_control", PDC_GPU_TCS1_CONTROL, 0);
+		put(&pdc, "tcs1_cmd0_msgid", PDC_GPU_TCS1_CMD0_MSGID, 0x10108);
+		put(&pdc, "tcs1_cmd0_addr", PDC_GPU_TCS1_CMD0_ADDR, 0x30010);
+		put(&pdc, "tcs1_cmd0_data", PDC_GPU_TCS1_CMD0_DATA, 1);
+		put(&pdc, "tcs1_cmd0_msgid", PDC_GPU_TCS1_CMD0_MSGID + 4 * 4, 0x10108);
+		put(&pdc, "tcs1_cmd0_addr", PDC_GPU_TCS1_CMD0_ADDR + 4 * 4, 0x30000);
+		put(&pdc, "tcs1_cmd0_data", PDC_GPU_TCS1_CMD0_DATA + 4 * 4, 0);
+		put(&pdc, "tcs1_cmd0_msgid", PDC_GPU_TCS1_CMD0_MSGID + 4 * 8, 0x10108);
+		put(&pdc, "tcs1_cmd0_addr", PDC_GPU_TCS1_CMD0_ADDR + 4 * 8, 0x30090);	/* a618 (stock a640/a680/a618) */
+		put(&pdc, "tcs1_cmd0_data", PDC_GPU_TCS1_CMD0_DATA + 4 * 8, 0);
+		put(&pdc, "tcs3_cmd_enable_bank", PDC_GPU_TCS3_CMD_ENABLE_BANK, 7);
+		put(&pdc, "tcs3_cmd_wait_for_cmpl_bank", PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK, 0);
+		put(&pdc, "tcs3_control", PDC_GPU_TCS3_CONTROL, 0);
+		put(&pdc, "tcs3_cmd0_msgid", PDC_GPU_TCS3_CMD0_MSGID, 0x10108);
+		put(&pdc, "tcs3_cmd0_addr", PDC_GPU_TCS3_CMD0_ADDR, 0x30010);
+		put(&pdc, "tcs3_cmd0_data", PDC_GPU_TCS3_CMD0_DATA, 2);
+		put(&pdc, "tcs3_cmd0_msgid", PDC_GPU_TCS3_CMD0_MSGID + 4 * 4, 0x10108);
+		put(&pdc, "tcs3_cmd0_addr", PDC_GPU_TCS3_CMD0_ADDR + 4 * 4, 0x30000);
+		put(&pdc, "tcs3_cmd0_data", PDC_GPU_TCS3_CMD0_DATA + 4 * 4, 2);	/* a618 (stock: otherwise 3) */
+		put(&pdc, "tcs3_cmd0_msgid", PDC_GPU_TCS3_CMD0_MSGID + 4 * 8, 0x10108);
+		put(&pdc, "tcs3_cmd0_addr", PDC_GPU_TCS3_CMD0_ADDR + 4 * 8, 0x30090);
+		put(&pdc, "tcs3_cmd0_data", PDC_GPU_TCS3_CMD0_DATA + 4 * 8, 3);
+		get(&pdc_seq, "gpu_seq_mem", PDC_GPU_SEQ_MEM_0);
+	}
 	put(&pdc, "gpu_seq_start_addr", PDC_GPU_SEQ_START_ADDR, 0);
 	put(&pdc, "gpu_enable", PDC_GPU_ENABLE, 0x80000001);
 	get(&pdc, "gpu_enable", PDC_GPU_ENABLE);
@@ -4570,6 +4622,7 @@ blocks_of_board(void)
 	rscc.phys = board->adreno.rscc;
 	smmu.phys = board->adreno.smmu;
 	pdc.phys = board->adreno.pdc;
+	pdc_seq.phys = board->adreno.pdc_seq;
 	tsens.phys = board->adreno.tsens;
 	return true;
 }
