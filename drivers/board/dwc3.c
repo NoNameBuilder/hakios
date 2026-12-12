@@ -15,6 +15,9 @@
  *          8-byte reports written to /dev/hakios-hidg.
  * usb=5    composite: MSC + CDC-ACM + HID in one configuration
  *          (disjoint physical endpoints, below), all three seams live.
+ * usb=6    the gadget as UAC1 audio OUT only (host playback -> device):
+ *          AC + AS interfaces, one isochronous OUT endpoint, PCM read
+ *          from /dev/hakios-usbaudio. Composite inclusion deferred.
  *
  * Why EP0 only, and why polling: there is no UDC core in this tree (nothing
  * for endpoints to register with), and no driver here takes a hardware
@@ -159,6 +162,8 @@ gdsc_on(vm_offset_t base, uint32_t off)
 #define DWC3_DEPCMD_SETSTALL        0x04
 #define DWC3_DEPCMD_CLEARSTALL      0x05
 #define DWC3_DEPCMD_STARTTRANSFER   0x06
+#define DWC3_DEPCMD_ENDTRANSFER     0x08            /* core.h: DWC3_DEPCMD_ENDTRANSFER (0x08 << 0) */
+#define DWC3_DEPCMD_PARAM(x)        (((x) & 0xfffff) << 16)   /* core.h:570-571 */
 #define DWC3_DEPCMD_DEPSTARTCFG     0x09
 #define DWC3_DEPCMD_CMDACT          (1u << 10)
 #define DWC3_TRBCTL(n)              (((n) & 0x3f) << 4)
@@ -167,6 +172,9 @@ gdsc_on(vm_offset_t base, uint32_t off)
 #define DWC3_TRB_STATUS3            DWC3_TRBCTL(4)
 #define DWC3_TRB_DATA               DWC3_TRBCTL(5)
 #define DWC3_TRBSTS_SETUP_PENDING   2       /* a SETUP packet is in the buffer */
+#define DWC3_TRB_ISOC_FIRST         DWC3_TRBCTL(6)  /* core.h:881 DWC3_TRBCTL_ISOCHRONOUS_FIRST */
+#define DWC3_TRB_ISOC               DWC3_TRBCTL(7)  /* core.h:882 DWC3_TRBCTL_ISOCHRONOUS */
+#define DWC3_TRBSTS_MISSED_ISOC     1       /* core.h:860 */
 
 #define GAD_PAGE                    4096
 #define GAD_EVENTS                  512             /* 4 bytes each: 0x800 bytes */
@@ -204,7 +212,7 @@ static uint32_t g_msc_tag, g_msc_xfer, g_msc_done, g_msc_chunk, g_msc_lba, g_msc
 
 enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE, MSC_WRITE_OUT };
 
-/* gadget mode: 2 = MSC, 3 = CDC-ACM, 4 = HID, 5 = composite (all); bit set at init */
+/* gadget mode: 2 = MSC, 3 = CDC-ACM, 4 = HID, 5 = composite (all), 6 = UAC1 OUT; bit set at init */
 static int g_usb_mode = 2;
 static bool g_ep_halted[16];            /* per-dep ENDPOINT_HALT flags; GET_STATUS bit 0 reads these */
 static bool g_remote_wakeup;            /* DEVICE_REMOTE_WAKEUP stored; the signaling is deferred */
@@ -245,13 +253,35 @@ static uint8_t g_hid_protocol = 1;    /* HID_REPORT_PROTOCOL (f_hid bind default
 static uint8_t g_hid_idle = 1;        /* f_hid bind default */
 static uint8_t g_hid_leds;            /* last SET_REPORT output byte (LEDs), discard-kept */
 static uint32_t g_hid_dropped;        /* busy-write drops, read back from /dev/hakios-hidg */
+/* UAC1 OUT (usb=6): EP1OUT (0x01 = dep 2, f_uac1's OUT allocation), MPS 200
+ * (u_uac1.h:14 UAC1_OUT_EP_MAX_PACKET_SIZE), bInterval 4 (f_uac1.c as_out_ep_desc).
+ * 48 kHz stereo s16 = 192 B per 1 ms frame fits the 200-byte packet. TRB slots
+ * 6..9 on the first page (EP0 0/1, single-mode others idle), buffers on a
+ * second contig page (dwc3_gadget_start, the composite idiom). */
+#define UAC_DEP                     2u
+#define UAC_EP_MPS                  200u
+#define UAC_ISO_TRBS                4u
+#define UAC_RING                    8192u
+static uint8_t *g_uac_bufs[UAC_ISO_TRBS];
+static uint64_t g_uac_bufs_phys[UAC_ISO_TRBS];
+static bool g_uac_on, g_uac_chain_busy;
+static uint32_t g_uac_alt, g_uac_rate = 48000;
+static int16_t g_uac_volume;
+static uint8_t g_uac_mute, g_uac_fu_sel;
+static uint8_t g_uac_ring[UAC_RING];
+static unsigned g_uac_head, g_uac_tail;
+static int g_uac_rx_chan;
+static uint32_t g_uac_dropped, g_uac_missed;
+LCK_GRP_DECLARE(uac_lck_grp, "dwc3-usbaudio");
+static LCK_MTX_DECLARE(uac_lock, &uac_lck_grp);
 
 LCK_GRP_DECLARE(acm_lck_grp, "dwc3-acm");
 static LCK_MTX_DECLARE(acm_lock, &acm_lck_grp);
 LCK_GRP_DECLARE(hidg_lck_grp, "dwc3-hidg");
 static LCK_MTX_DECLARE(hid_lock, &hidg_lck_grp);
 
-enum { EP0_SETUP, EP0_DATA_IN, EP0_STATUS_IN, EP0_STATUS_OUT, EP0_OUT_DATA, EP0_OUT_HID_REPORT };
+enum { EP0_SETUP, EP0_DATA_IN, EP0_STATUS_IN, EP0_STATUS_OUT, EP0_OUT_DATA, EP0_OUT_HID_REPORT,
+	EP0_OUT_UAC_RATE, EP0_OUT_UAC_FU };
 
 /* an endpoint command, its CMDACT clear within 10 ms (gadget.c: dwc3_send_gadget_ep_cmd) */
 static bool
@@ -492,6 +522,63 @@ static const uint8_t dwc3_hid_other_desc[] = {
 	9, 4, 0, 0, 1, 3, 1, 1, 5,
 	9, 0x21, 0x01, 0x01, 0x00, 0x01, 0x22, 63, 0,
 	7, 5, 0x81, 3, 8, 0, 4,
+};
+
+/*
+ * UAC1 audio OUT (usb=6), f_uac1.c's OUT-only subset: AC interface 0
+ * (header bcdADC 0x0100, wTotalLength 43 = header+IT+FU+OT; IT id1
+ * streaming, FU id3 mute|volume master-only as f_uac1 builds it, OT id2
+ * speaker; IDs per setup_descriptor's OUT+FUOUT assignment order) and AS
+ * interface 1 (alt0 no EP; alt1: AS header link IT1, format I discrete
+ * 48 kHz stereo 2x16, EP1OUT 0x01 isochronous ADAPTIVE (f_uac1 as_out_ep:
+ * SYNC_ADAPTIVE|XFER_ISOC -- adaptive OUT needs no feedback EP; the
+ * ASYNC+feedback shape is f_uac1's IN direction, not built here), MPS 200,
+ * bInterval 4, CS EP general lock-delay 1). No AC interrupt EP (f_uac1
+ * adds one only to notify FU changes -- noted gap). SS companion bytes
+ * zero as f_uac1 leaves wBytesPerInterval dynamic/0.
+ */
+static const uint8_t dwc3_uac_config_desc[] = {
+	9, 2, 120, 0, 2, 1, 0, 128, 50,
+	9, 4, 0, 0, 0, 1, 1, 0, 0,
+	9, 36, 1, 0, 1, 43, 0, 1, 1,
+	12, 36, 2, 1, 1, 1, 0, 2, 3, 0, 0, 0,
+	13, 36, 6, 3, 1, 2, 3, 0, 0, 0, 0, 0, 0,
+	9, 36, 3, 2, 1, 3, 0, 3, 0,
+	9, 4, 1, 0, 0, 1, 2, 0, 0,
+	9, 4, 1, 1, 1, 1, 2, 0, 0,
+	7, 36, 1, 1, 1, 1, 0,
+	11, 36, 2, 1, 2, 2, 16, 1, 128, 187, 0,
+	9, 5, 1, 9, 200, 0, 4, 0, 0,
+	7, 37, 1, 1, 1, 1, 0,
+	7, 48, 0, 0, 0, 0, 0,
+};
+static const uint8_t dwc3_uac_config_hs_desc[] = {
+	9, 2, 113, 0, 2, 1, 0, 128, 50,
+	9, 4, 0, 0, 0, 1, 1, 0, 0,
+	9, 36, 1, 0, 1, 43, 0, 1, 1,
+	12, 36, 2, 1, 1, 1, 0, 2, 3, 0, 0, 0,
+	13, 36, 6, 3, 1, 2, 3, 0, 0, 0, 0, 0, 0,
+	9, 36, 3, 2, 1, 3, 0, 3, 0,
+	9, 4, 1, 0, 0, 1, 2, 0, 0,
+	9, 4, 1, 1, 1, 1, 2, 0, 0,
+	7, 36, 1, 1, 1, 1, 0,
+	11, 36, 2, 1, 2, 2, 16, 1, 128, 187, 0,
+	9, 5, 1, 9, 200, 0, 4, 0, 0,
+	7, 37, 1, 1, 1, 1, 0,
+};
+static const uint8_t dwc3_uac_other_desc[] = {
+	9, 7, 113, 0, 2, 1, 0, 128, 50,
+	9, 4, 0, 0, 0, 1, 1, 0, 0,
+	9, 36, 1, 0, 1, 43, 0, 1, 1,
+	12, 36, 2, 1, 1, 1, 0, 2, 3, 0, 0, 0,
+	13, 36, 6, 3, 1, 2, 3, 0, 0, 0, 0, 0, 0,
+	9, 36, 3, 2, 1, 3, 0, 3, 0,
+	9, 4, 1, 0, 0, 1, 2, 0, 0,
+	9, 4, 1, 1, 1, 1, 2, 0, 0,
+	7, 36, 1, 1, 1, 1, 0,
+	11, 36, 2, 1, 2, 2, 16, 1, 128, 187, 0,
+	9, 5, 1, 9, 200, 0, 4, 0, 0,
+	7, 37, 1, 1, 1, 1, 0,
 };
 
 /*
@@ -1410,7 +1497,7 @@ dwc3_acm_enable(void)
 static void
 dwc3_bulk_disable(void)
 {
-	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) & ~(g_usb_mode == 5 ? 0x2698u : 0x98u));
+	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) & ~(g_usb_mode == 5 ? 0x2698u : g_usb_mode == 6 ? 0x9cu : 0x98u));
 	g_msc_state = MSC_OFF;
 	g_acm_on = false;
 	g_acm_tx_busy = false;
@@ -1418,6 +1505,9 @@ dwc3_bulk_disable(void)
 	g_hid_on = false;
 	g_hid_tx_busy = false;
 	g_hid_pending = false;
+	g_uac_on = false;
+	g_uac_alt = 0;
+	g_uac_chain_busy = false;
 }
 
 /*
@@ -1647,6 +1737,237 @@ dwc3_comp_enable(void)
 		g_dep_acm_in, g_dep_acm_out, g_dep_acm_notify, g_dep_hid_in);
 }
 
+/*
+ * UAC1 OUT data plane (usb=6): alt1 queues a chain of UAC_ISO_TRBS iso TRBs
+ * (contiguous slots 6..9; first ISOCHRONOUS_FIRST, rest ISOCHRONOUS,
+ * CHN on all but last, IOC|ISP_IMI on last -- dwc3_prepare_one_trb,
+ * gadget.c:1346,1384,1421-1425; CSP on OUT, gadget.c:1403-1405). One
+ * STARTTRANSFER carries DEPCMD_PARAM(frame) in the command word for iso
+ * (gadget.c:1740; frame aligned via DWC3_ALIGN_FRAME shape, gadget.c:30,
+ * interval 1<<(4-1)=8 microframes per gadget.c:658, SOFN from DSTS
+ * core.h:529-530). On XferComplete every slot's payload is copied to the
+ * ring (actual from remaining size, the ACM RX idiom); a slot whose TRB
+ * status is MISSED_ISOC (core.h:860) is counted and skipped. The whole
+ * chain is then requeued -- ponytail: requeue latency is bounded by the
+ * 2 ms poll thread, so gaps between 4 ms chains can drop a packet;
+ * per-TRB UPDATE_TRANSFER replenishment (gadget.c:1743) is the upgrade.
+ * Overrun drops tail bytes with a counter, never blocks the poll thread.
+ */
+static uint32_t
+uac_ring_put(const uint8_t *src, uint32_t n)
+{
+	uint32_t i, free = UAC_RING - (g_uac_head - g_uac_tail) - 1;
+
+	if (n > free) {
+		n = free;
+	}
+	for (i = 0; i < n; i++) {
+		g_uac_ring[(g_uac_head + i) % UAC_RING] = src[i];
+	}
+	g_uac_head += n;
+	return n;
+}
+
+static void
+uac_start_chain(void)
+{
+	uint32_t soffn, frame;
+
+	if (!g_uac_on || g_uac_alt != 1 || g_suspended || g_uac_chain_busy) {
+		return;
+	}
+	soffn = (rd(g_dwc3 + DWC3_DSTS) >> 3) & 0x3fffu;   /* DSTS_SOFFN (core.h:530) */
+	frame = (soffn + 16) & ~7u;                         /* align +2 intervals (gadget.c:30,658) */
+	for (uint32_t i = 0; i < UAC_ISO_TRBS; i++) {
+		struct dwc3_trb *trb = &g_trbs[6 + i];
+
+		trb->bpl = (uint32_t)g_uac_bufs_phys[i];
+		trb->bph = (uint32_t)(g_uac_bufs_phys[i] >> 32);
+		trb->size = UAC_EP_MPS;
+		trb->ctrl = (i == 0 ? DWC3_TRB_ISOC_FIRST : DWC3_TRB_ISOC) | (1u << 3) | (1u << 0);
+		if (i + 1 < UAC_ISO_TRBS) {
+			trb->ctrl |= 1u << 2;        /* CHN */
+		} else {
+			trb->ctrl |= (1u << 10) | (1u << 11);   /* ISP_IMI | IOC on last (gadget.c:1421-1425) */
+		}
+	}
+	g_uac_chain_busy = true;
+	if (!dep_cmd(UAC_DEP, DWC3_DEPCMD_STARTTRANSFER | DWC3_DEPCMD_PARAM(frame),
+			(uint32_t)(g_trbs_phys >> 32), (uint32_t)g_trbs_phys, 0)) {
+		say("usb: uac: the iso chain did not start (frame %#x)\n", frame);
+		g_uac_chain_busy = false;
+	}
+}
+
+/* alt0 / suspend / clear-halt restart: END_TRANSFER with the resource index
+ * in PARAM (gadget.c __dwc3_stop_active_transfer:1802, resource 1 here) */
+static void
+uac_stop_chain(void)
+{
+	if (!g_uac_chain_busy) {
+		return;
+	}
+	g_uac_chain_busy = false;
+	if (!dep_cmd(UAC_DEP, DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_PARAM(1), 0, 0, 0)) {
+		say("usb: uac: END_TRANSFER on the iso endpoint did not take\n");
+	}
+}
+
+static void
+uac_ep_event(void)
+{
+	uint32_t moved = 0;
+
+	for (uint32_t i = 0; i < UAC_ISO_TRBS; i++) {
+		struct dwc3_trb *trb = &g_trbs[6 + i];
+		uint32_t sts = (trb->size >> 28) & 0xf;
+		uint32_t rem = trb->size & 0x00ffffff;
+		uint32_t actual, put;
+
+		if (sts == DWC3_TRBSTS_MISSED_ISOC) {
+			g_uac_missed++;
+			continue;
+		}
+		if (rem > UAC_EP_MPS) {
+			say("usb: uac: slot %u size %#x out of range\n", i, rem);
+			continue;
+		}
+		actual = UAC_EP_MPS - rem;
+		lck_mtx_lock(&uac_lock);
+		put = uac_ring_put(g_uac_bufs[i], actual);
+		lck_mtx_unlock(&uac_lock);
+		g_uac_dropped += actual - put;
+		moved += put;
+	}
+	g_uac_chain_busy = false;
+	if (moved > 0 || g_uac_missed > 0) {
+		say("usb: uac: iso chain done: %u bytes to ring, %u missed, %u dropped total\n",
+			moved, g_uac_missed, g_uac_dropped);
+	}
+	wakeup(&g_uac_rx_chan);
+	uac_start_chain();
+}
+
+/* /dev/hakios-usbaudio: read() streams s16le PCM off the ring (acm_read's
+ * blocking shape); write() discards and says the state -- a playback
+ * sink has no device-side writer, so the state rides the token. */
+static int
+uac_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+uac_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+uac_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	int error = 0, moved = 0;
+
+	lck_mtx_lock(&uac_lock);
+	while (g_uac_head == g_uac_tail) {
+		if (!g_uac_on) {
+			lck_mtx_unlock(&uac_lock);
+			return ENXIO;
+		}
+		error = msleep(&g_uac_rx_chan, &uac_lock, PZERO | PCATCH, "dwc3-usbaudio", NULL);
+		if (error) {
+			lck_mtx_unlock(&uac_lock);
+			return error;
+		}
+	}
+	while (g_uac_head != g_uac_tail && uio_resid(uio) > 0) {
+		uint32_t seg = g_uac_head - g_uac_tail;
+
+		if (seg > UAC_RING - (g_uac_tail % UAC_RING)) {
+			seg = UAC_RING - (g_uac_tail % UAC_RING);
+		}
+		if ((long)uio_resid(uio) < (long)seg) {
+			seg = (uint32_t)uio_resid(uio);
+		}
+		error = uiomove((caddr_t)&g_uac_ring[g_uac_tail % UAC_RING], (int)seg, uio);
+		if (error) {
+			break;
+		}
+		g_uac_tail += seg;
+		moved += (int)seg;
+	}
+	lck_mtx_unlock(&uac_lock);
+	return moved ? 0 : error;
+}
+
+static int
+uac_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint8_t discard[8];
+	int error = 0;
+	uint32_t buffered, rate;
+
+	while (!error && uio_resid(uio) > 0) {
+		uint32_t seg = (uint32_t)uio_resid(uio);
+
+		if (seg > sizeof(discard)) {
+			seg = sizeof(discard);
+		}
+		error = uiomove((caddr_t)discard, (int)seg, uio);
+	}
+	if (error) {
+		return error;
+	}
+	lck_mtx_lock(&uac_lock);
+	buffered = g_uac_head - g_uac_tail;
+	rate = g_uac_rate;
+	lck_mtx_unlock(&uac_lock);
+	say("usb: uac: write state: rate %u, %u bytes buffered, %u dropped, %u missed\n",
+		rate, buffered, g_uac_dropped, g_uac_missed);
+	return 0;
+}
+
+static const struct cdevsw uac_cdevsw = {
+	.d_open = uac_open, .d_close = uac_close, .d_read = uac_read, .d_write = uac_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+static void
+uac_devfs_init(void)
+{
+	int major = cdevsw_add(-1, &uac_cdevsw);
+
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, 501, 501, 0600, "hakios-usbaudio") == NULL) {
+		say("usb: uac: cannot create /dev/hakios-usbaudio\n");
+	}
+}
+
+/* the iso OUT endpoint on (dwc3_gadget_set_ep_config for iso: type
+ * ISOC(1)<<1, MPS 200, no FIFO_NUMBER (OUT), NOT_READY|IN_PROGRESS|
+ * BINTERVAL_M1(3)<<16 for bInterval 4|EP_NUMBER -- gadget.c:596-660).
+ * No TRB armed here: alt0 is the configured default; SET_INTERFACE alt1
+ * starts the chain (f_uac1 f_audio_set_alt: alt -> start playback). */
+static void
+dwc3_uac_enable(void)
+{
+	if (!dep_cmd(UAC_DEP, DWC3_DEPCMD_SETEPCONFIG, (1u << 1) | (UAC_EP_MPS << 3),
+			(1u << 9) | (1u << 10) | (3u << 16) | (UAC_DEP << 25), 0) ||
+			!dep_cmd(UAC_DEP, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
+		say("usb: uac: the iso endpoint did not configure\n");
+		return;
+	}
+	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) | (1u << UAC_DEP));
+	g_uac_on = true;
+	g_uac_alt = 0;
+	g_uac_chain_busy = false;
+	g_uac_rate = 48000;
+	g_uac_volume = 0;
+	g_uac_mute = 0;
+	say("usb: uac: EP1OUT iso enabled (MPS %u, bInterval 4, adaptive); PCM via /dev/hakios-usbaudio\n",
+		UAC_EP_MPS);
+}
+
 /* endpoint address (wIndex low byte) -> dep index, per mode allocation:
  * MSC dep3 = 0x81 EP1IN, dep4 = 0x02 EP2OUT; ACM adds dep7 = 0x83 EP3IN
  * notify; HID has only dep3 (0x81 interrupt-IN); composite adds ACM
@@ -1667,6 +1988,8 @@ ep_addr_to_dep(uint32_t addr)
 		return g_usb_mode == 5 ? (int)g_dep_acm_in : -1;
 	case 0x05:                            /* composite ACM data OUT */
 		return g_usb_mode == 5 ? (int)g_dep_acm_out : -1;
+	case 0x01:                            /* UAC1 iso OUT (EP1OUT = dep 2) */
+		return g_usb_mode == 6 ? (int)UAC_DEP : -1;
 	case 0x86:                            /* composite HID interrupt IN */
 		return g_usb_mode == 5 ? (int)g_dep_hid_in : -1;
 	default:
@@ -1702,6 +2025,10 @@ ep_halt_clear(int dep)
 	if ((g_usb_mode == 4 || g_usb_mode == 5) && dep == (int)g_dep_hid_in) {
 		hid_tx_pump();   /* a pending report can go now */
 	}
+	if (g_usb_mode == 6 && dep == (int)UAC_DEP && g_uac_alt == 1) {
+		g_uac_chain_busy = false;
+		uac_start_chain();
+	}
 	if ((g_usb_mode == 3 || g_usb_mode == 5) && dep == (int)g_dep_acm_out &&
 		!msc_start(g_dep_acm_out, g_slot_acm_rx, g_acm_rx_phys, 512)) {
 			say("usb: acm: the RX TRB did not rearm after clear-halt\n");
@@ -1730,6 +2057,90 @@ ep0_handle_setup(void)
 	uint32_t desc_len = 0, n;
 	bool in = (req_type & 0x80) != 0;
 
+	if ((req_type & 0x60) == 0x20 && g_usb_mode == 6) {          /* class request: UAC1 (usb=6) */
+		uint32_t recip = req_type & 0x1f;
+		uint32_t cs = wvalue >> 8;
+
+		if (recip == 2) {                       /* endpoint: sample-rate at EP1OUT (f_uac1 audio_*_endpoint_req) */
+			if ((windex & 0xff) != 0x01 || cs != 1) {
+				goto stall;
+			}
+			if (req == 0x81) {                      /* GET_CUR: stored rate, 3-byte LE */
+				if (!in || wlength < 3) {
+					goto stall;
+				}
+				g_ep0_buf[0] = (uint8_t)g_uac_rate;
+				g_ep0_buf[1] = (uint8_t)(g_uac_rate >> 8);
+				g_ep0_buf[2] = (uint8_t)(g_uac_rate >> 16);
+				if (!queue_in(3, EP0_DATA_IN)) {
+					say("usb: uac: the rate did not start\n");
+				}
+				return;
+			}
+			if (req == 0x01 && !in && wlength == 3) {   /* SET_CUR: 3-byte OUT stage */
+				g_ep0_phase = EP0_OUT_UAC_RATE;
+				prepare_trb(0, g_buf_phys, 3, DWC3_TRB_DATA);
+				if (!dep_cmd(0, DWC3_DEPCMD_STARTTRANSFER, (uint32_t)(g_trbs_phys >> 32),
+					(uint32_t)g_trbs_phys, 0)) {
+					goto stall;
+				}
+				return;
+			}
+			goto stall;
+		}
+		if (recip == 1) {                       /* interface: FU controls at AC iface 0, entity 3 (f_uac1 ac_rq_in/out_rq_cur) */
+			if ((windex & 0xff) != 0 || ((windex >> 8) & 0xff) != 3) {
+				goto stall;
+			}
+			if (req == 0x81) {                      /* GET_CUR */
+				if (!in) {
+					goto stall;
+				}
+				if (cs == 1 && wlength >= 1) {          /* mute */
+					g_ep0_buf[0] = g_uac_mute;
+					if (!queue_in(1, EP0_DATA_IN)) {
+						say("usb: uac: the mute did not start\n");
+					}
+					return;
+				}
+				if (cs == 2 && wlength >= 2) {          /* volume, signed LE16 (u_uac1.h: -100..0 dB in 1/256) */
+					g_ep0_buf[0] = (uint8_t)g_uac_volume;
+					g_ep0_buf[1] = (uint8_t)(g_uac_volume >> 8);
+					if (!queue_in(2, EP0_DATA_IN)) {
+						say("usb: uac: the volume did not start\n");
+					}
+					return;
+				}
+				goto stall;
+			}
+			if (req == 0x82 || req == 0x83 || req == 0x84) {   /* GET_MIN/MAX/RES volume (u_uac1.h defaults) */
+				int16_t v;
+
+				if (!in || cs != 2 || wlength < 2) {
+					goto stall;
+				}
+				v = req == 0x82 ? (int16_t)-25600 : req == 0x83 ? 0 : 256;
+				g_ep0_buf[0] = (uint8_t)v;
+				g_ep0_buf[1] = (uint8_t)(v >> 8);
+				if (!queue_in(2, EP0_DATA_IN)) {
+					say("usb: uac: the range did not start\n");
+					}
+				return;
+			}
+			if (req == 0x01 && !in && ((cs == 1 && wlength == 1) || (cs == 2 && wlength == 2))) {
+				g_uac_fu_sel = (uint8_t)cs;
+				g_ep0_phase = EP0_OUT_UAC_FU;
+				prepare_trb(0, g_buf_phys, wlength, DWC3_TRB_DATA);
+				if (!dep_cmd(0, DWC3_DEPCMD_STARTTRANSFER, (uint32_t)(g_trbs_phys >> 32),
+					(uint32_t)g_trbs_phys, 0)) {
+					goto stall;
+				}
+				return;
+			}
+			goto stall;
+		}
+		goto stall;
+	}
 	if ((req_type & 0x60) == 0x20 && (g_usb_mode == 4 || g_usb_mode == 5)) {   /* class request: HID (usb=4, composite iface 3) */
 		if ((req_type & 0x1f) != 1 || (windex & 0xff) != (g_usb_mode == 5 ? 3u : 0u)) {
 			goto stall;
@@ -1859,11 +2270,11 @@ ep0_handle_setup(void)
 			break;
 		case 2:                           /* configuration: form follows link speed and mode */
 			if (dwc3_speed() >= 4) {
-				desc = g_usb_mode == 5 ? dwc3_comp_config_desc : g_usb_mode == 4 ? dwc3_hid_config_desc : g_usb_mode == 3 ? dwc3_acm_config_desc : dwc3_config_desc;
-				desc_len = g_usb_mode == 5 ? sizeof(dwc3_comp_config_desc) : g_usb_mode == 4 ? sizeof(dwc3_hid_config_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_config_desc) : sizeof(dwc3_config_desc);
+				desc = g_usb_mode == 6 ? dwc3_uac_config_desc : g_usb_mode == 5 ? dwc3_comp_config_desc : g_usb_mode == 4 ? dwc3_hid_config_desc : g_usb_mode == 3 ? dwc3_acm_config_desc : dwc3_config_desc;
+				desc_len = g_usb_mode == 6 ? sizeof(dwc3_uac_config_desc) : g_usb_mode == 5 ? sizeof(dwc3_comp_config_desc) : g_usb_mode == 4 ? sizeof(dwc3_hid_config_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_config_desc) : sizeof(dwc3_config_desc);
 			} else {
-				desc = g_usb_mode == 5 ? dwc3_comp_config_hs_desc : g_usb_mode == 4 ? dwc3_hid_config_hs_desc : g_usb_mode == 3 ? dwc3_acm_config_hs_desc : dwc3_config_hs_desc;
-				desc_len = g_usb_mode == 5 ? sizeof(dwc3_comp_config_hs_desc) : g_usb_mode == 4 ? sizeof(dwc3_hid_config_hs_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_config_hs_desc) : sizeof(dwc3_config_hs_desc);
+				desc = g_usb_mode == 6 ? dwc3_uac_config_hs_desc : g_usb_mode == 5 ? dwc3_comp_config_hs_desc : g_usb_mode == 4 ? dwc3_hid_config_hs_desc : g_usb_mode == 3 ? dwc3_acm_config_hs_desc : dwc3_config_hs_desc;
+				desc_len = g_usb_mode == 6 ? sizeof(dwc3_uac_config_hs_desc) : g_usb_mode == 5 ? sizeof(dwc3_comp_config_hs_desc) : g_usb_mode == 4 ? sizeof(dwc3_hid_config_hs_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_config_hs_desc) : sizeof(dwc3_config_hs_desc);
 			}
 			break;
 		case 3:                           /* string: 0 = langid list, 1/2/3 = mfr/product/serial */
@@ -1904,8 +2315,8 @@ ep0_handle_setup(void)
 			if (dwc3_speed() >= 4) {
 				goto stall;
 			}
-			desc = g_usb_mode == 5 ? dwc3_comp_other_desc : g_usb_mode == 4 ? dwc3_hid_other_desc : g_usb_mode == 3 ? dwc3_acm_other_desc : dwc3_other_desc;
-			desc_len = g_usb_mode == 5 ? sizeof(dwc3_comp_other_desc) : g_usb_mode == 4 ? sizeof(dwc3_hid_other_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_other_desc) : sizeof(dwc3_other_desc);
+			desc = g_usb_mode == 6 ? dwc3_uac_other_desc : g_usb_mode == 5 ? dwc3_comp_other_desc : g_usb_mode == 4 ? dwc3_hid_other_desc : g_usb_mode == 3 ? dwc3_acm_other_desc : dwc3_other_desc;
+			desc_len = g_usb_mode == 6 ? sizeof(dwc3_uac_other_desc) : g_usb_mode == 5 ? sizeof(dwc3_comp_other_desc) : g_usb_mode == 4 ? sizeof(dwc3_hid_other_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_other_desc) : sizeof(dwc3_other_desc);
 			break;
 		case 0x21:                         /* HID descriptor (f_hid hidg_setup) */
 			if (g_usb_mode != 4 && g_usb_mode != 5) {
@@ -1977,7 +2388,7 @@ ep0_handle_setup(void)
 		if (!in) {
 			goto stall;
 		}
-		g_ep0_buf[0] = 0;
+		g_ep0_buf[0] = (g_usb_mode == 6 && (windex & 0xff) == 1) ? (uint8_t)g_uac_alt : 0;
 		if (!queue_in(1, EP0_DATA_IN)) {
 			say("usb: gadget: the interface did not start\n");
 		}
@@ -1995,7 +2406,9 @@ ep0_handle_setup(void)
 		}
 		g_configured = (wvalue & 0xff) != 0;
 		if (g_configured) {
-			if (g_usb_mode == 5) {
+			if (g_usb_mode == 6) {
+				dwc3_uac_enable();
+			} else if (g_usb_mode == 5) {
 				dwc3_comp_enable();
 			} else if (g_usb_mode == 4) {
 				dwc3_hid_enable();
@@ -2008,11 +2421,33 @@ ep0_handle_setup(void)
 			dwc3_bulk_disable();
 		}
 		break;
-	case 11:                              /* SET_INTERFACE: alternate 0 is the only one */
-		if (in || (wvalue & 0xff) != 0 || (windex & 0xff) >= (g_usb_mode == 5 ? 4u : g_usb_mode == 3 ? 2u : 1u)) {
+	case 11:                              /* SET_INTERFACE */
+		if (g_usb_mode == 6) {                  /* AC alt0; AS alt0 stops, alt1 starts the iso chain (f_audio_set_alt) */
+			uint32_t iface = windex & 0xff, alt = wvalue & 0xff;
+
+			if (in || (iface == 0 && alt == 0)) {
+				if (in) {
+					goto stall;
+				}
+				say("usb: gadget: SET_INTERFACE AC alt 0\n");
+			} else if (!in && iface == 1 && alt <= 1) {
+				g_uac_alt = alt;
+				if (alt == 1) {
+					say("usb: uac: AS alt 1: iso stream on\n");
+					uac_start_chain();
+				} else {
+					uac_stop_chain();
+					say("usb: uac: AS alt 0: iso stream off\n");
+				}
+			} else {
+				goto stall;
+			}
+		} else if (in || (wvalue & 0xff) != 0 ||
+			(windex & 0xff) >= (g_usb_mode == 5 ? 4u : g_usb_mode == 3 ? 2u : 1u)) {
 			goto stall;
+		} else {
+			say("usb: gadget: SET_INTERFACE interface %u alt 0 accepted (no-op)\n", windex & 0xff);
 		}
-		say("usb: gadget: SET_INTERFACE interface %u alt 0 accepted (no-op)\n", windex & 0xff);
 		break;
 	case 1:                               /* CLEAR_FEATURE */
 	case 3:                               /* SET_FEATURE (ep0.c:548-580, :500-505) */
@@ -2063,6 +2498,17 @@ gadget_ep_event(uint32_t ev)
 {
 	uint32_t ep = (ev >> 1) & 0x1f, type = (ev >> 6) & 0xf;
 
+	if (g_usb_mode == 6 && ep == UAC_DEP) {
+		if (type == 3) {                      /* iso XferNotReady: HW wants the chain (gadget.c endpoint_transfer_not_ready) */
+			say("usb: uac: iso endpoint not ready (status %#x)\n", (ev >> 12) & 0xf);
+			uac_start_chain();
+		} else if (type == 2) {
+			say("usb: uac: iso transfer in progress\n");
+		}
+		if (type != 1) {
+			return;
+		}
+	}
 	if (type == 3) {                      /* XferNotReady (no TRB queued yet: data phase is later) */
 		say("usb: gadget: bulk endpoint %u not ready (status %#x)\n", ep, (ev >> 12) & 0xf);
 		return;
@@ -2084,6 +2530,10 @@ gadget_ep_event(uint32_t ev)
 		} else if (ep == g_dep_hid_in) {
 			hid_ep_in_event();
 		}
+		return;
+	}
+	if (g_usb_mode == 6 && ep == UAC_DEP) {
+		uac_ep_event();
 		return;
 	}
 	if (ep == 3) {                        /* EP1IN: MSC data/CSW, ACM TX, or HID report (by mode) */
@@ -2129,6 +2579,29 @@ gadget_ep_event(uint32_t ev)
 			if (!queue_status_in()) {
 				say("usb: gadget: the status stage did not start\n");
 			}
+		} else if (g_ep0_phase == EP0_OUT_UAC_RATE) {   /* SET_CUR sample rate landed */
+			uint32_t rate = g_ep0_buf[0] | ((uint32_t)g_ep0_buf[1] << 8) | ((uint32_t)g_ep0_buf[2] << 16);
+
+			if (rate == 0) {
+				say("usb: uac: sample rate 0 refused, keeping %u\n", g_uac_rate);
+			} else {
+				g_uac_rate = rate;
+				say("usb: uac: sample rate %u stored\n", rate);
+			}
+			if (!queue_status_in()) {
+				say("usb: gadget: the status stage did not start\n");
+			}
+		} else if (g_ep0_phase == EP0_OUT_UAC_FU) {   /* SET_CUR mute/volume landed */
+			if (g_uac_fu_sel == 1) {
+				g_uac_mute = g_ep0_buf[0];
+				say("usb: uac: mute %u stored (applied to nothing: PCM passes through)\n", g_uac_mute);
+			} else {
+				g_uac_volume = (int16_t)(g_ep0_buf[0] | (g_ep0_buf[1] << 8));
+				say("usb: uac: volume %d stored (applied to nothing: PCM passes through)\n", g_uac_volume);
+			}
+			if (!queue_status_in()) {
+				say("usb: gadget: the status stage did not start\n");
+			}
 		} else if (g_ep0_phase == EP0_STATUS_OUT) {
 			if (!arm_setup()) {
 				say("usb: gadget: EP0 setup did not rearm\n");
@@ -2167,6 +2640,9 @@ gadget_suspended(const char *why, uint32_t link)
 	}
 	g_suspended = true;
 	say("usb: gadget: suspended (%s, link %#x)\n", why, link);
+	if (g_usb_mode == 6 && g_uac_alt == 1) {
+		uac_stop_chain();
+	}
 }
 
 /* link resumed (U0/RESUME/WAKEUP event, gadget.c:4543-4551, :4444-4460):
@@ -2183,6 +2659,9 @@ gadget_resumed(const char *why)
 	say("usb: gadget: resumed (%s)\n", why);
 	if ((g_usb_mode == 2 || g_usb_mode == 5) && g_msc_state == MSC_OFF) {
 		msc_arm_cbw();
+	}
+	if (g_usb_mode == 6 && g_uac_alt == 1) {
+		uac_start_chain();
 	}
 }
 
@@ -2375,8 +2854,33 @@ dwc3_gadget_start(const struct hakios_board *board, vm_offset_t dwc3)
 		g_acm_scratch = (uint8_t *)(comp_uncached + 0x800);
 		say("usb: comp: second buffer page for ACM/HID (MSC keeps the first)\n");
 	}
+	if (g_usb_mode == 6) {
+		vm_offset_t uac, uac_uncached;
+		uint64_t uac_phys;
+
+		if (kmem_alloc_contig(kernel_map, &uac, GAD_PAGE, 0, 0, 0,
+			KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+			say("usb: uac: no page for the iso buffers\n");
+			return;
+		}
+		uac_phys = kvtophys(uac);
+		uac_uncached = uac_phys ? ml_io_map_unmappable(uac_phys, GAD_PAGE, VM_WIMG_WCOMB) : 0;
+		if (uac_uncached == 0) {
+			say("usb: uac: the iso page could not be mapped\n");
+			return;
+		}
+		memset((void *)uac_uncached, 0, GAD_PAGE);
+		for (uint32_t i = 0; i < UAC_ISO_TRBS; i++) {
+			g_uac_bufs[i] = (uint8_t *)(uac_uncached + i * 256);
+			g_uac_bufs_phys[i] = uac_phys + i * 256;
+		}
+		say("usb: uac: iso buffers on a second page (4 x %u bytes)\n", UAC_EP_MPS);
+	}
 	if (g_usb_mode == 3 || g_usb_mode == 5) {
 		acm_devfs_init();
+	}
+	if (g_usb_mode == 6) {
+		uac_devfs_init();
 	}
 	if (g_usb_mode == 4 || g_usb_mode == 5) {
 		hid_devfs_init();
@@ -2752,7 +3256,7 @@ hakios_dwc3_init(void)
 	if (!PE_parse_boot_argn("usb", &asked, sizeof(asked)) || asked == 0) {
 		return;
 	}
-	g_usb_mode = asked >= 5 ? 5 : asked == 4 ? 4 : asked == 3 ? 3 : 2;
+	g_usb_mode = asked >= 6 ? 6 : asked == 5 ? 5 : asked == 4 ? 4 : asked == 3 ? 3 : 2;
 	if ((g_usb_mode == 3 || g_usb_mode == 5) &&
 	    PE_parse_boot_argn("acm_console", &g_acm_console, sizeof(g_acm_console)) && g_acm_console) {
 		say("usb: acm: kernel console mirrors to /dev/dwc3-acm here (acm_console=1)\n");
