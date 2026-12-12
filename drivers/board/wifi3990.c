@@ -932,6 +932,11 @@ struct htc_ctx {
 	unsigned credit_count, credit_size, max_ep;
 	unsigned conn_svc, conn_status, wmi_eid, conn_max;
 	uint32_t fw_build, abi0, abi1;
+	/* service-ready caps (tag32/33 parse+token only this scope; no
+	 * behavior reads them yet -- HT/VHT assoc fill needs AP-side HT/VHT
+	 * IE parse first, see report) */
+	uint32_t phy_capab, num_rf_chains, fw_ht_cap, fw_vht_cap, fw_vht_mcs;
+	uint32_t hal_modes, hal_low2, hal_high2, hal_low5, hal_high5;
 	unsigned num_mem_reqs, svc_words, svc_count;
 	uint32_t svc_bmap[128];
 	struct { uint32_t req_id, unit_size, num_unit_info, num_units; } reqs[WMI_MAX_REQS];
@@ -1052,6 +1057,15 @@ wmi_parse_svc_ready(const uint8_t *p, unsigned len)
 			htc_ctx.fw_build = get32(v);
 			htc_ctx.abi0 = get32(v + 4);
 			htc_ctx.abi1 = get32(v + 8);
+			/* wmi_tlv_svc_rdy_ev (wmi-tlv.h): abi is 24 B, so
+			 * phy_capability @28, num_rf_chains @36, ht_cap_info
+			 * @40, vht_cap_info @44, vht_supp_mcs @48; the
+			 * num_mem_reqs @72 anchor below confirms the layout. */
+			htc_ctx.phy_capab = get32(v + 28);
+			htc_ctx.num_rf_chains = get32(v + 36);
+			htc_ctx.fw_ht_cap = get32(v + 40);
+			htc_ctx.fw_vht_cap = get32(v + 44);
+			htc_ctx.fw_vht_mcs = get32(v + 48);
 			htc_ctx.num_mem_reqs = get32(v + 72);
 			have_ev = true;
 			break;
@@ -1091,8 +1105,21 @@ wmi_parse_svc_ready(const uint8_t *p, unsigned len)
 				}
 			}
 			break;
+		case 33:	/* WMI_TLV_TAG_STRUCT_HAL_REG_CAPABILITIES (36 B) */
+			if (tlen >= 36) {
+				/* hal_reg_capabilities (wmi.h): wireless_modes
+				 * @16, chan ranges @20/@24 (2 GHz), @28/@32 (5 GHz).
+				 * Token only: mainline's pull requires this tag
+				 * (-EPROTO absent); we stay fail-soft as before. */
+				htc_ctx.hal_modes = get32(v + 16);
+				htc_ctx.hal_low2 = get32(v + 20);
+				htc_ctx.hal_high2 = get32(v + 24);
+				htc_ctx.hal_low5 = get32(v + 28);
+				htc_ctx.hal_high5 = get32(v + 32);
+			}
+			break;
 		default:
-			break;	/* tag 33 hal caps, dbs mode array */
+			break;	/* dbs mode array */
 		}
 		off += 4 + tlen;
 	}
@@ -1109,8 +1136,11 @@ wmi_parse_svc_ready(const uint8_t *p, unsigned len)
 		}
 	}
 	htc_ctx.svc_ready = true;
-	say("wifi3990: wmi: service ready fw-build %#x abi %#x/%u mem-reqs %u services %u\n",
-	    htc_ctx.fw_build, htc_ctx.abi0, htc_ctx.abi1, htc_ctx.num_mem_reqs, htc_ctx.svc_count);
+	say("wifi3990: wmi: service ready fw-build %#x abi %#x/%u mem-reqs %u services %u ht %#x vht %#x/%#x phy %#x rf %u modes %#x chan %u-%u/%u-%u\n",
+		htc_ctx.fw_build, htc_ctx.abi0, htc_ctx.abi1, htc_ctx.num_mem_reqs, htc_ctx.svc_count,
+		htc_ctx.fw_ht_cap, htc_ctx.fw_vht_cap, htc_ctx.fw_vht_mcs,
+		htc_ctx.phy_capab, htc_ctx.num_rf_chains, htc_ctx.hal_modes,
+		htc_ctx.hal_low2, htc_ctx.hal_high2, htc_ctx.hal_low5, htc_ctx.hal_high5);
 	return true;
 }
 
