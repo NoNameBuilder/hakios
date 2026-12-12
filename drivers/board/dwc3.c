@@ -64,6 +64,7 @@
 #include <mach/mach_types.h>
 #include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
+#include <vm/memory_types.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc_contig (board/lx.c) */
 
@@ -2886,9 +2887,8 @@ gadget_poll(void)
 
 /* the events are looked for, not delivered: no interrupt reaches this kernel yet */
 static void
-gadget_thread(void *arg)
+gadget_thread(__unused void *arg, __unused wait_result_t result)
 {
-	(void)arg;
 	for (;;) {
 		gadget_poll();
 		IOSleep(2);
