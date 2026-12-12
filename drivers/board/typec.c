@@ -51,6 +51,7 @@ HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 
 #include "mmio.h"
 #include "spmi.h"
+#include "typec.h"
 
 #define TYPEC_REVISION1		0x00
 #define TYPEC_TYPE		0x04	/* expected value UNKNOWN (see the header) */
@@ -87,6 +88,12 @@ HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 /* the CC states, named as qcom_pmic_typec_port.c names them (:187-194), plus the shorted sink */
 enum { CC_OPEN, CC_RA, CC_RD, CC_RP_DEF, CC_RP_1_5, CC_RP_3_0, CC_RP_SHORT };
 static const char * const cc_names[] = { "open", "ra", "rd", "rp-def", "rp-1.5", "rp-3.0", "rp-short" };
+
+/* the last probe sample (typec.h): cc is a cc_names[] index, orient/vbus follow
+ * the header. ponytail: single sample at typec=1 boot, never re-read. */
+int g_typec_cc = -1;
+int g_typec_orient = -1;
+int g_typec_vbus = -1;
 
 static struct hakios_spmi arb;
 static uint32_t channel;
@@ -197,6 +204,9 @@ show_cc(uint8_t misc, uint8_t snk, uint8_t src)
 			cc2 = other;
 		}
 	}
+	g_typec_cc = term;
+	g_typec_orient = attached ? (on_cc2 ? 1 : 0) : -1;
+	g_typec_vbus = (misc & MISC_VBUS_DETECT) ? 1 : 0;
 	say("typec: cc1 %s, cc2 %s (%s, %s active, %s mode, vbus %s%s)\n",
 	    cc_names[cc1], cc_names[cc2], attached ? "attached" : "not attached",
 	    on_cc2 ? "cc2" : "cc1", (misc & MISC_SNK_SRC_MODE) ? "source" : "sink",
@@ -205,6 +215,18 @@ show_cc(uint8_t misc, uint8_t snk, uint8_t src)
 	say("typec: cc %s orient %u vbus %s role %s\n", cc_names[term], on_cc2 ? 1u : 0u,
 	    (misc & MISC_VBUS_DETECT) ? "on" : "off",
 	    (misc & MISC_SNK_SRC_MODE) ? "src" : "snk");
+}
+
+int
+hakios_typec_orientation(void)
+{
+	return g_typec_orient;
+}
+
+int
+hakios_typec_vbus_present(void)
+{
+	return g_typec_vbus;
 }
 
 void
