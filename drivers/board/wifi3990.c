@@ -954,6 +954,9 @@ struct htc_ctx {
 	unsigned ap_ssid_len, ap_freq, ap_supp_len, ap_ext_len;
 	int32_t ap_rssi;
 	unsigned ap_printed, mgmt_rx, assoc_resp, ap_candidates;
+	uint8_t ap_ht[26], ap_vht[12];	/* chosen AP HT/VHT cap IE bodies (45/191) */
+	unsigned ap_ht_len, ap_vht_len;
+	unsigned ht_seen, vht_seen, ie_token_count;
 	/* vdev/peer (step B) */
 	bool vdev_started, peer_mapped;
 	uint32_t vdev_start_status;
@@ -1209,8 +1212,9 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 		unsigned subtype = (fc >> 4) & 0xf;
 		unsigned freq = get32(hdr);
 		int32_t rssi = (int32_t)get32(hdr + 24);
-		uint8_t ssid[32], supp[8], ext[16], rsn[64];
-		unsigned ssid_len = 0, supp_len = 0, ext_len = 0, rsn_len = 0, i, io;
+		uint8_t ssid[32], supp[8], ext[16], rsn[64], ht[26], vht[12];
+		unsigned ssid_len = 0, supp_len = 0, ext_len = 0, rsn_len = 0;
+		unsigned ht_len = 0, vht_len = 0, i, io;
 		bool privacy;
 
 		if (((fc >> 2) & 3) != 0) {
@@ -1295,8 +1299,27 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 			} else if (id == 48 && rsn_len == 0) {
 				rsn_len = ilen + 2 < 64 ? ilen + 2 : 64;
 				memcpy(rsn, frame + io, rsn_len);
+			} else if (id == 45 && ht_len == 0 && ilen >= 26) {
+				/* HT Capabilities: 26B body (ieee80211_ht_cap) */
+				memcpy(ht, frame + io + 2, 26);
+				ht_len = 26;
+			} else if (id == 191 && vht_len == 0 && ilen >= 12) {
+				/* VHT Capabilities: 12B body (ieee80211_vht_cap) */
+				memcpy(vht, frame + io + 2, 12);
+				vht_len = 12;
 			}
 			io += 2 + ilen;
+		}
+		if (ht_len != 0) {
+			htc_ctx.ht_seen++;
+		}
+		if (vht_len != 0) {
+			htc_ctx.vht_seen++;
+		}
+		if ((ht_len != 0 || vht_len != 0) && htc_ctx.ie_token_count < 8) {
+			say("wifi: ht seen %u vht %u\n",
+				htc_ctx.ht_seen, htc_ctx.vht_seen);
+			htc_ctx.ie_token_count++;
 		}
 		if (htc_ctx.wpa_mode) {
 			unsigned want_len = 0;
@@ -1326,6 +1349,10 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 		memcpy(htc_ctx.ap_rsn, rsn, rsn_len);
 		htc_ctx.ap_rsn_len = rsn_len;
 		htc_ctx.ap_group_cipher = rsn_len >= 8 ? rsn[7] : 4;	/* group suite type (lx_80211.c rsn[7] rule) */
+		memcpy(htc_ctx.ap_ht, ht, ht_len);
+		htc_ctx.ap_ht_len = ht_len;
+		memcpy(htc_ctx.ap_vht, vht, vht_len);
+		htc_ctx.ap_vht_len = vht_len;
 		htc_ctx.ap_freq = freq;
 		htc_ctx.ap_rssi = rssi;
 		htc_ctx.ap_have = true;
@@ -3543,7 +3570,7 @@ wmi_set_psmode(uint32_t mode)
 static const char *
 htt_assoc_req(void)
 {
-	static uint8_t frame[128];
+	static uint8_t frame[192];
 	uint8_t *f = frame;
 	unsigned flen, idx;
 	const char *problem;
@@ -3581,6 +3608,105 @@ htt_assoc_req(void)
 		htc_ctx.own_rsn[7] = (uint8_t)htc_ctx.ap_group_cipher;
 		memcpy(f, htc_ctx.own_rsn, 22);
 		f += 22;
+	}
+	/* Own HT/VHT capability IEs (mainline: mac80211 add_ht_ie/add_vht_ie
+	* over ath10k sband caps from fw service-ready). Gated: AP advertised
+	* the IE AND fw caps nonzero (band phy bit from phy_capability).
+	* Every byte traces to fw_ht_cap/fw_vht_cap/num_rf_chains (parse
+	* round) or a mainline constant; peer-assoc stays legacy this scope
+	* (state machine untouched). ponytail: TX_STBC omitted -- mainline
+	* gates it on cfg_tx_chainmask, which has no sourced value here;
+	* upgrade when a chainmask source lands. */
+	if (htc_ctx.ap_ht_len == 26 && (htc_ctx.fw_ht_cap & 0x0001) != 0 &&
+	((htc_ctx.ap_freq >= 5000 && (htc_ctx.phy_capab & 1) != 0) ||
+	(htc_ctx.ap_freq < 5000 && (htc_ctx.phy_capab & 2) != 0)) &&
+	(unsigned)(f - frame) + 28 <= sizeof(frame)) {
+		uint32_t fw = htc_ctx.fw_ht_cap;
+		uint32_t cap = 0x1000 | 0x0002 | (3u << 2);	/* DSSSCCK40|SUP_WIDTH|SM_PS_DISABLED */
+		unsigned i;
+
+		if ((fw & 0x0002) != 0) {
+			cap |= 0x0020;	/* SGI_20 */
+		}
+		if ((fw & 0x0800) != 0) {
+			cap |= 0x0040;	/* SGI_40 */
+		}
+		cap |= ((fw & 0x0030) >> 4) << 8;	/* RX_STBC remap */
+		if ((fw & 0x0040) != 0 || ((fw & 0x1000) != 0 && (fw & 0x2000) != 0)) {
+			cap |= 0x0001;	/* LDPC_CODING */
+		}
+		if ((fw & 0x0080) != 0) {
+			cap |= 0x8000;	/* LSIG_TXOP_PROT */
+		}
+		if ((htc_ctx.fw_vht_cap & 0x00000003) != 0) {
+			cap |= 0x0800;	/* MAX_AMSDU */
+		}
+		cap &= ~(0x0002 | 0x0040);	/* mlme bw_limit<=20 (vdev 20MHz) */
+		*f++ = 45;
+		*f++ = 26;
+		put16(f, (uint16_t)cap);
+		f += 2;
+		*f++ = 3 | (6 << 2);	/* ampdu 64K | density 8 (ath10k_get_ht_cap) */
+		memset(f, 0, 16);	/* supported MCS set */
+		for (i = 0; i < htc_ctx.num_rf_chains && i < 10; i++) {
+			f[i] = 0xff;	/* rx_mask per chain (ath10k loop) */
+		}
+		f[12] = 0x01;	/* mcs tx_params: DEFINED */
+		f += 16;
+		memset(f, 0, 7);	/* ext cap + tx BF + antenna selection */
+		f += 7;
+		say("wifi: ht assoc ie %u\n", 28);
+	}
+	if (htc_ctx.ap_vht_len == 12 && htc_ctx.fw_vht_cap != 0 &&
+	htc_ctx.ap_freq >= 5000 && (htc_ctx.phy_capab & 1) != 0 &&
+	(unsigned)(f - frame) + 14 <= sizeof(frame)) {
+		uint32_t cap = htc_ctx.fw_vht_cap;
+		uint32_t apcap = get32(htc_ctx.ap_vht);
+		uint16_t map = 0;
+		unsigned i, rf = htc_ctx.num_rf_chains;
+
+		if (rf > 8) {
+			rf = 8;
+		}
+		if ((cap & (0x00001000 | 0x00100000)) != 0) {	/* beamformee capable */
+			uint32_t sts = (cap & (7u << 13)) >> 13;
+
+			if (sts == 0) {
+				sts = 3;
+			}
+			cap |= (sts << 13) & (7u << 13);
+		}
+		if ((cap & (0x00000800 | 0x00080000)) != 0) {	/* beamformer capable */
+			uint32_t dim = (cap & (7u << 16)) >> 16;
+
+			if (dim == 0) {
+				dim = 1;
+			}
+			cap |= (dim << 16) & (7u << 16);
+		}
+		cap &= ~(0x00000040 | 0x0000000c);	/* mlme bw<=80 (vdev 20MHz) */
+		if ((apcap & 0x00000800) == 0) {	/* AP not SU beamformer */
+			cap &= ~(0x00001000 | 0x00100000);
+		} else if ((apcap & 0x00080000) == 0) {
+			cap &= ~0x00100000;
+		}
+		if ((apcap & (7u << 13)) < (cap & (7u << 13))) {	/* bf sts clamp */
+			cap &= ~(7u << 13);
+			cap |= apcap & (7u << 13);
+		}
+		for (i = 0; i < 8; i++) {
+			map |= (uint16_t)((i < rf ? 2 : 3) << (i * 2));
+		}
+		*f++ = 191;
+		*f++ = 12;
+		put32(f, cap);
+		f += 4;
+		put16(f, map);		/* rx mcs map */
+		put16(f + 2, 0);	/* rx highest: mainline default 0 */
+		put16(f + 4, map);	/* tx mcs map */
+		put16(f + 6, 0);	/* tx highest */
+		f += 8;
+		say("wifi: vht assoc ie %u\n", 14);
 	}
 	flen = (unsigned)(f - frame);
 	problem = htt_mgmt_tx(frame, flen, &idx);
