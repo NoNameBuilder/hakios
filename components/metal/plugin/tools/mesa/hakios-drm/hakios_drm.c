@@ -302,12 +302,14 @@ syncobj_add(struct syncobj *s, uint64_t point, uint32_t fence)
 		syncobj_poll(s);
 	}
 	if (s->pending == PENDING) {
-		/* (full: the oldest is waited for up to 10 s, and is reached only if its fence
+		/* (full: the oldest is waited for up to 5 s -- the kernel clamps every wait to
+		 * GPU_PATIENCE_MS 5000 ms, BoardGPU.cpp:247,391, the same 5 s the plugin
+		 * waiter allows (kPatienceNs) -- and is reached only if its fence
 		 * actually signalled. Marking it anyway would report a point reached that no
 		 * fence reached, and waits for it would succeed early; unsignalled it is dropped
 		 * unmarked, and waits for it time out (-ETIME in drmSyncobjTimelineWait below) --
 		 * the same unknown-is-not-done rule as the command-queue waiter.) */
-		if (fence_done(s->on_the_way[0].fence, now_ns() + 10000000000LL) &&
+		if (fence_done(s->on_the_way[0].fence, now_ns() + 5000000000LL) &&
 		    s->on_the_way[0].point > s->reached)
 			s->reached = s->on_the_way[0].point;
 		memmove(&s->on_the_way[0], &s->on_the_way[1], (PENDING - 1) * sizeof(s->on_the_way[0]));
@@ -544,7 +546,7 @@ submit_with_syncobjs(struct drm_msm_gem_submit *submit, unsigned long size)
 		const struct drm_msm_gem_submit_syncobj *x = (const void *)((const uint8_t *)in + i * stride);
 		uint32_t h = x->handle;
 		uint64_t p = x->point;
-		int r = drmSyncobjTimelineWait(0, &h, &p, 1, now_ns() + 10000000000LL,
+		int r = drmSyncobjTimelineWait(0, &h, &p, 1, now_ns() + 5000000000LL,  /* 5 s: the kernel clamp (GPU_PATIENCE_MS), as at syncobj_add full */
 		    DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, NULL);
 		if (r != 0) return r;
 		if (x->flags & MSM_SUBMIT_SYNCOBJ_RESET) drmSyncobjReset(0, &h, 1);
