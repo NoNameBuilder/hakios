@@ -240,6 +240,8 @@ static bool field_on;                               /* RF_FIELD_INFO_NTF state (
 static unsigned active_tech;                        /* the ACTIVATED tech/mode byte; the field token's tech */
 static bool active_tech_valid;
 static unsigned cnt_field;                          /* FIELD_INFO notifications seen */
+static uint8_t nfcc_ifaces[4];                      /* INIT_RSP supported_rf_interfaces (v1); mainline list cap 4 */
+static unsigned nfcc_num_ifaces;                    /* 0 = none captured (2.x path / truncated): map falls back */
 
 static void nfc_deactivate(unsigned slave, uint8_t type);   /* below, after the look */
 static bool nfc_field(const uint8_t *frame, int length);    /* below, before nfc_activated */
@@ -507,6 +509,15 @@ nci_look(unsigned *slave_out)
 		total = 3 + frame[2];
 		manufact = total >= 5 ? frame[total - 5] : 0;
 		if (nfc_init_feat(frame, length, &feat, &num_if)) {
+			unsigned room = length > 9 ? (unsigned)length - 9 : 0;
+
+			nfcc_num_ifaces = num_if < room ? num_if : room;
+			if (nfcc_num_ifaces > (unsigned)sizeof(nfcc_ifaces)) {
+				nfcc_num_ifaces = (unsigned)sizeof(nfcc_ifaces);
+			}
+			for (unsigned i = 0; i < nfcc_num_ifaces; i++) {
+				nfcc_ifaces[i] = frame[9 + i];
+			}
 			say("nfc: core ver %02x feat %08x ifaces %u\n", nci_ver, feat, num_if);
 		} else {
 			say("nfc: core ver %02x feat truncated (len %d): discovery continues\n", nci_ver, length);
@@ -861,6 +872,42 @@ nfc_activate(unsigned slave, unsigned id, unsigned protocol)
 	return true;
 }
 
+/* RF_DISCOVER_MAP frame built from the INIT_RSP interface list, in mainline shape
+ * (nci_init_complete_req, net/nfc/nci/core.c:180: per supported interface, ISO_DEP ->
+ * {proto ISO_DEP, poll|listen, intf ISO_DEP}, NFC_DEP likewise, FRAME skipped as the
+ * default mapping, capped at NCI_MAX_NUM_MAPPING_CONFIGS 10, nci.h:22; entry struct
+ * disc_map_config {rf_protocol, mode, rf_interface}, nci.h:269-273; spec
+ * MappingConfiguration, nci_packets.pdl:495-504). Wire values are those defines:
+ * proto ISO_DEP 0x04 / NFC_DEP 0x05 (nci.h:112-113), intf 0x02/0x03 (:119-120), mode
+ * poll|listen 0x03 (:150-151) -- proto is intf+2 for both. Returns the entry count
+ * (0 = nothing mappable: the caller sends the old hardcoded bytes instead). The full
+ * frame incl. header is written to out (caller buffer >= 4 + 3*10). */
+static unsigned
+nfc_map_build(const uint8_t *ifaces, unsigned count, uint8_t *out)
+{
+	unsigned n = 0;
+
+	for (unsigned i = 0; i < count; i++) {
+		if (ifaces[i] != 0x02 && ifaces[i] != 0x03) {
+			continue;
+		}
+		out[4 + 3 * n] = (uint8_t)(ifaces[i] + 2);
+		out[5 + 3 * n] = 0x03;
+		out[6 + 3 * n] = ifaces[i];
+		n++;
+		if (n == 10) {
+			break;
+		}
+	}
+	if (n > 0) {
+		out[0] = 0x21;
+		out[1] = 0x00;
+		out[2] = (uint8_t)(1 + 3 * n);
+		out[3] = (uint8_t)n;
+	}
+	return n;
+}
+
 /* One RF discovery round, on the address CORE_RESET/INIT answered at: RF_DISCOVER_MAP with
  * mainline's default table (net/nfc/nci/core.c nci_init_complete_req: ISO_DEP and NFC_DEP, each
  * poll|listen, to their interfaces), then RF_DISCOVER with A/B/F passive poll at frequency 1
@@ -874,7 +921,9 @@ nfc_activate(unsigned slave, unsigned id, unsigned protocol)
 static bool
 nfc_discover(unsigned slave, bool activate)
 {
-	static const uint8_t map_cmd[] = { 0x21, 0x00, 0x07, 0x02, 0x04, 0x03, 0x02, 0x05, 0x03, 0x03 };
+	static const uint8_t map_default[] = { 0x21, 0x00, 0x07, 0x02, 0x04, 0x03, 0x02, 0x05, 0x03, 0x03 };
+	static uint8_t map_cmd[4 + 3 * 10];
+	unsigned map_count, map_len;
 	static const uint8_t disc_cmd[] = { 0x21, 0x03, 0x07, 0x03, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01 };
 	static uint8_t frame[NFC_FRAME_MAX];
 	uint64_t deadline;
@@ -884,8 +933,16 @@ nfc_discover(unsigned slave, bool activate)
 	int length;
 
 	live_slave = slave;
-	say("nfc: RF_DISCOVER_MAP: ISO-DEP/NFC-DEP poll|listen (mainline's default map)\n");
-	if (!write_frame(slave, map_cmd, sizeof(map_cmd)) || !irq_ready()) {
+	map_count = nfc_map_build(nfcc_ifaces, nfcc_num_ifaces, map_cmd);
+	if (map_count > 0) {
+		map_len = 4 + 3 * map_count;
+		say("nfc: discover map built %u\n", map_count);
+	} else {
+		memcpy(map_cmd, map_default, sizeof(map_default));
+		map_len = sizeof(map_default);
+		say("nfc: discover map default\n");
+	}
+	if (!write_frame(slave, map_cmd, map_len) || !irq_ready()) {
 		say("nfc: RF_DISCOVER_MAP not answered at %#x\n", slave);
 		return false;
 	}
