@@ -84,6 +84,8 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_READ_TS_STATUS           0xaf    /* 4 bytes; byte 1 is the system mode */
 #define SEC_TS_READ_ONE_EVENT           0x60
 #define SEC_TS_CMD_CLEAR_EVENT_STACK    0x62
+#define SEC_TS_CMD_SET_TOUCHFUNCTION    0x30    /* two bytes: the touch-function bitmask (sec_ts.h) */
+#define SEC_TS_BIT_SETFUNC_GLOVE          0x08    /* (1 << 3, sec_ts.h) */
 #define SEC_TS_STATUS_BOOT_MODE         0x10
 #define SEC_TS_STATUS_APP_MODE          0x20
 #define SEC_TS_TOUCH_SYSTEM_MODE_FLASH  4       /* ts-status byte 1: TOUCH is 2 (sec_ts.h's enum) */
@@ -1078,6 +1080,19 @@ identify(unsigned tries)
 		hex4(para, para_s, para_ok);
 		say("sec_ts: touch: fw img %s core %s para %s boot 0x%02x ts-status %02x %02x %02x %02x\n",
 			img_s, core_s, para_s, boot, tsst[0], tsst[1], tsst[2], tsst[3]);
+		/* the touch-function bitmask as the chip has it (the vendor reads the same in
+		 * read_information, sec_ts.c there): tokened only, glove bit said; a failed
+		 * read is said and stops nothing */
+		{
+			uint8_t functions[2] = { 0, 0 };
+
+			if (regs_read(SEC_TS_CMD_SET_TOUCHFUNCTION, functions, sizeof(functions))) {
+				say("sec_ts: touch: functions %02x%02x, glove bit %u\n", functions[0], functions[1],
+					(functions[0] & SEC_TS_BIT_SETFUNC_GLOVE) != 0);
+			} else {
+				say("sec_ts: touch: functions could not be read\n");
+			}
+		}
 		if (boot == SEC_TS_STATUS_BOOT_MODE) {
 			say("sec_ts: the chip is in boot mode (0x%02x), not running its firmware 0x%02x: nothing is uploaded here\n", boot,
 			    SEC_TS_STATUS_APP_MODE);
