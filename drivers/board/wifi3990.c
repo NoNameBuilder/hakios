@@ -3422,6 +3422,28 @@ wmi_peer_create(void)
 	return NULL;
 }
 
+/* SMPS candidate, computed-only (no send; peer bytes unchanged).
+ * AP IE45 ht_cap_info SM_PS field bits2-3 (IEEE80211_HT_CAP_SM_PS
+ * 0x000C, ieee80211.h:1878; values STATIC=0/DYNAMIC=1/INVALID=2/
+ * DISABLED=3 ieee80211.h:2015) mapped exactly as ath10k_smps_map
+ * (ath10k mac.c:2841) to WMI peer states (wmi.h:6312 NONE=0/
+ * STATIC=1/DYNAMIC=2): static->1, dynamic->2, invalid/disabled
+ * ->0. No IE45 (non-HT assoc): mainline setup_peer_smps skips
+ * the send (!ht_supported, mac.c:2855); cand 0 = PS_NONE, the
+ * disabled value the map yields. Our own assoc-IE SM_PS stays
+ * DISABLED (mac80211 OFF shape, powersave off) -- separate knob. */
+static unsigned
+smps_cand(void)
+{
+	unsigned field;
+
+	if (htc_ctx.ap_ht_len != 26) {
+		return 0;
+	}
+	field = (get16(htc_ctx.ap_ht) >> 2) & 3;
+	return field == 0 ? 1 : field == 1 ? 2 : 0;
+}
+
 /* Peer assoc + vdev up (ath10k_bss_assoc, mac.c: wmi_peer_assoc, then
  * wmi_vdev_up(aid, bssid); the SMPS/txbf/peer-stats steps between them are
  * HT/VHT/stats only and skipped). Peer assoc cmd 0x6005 tag101 (74 B
@@ -3488,6 +3510,7 @@ wmi_peer_assoc_up(void)
 	}
 	say("wifi3990: peer assoc submitted aid %u rates %u\n",
 	    htc_ctx.assoc_aid, htc_ctx.assoc_rates_len);
+	say("wifi: smps cand %u\n", smps_cand());
 
 	bzero(vdev_buf, sizeof(vdev_buf));
 	p = vdev_buf;
