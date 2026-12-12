@@ -23,6 +23,7 @@
  * five fingers down/move/up, per-contact kind, and the queue-full and
  * boot-complete status events lifting every finger (the vendor's precedent).
  * The rest of a report tokened raw, and a stack that ends early.
+ * The touch-function bitmask tokened at identify, glove bit said.
  * flipcover, stylus, proximity and jig still post nothing.
  * (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
@@ -1506,6 +1507,21 @@ a_short_stack_posts_only_what_arrived(void)
 	return failures != 0;
 }
 
+static int
+touch_functions_tokened_with_glove_bit(void)
+{
+	phone("phone-sec");
+	device.reg[0x30] = 0x69;
+	device.reg[0x31] = 0x00;
+	stage_one_finger();
+	begin();
+	CHECK(logged("touch: functions 6900, glove bit 1"), "the functions token: %s", log_text);
+	WAIT_FOR(posts >= 3, 3000);
+	CHECK(posts == 3, "%u posts: reading the bitmask stopped nothing", posts);
+	quiesce();
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -1549,6 +1565,7 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "boot_complete_status_releases_and_other_status_is_inert", boot_complete_status_releases_and_other_status_is_inert },
 	{ "report_fields_tokened_raw", report_fields_tokened_raw },
 	{ "a_short_stack_posts_only_what_arrived", a_short_stack_posts_only_what_arrived },
+	{ "touch_functions_tokened_with_glove_bit", touch_functions_tokened_with_glove_bit },
 };
 
 int
