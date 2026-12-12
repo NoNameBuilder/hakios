@@ -2082,6 +2082,11 @@ wsa_pcm_node_make(void)
 
 	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-speaker") == NULL) {
 		say("speaker-wsa: /dev/hakios-speaker cannot be made\n");
+		if (major >= 0) {
+			/* (aud: unwind node: the major goes back, as board/sparse.c's give_back, rather than stay taken) */
+			say("speaker-wsa: aud: unwind node (major %d given back)\n", major);
+			(void)cdevsw_remove(major, &wsa_pcm_cdevsw);
+		}
 		return false;
 	}
 	say("speaker-wsa: /dev/hakios-speaker is up: writes of 16-bit stereo frames at 48 kHz play until the last close\n");

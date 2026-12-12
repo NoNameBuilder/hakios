@@ -1992,6 +1992,18 @@ for_darwin(void)
 	if (ring == NULL || major < 0 ||
 	    devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-mic") == NULL) {
 		say("mic: /dev/hakios-mic cannot be made\n");
+		/* (aud: unwind node: the major goes back (board/sparse.c's give_back) and the ring
+		 * is freed; the short-circuit above also skipped the node when the ring failed) */
+		if (major >= 0 || ring != NULL) {
+			say("mic: aud: unwind node\n");
+		}
+		if (major >= 0) {
+			(void)cdevsw_remove(major, &mic_cdevsw);
+		}
+		if (ring != NULL) {
+			kfree_data(ring, RING_FRAMES * sizeof(int16_t));
+			ring = NULL;
+		}
 		return;
 	}
 	say("mic: THE MICROPHONE IS DARWIN'S (/dev/hakios-mic) from here on, until the run ends: it listens only while Darwin records\n");
