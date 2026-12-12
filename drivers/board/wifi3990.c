@@ -978,6 +978,7 @@ struct htc_ctx {
 	unsigned dhcp_offer_lease;
 	uint8_t dhcp_pkt[14 + 20 + 8 + 300];	/* discover/request frame, built in place */
 	unsigned stage, if_rx, if_tx;		/* state stage (below) + ifnet counters */
+	unsigned if_v6_rx, if_v6_tx;		/* IPv6 pass-through counts (node struct is full) */
 	bool dhcp_active, ifnet_attached;	/* client running / en0 link attached */
 	bool deauth_seen, reconnecting;		/* poll-thread reconnect state */
 	unsigned deauth_reason;
@@ -2119,6 +2120,13 @@ rx_in_ord_parse(const uint8_t *p, unsigned plen)
 		}
 		if (is_data && htc_ctx.ifnet_attached &&
 		    !(htc_ctx.dhcp_active && etype == 0x0800)) {
+			if (etype == 0x86dd) {	/* IPv6: pass-through (BSD stack owns it) */
+				unsigned n = ++htc_ctx.if_v6_rx;
+
+				if (n <= 4) {
+					say("wifi: ipv6 rx %u len %u\n", n, avail - ioff);
+				}
+			}
 			wifi_if_input(buf, avail, ioff, etype, fc, is80211);
 		}
 	}
@@ -2477,6 +2485,13 @@ wifi_if_transmit(mbuf_t packet, size_t length)
 		return false;
 	}
 	htc_ctx.if_tx++;
+	if (frame[12] == 0x86 && frame[13] == 0xdd) {	/* IPv6: pass-through */
+		unsigned n = ++htc_ctx.if_v6_tx;
+
+		if (n <= 4) {
+			say("wifi: ipv6 tx %u len %u\n", n, (unsigned)length);
+		}
+	}
 	return true;
 }
 
