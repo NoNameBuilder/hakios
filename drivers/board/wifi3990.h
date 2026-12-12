@@ -3,7 +3,8 @@
  * the WLFW service on the modem's QRTR spoken to (the indications asked for, the host's
  * capabilities, the MSA memory agreed and handed to the firmware, the board data sent in
  * pieces), and the firmware's "MSA ready" and "firmware ready" waited for. Nothing after that:
- * no MLME, no copy engines, no mission mode -- this stops where the skeleton stopped
+ * no MLME, no mission mode, and the copy engines only read (ce_probe, board/wifi3990.c)
+ * -- this stops where the skeleton stopped, one read-only step past it
  * (tmp/wifi3990/wifi3990_skeleton.{c,h}), before any of that exists here.
  *
  * NOT RUN ON A PHONE, and nothing calls this yet: no drivers.c entry, no Kconfig. The message

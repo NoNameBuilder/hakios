@@ -40,6 +40,8 @@
 #include "board.h"
 #include "regulator.h"
 #include "wifi3990.h"
+#include "log.h"
+#include "mmio.h"
 
 #if !__has_include("wlfw_wcn3990.h")
 
@@ -390,6 +392,36 @@ radio_rollback(void)
 	radio_state = RADIO_OFF;
 }
 
+/*
+ * The copy engines, read only (the first step past "firmware ready"): what the firmware left
+ * in each pipe's ring registers, printed as found. Nothing written: programming rings needs
+ * the driver's own descriptor allocation (mainline ath10k_ce_init_pipe, ce.c), which this tree
+ * does not have yet -- the readback is the evidence that step will be judged against.
+ * CE0 is at the icnss membase (0x18800000, the a71's live.dts icnss reg) plus its offset in
+ * ath10k's wcn3990 register map (hw.c: ce0_base_address 0x240000, +0x1000 a pipe; the ring
+ * register offsets are wcn3990_ce_regs, hw.c). ponytail: the base is this chip's DT constant,
+ * not a board-profile field (board/wifi {} says no membase); add one when a second board
+ * describes this radio with a different base.
+ */
+#define WCN3990_CE_BASE	0x18800000u	/* icnss membase (live.dts) */
+#define WCN3990_CE0	0x00240000u	/* hw.c wcn3990_regs.ce0_base_address */
+
+HAKIOS_DEFINE_SAY(!leaving && ml_get_interrupts_enabled())
+
+static void
+ce_probe(void)
+{
+	for (unsigned i = 0; i < 12; i++) {
+		uint32_t pipe = WCN3990_CE_BASE + WCN3990_CE0 + i * 0x1000;
+		uint64_t src = rd(pipe) | (uint64_t)rd(pipe + 4) << 32;
+		uint64_t dst = rd(pipe + 0x0c) | (uint64_t)rd(pipe + 0x10) << 32;
+
+		say("wifi3990: ce%u src %#llx size %#x dst %#llx size %#x\n", i,
+		    (unsigned long long)src, rd(pipe + 8),
+		    (unsigned long long)dst, rd(pipe + 0x14));
+	}
+}
+
 const char *
 hakios_wifi3990_on(void)
 {
@@ -536,6 +568,7 @@ hakios_wifi3990_on(void)
 		radio_rollback();
 		return "no firmware ready indication";
 	}
+	ce_probe();	/* read-only: what the firmware left in the CE rings */
 	radio_state = RADIO_ON;
 	return NULL;
 }
