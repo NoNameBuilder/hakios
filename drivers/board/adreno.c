@@ -2722,6 +2722,13 @@ step_core_power(void)
 	 * level, a6xx_gmu.c:178-201; AO busy bit 23 is the stop path's slumber-done wait) */
 	printf("gpu: gmu idle state %#x busy %#x\n", rd(gmu.base + GMU_RPMH_POWER_STATE),
 	    rd(gmu.base + GMU_AO_GPU_CX_BUSY_STATUS));
+	/* read-only: HFI queue cursors at boot end (shared-memory fields of struct hfi_queue
+	 * above; mainline refuses a queue write when CIRC_SPACE < dwords, a6xx_hfi.c:77-83 --
+	 * a drained command queue reads read==write here, every send above having waited its ack) */
+	if (hfi != NULL) {
+		printf("gpu: hfi queues cmd read %u write %u, answers read %u write %u\n",
+		    hfi->queue[0].read, hfi->queue[0].write, hfi->queue[1].read, hfi->queue[1].write);
+	}
 	return !space_faulted(&gmu_space);
 }
 
