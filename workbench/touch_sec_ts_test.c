@@ -17,6 +17,8 @@
  * while masked coalesce to one delivery; quiesce with a latch pending posts nothing; double init is
  * rejected; and boot-arg touch_irq= (absent/0 none, 1 aggregator, 2 dirconn, anything else none, each
  * said) is what the thread asks for -- a picked route without its supplies fails closed to polling.
+ * The firmware versions are tokened at identify, and a chip in boot mode or flash
+ * system mode is refused there.
  * (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
  *   touch_sec_ts_test SCENARIO      one scenario a process: the driver keeps its state in statics
@@ -143,6 +145,10 @@ hakios_spmi_read(vm_offset_t channel __unused, uint8_t reg, uint8_t *bytes, uint
 #define REG_ID          0x52
 #define REG_BOOT        0x55
 #define REG_EVENT       0x60
+#define REG_FW_CORE     0xa3
+#define REG_FW_PARA     0xa4
+#define REG_FW_IMG      0xa5
+#define REG_TS_STATUS   0xaf
 
 static uint8_t staged[64][16];
 static volatile unsigned staged_events;         /* how many 16-byte events the chip has for the next read */
@@ -1180,6 +1186,58 @@ irq_tlmm_map_widened(void)
 	return failures != 0;
 }
 
+static int
+fw_versions_tokened_and_ready(void)
+{
+	phone("phone-sec");
+	device.reg[REG_FW_CORE] = 0x05;
+	device.reg[REG_FW_CORE + 1] = 0x06;
+	device.reg[REG_FW_CORE + 2] = 0x07;
+	device.reg[REG_FW_CORE + 3] = 0x08;
+	device.reg[REG_FW_PARA + 3] = 0x09;
+	device.reg[REG_FW_IMG + 3] = 0x0a;	/* (the three version registers are adjacent: one sequential memory) */
+	device.reg[REG_TS_STATUS + 1] = 2;        /* (TOUCH system mode) */
+	stage_one_finger();
+	begin();
+	CHECK(logged("touch: fw img 0708090a core 05060708 para 06070809 boot 0x20"), "the fw token: %s", log_text);
+	WAIT_FOR(posts >= 3, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(540, 4096), scaled(1170, 4096));
+	post_is(1, HAKIOS_TOUCH_MOVE, 0, scaled(600, 4096), scaled(1300, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(700, 4096), scaled(1500, 4096));
+	quiesce();
+	return failures != 0;
+}
+
+static int
+boot_mode_refused_after_fw_token(void)
+{
+	phone("phone-sec");
+	device.reg[REG_BOOT] = 0x10;
+	device.reg[REG_FW_CORE] = 0x05;
+	device.reg[REG_FW_CORE + 1] = 0x06;
+	device.reg[REG_FW_CORE + 2] = 0x07;
+	device.reg[REG_FW_CORE + 3] = 0x08;
+	start("touchscreen=1");
+	WAIT_FOR(logged("touch screen unavailable"), 5000);
+	CHECK(logged("touch: fw img 07080000 core 05060708 para 06070800 boot 0x10"), "the fw token: %s", log_text);
+	CHECK(logged("in boot mode"), "the boot-mode refusal: %s", log_text);
+	no_posts("boot mode");
+	return failures != 0;
+}
+
+static int
+flash_mode_refused_after_fw_token(void)
+{
+	phone("phone-sec");
+	device.reg[REG_TS_STATUS + 1] = 4;        /* (FLASH system mode, app firmware running) */
+	start("touchscreen=1");
+	WAIT_FOR(logged("touch screen unavailable"), 5000);
+	CHECK(logged("touch: fw img 00000000 core 00000000 para 00000000 boot 0x20"), "the fw token: %s", log_text);
+	CHECK(logged("in flash mode"), "the flash-mode refusal: %s", log_text);
+	no_posts("flash mode");
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -1210,6 +1268,9 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "touch_irq_garbage_falls_back_to_polling", touch_irq_garbage_falls_back_to_polling },
 	{ "irq_real_constants_arithmetic", irq_real_constants_arithmetic },
 	{ "irq_tlmm_map_widened", irq_tlmm_map_widened },
+	{ "fw_versions_tokened_and_ready", fw_versions_tokened_and_ready },
+	{ "boot_mode_refused_after_fw_token", boot_mode_refused_after_fw_token },
+	{ "flash_mode_refused_after_fw_token", flash_mode_refused_after_fw_token },
 };
 
 int
