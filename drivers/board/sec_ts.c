@@ -822,7 +822,7 @@ command(uint8_t reg)
 static struct { bool down; uint32_t x, y, kind; } contact[10];
 static uint32_t panel_x, panel_y;       /* the largest coordinates: the board's, until panel info replaces them */
 static uint32_t contacts;               /* how many fingers the chip reports */
-static struct { uint32_t looks, reports, events, positions, failures, reads_failed, firsts, kinds; } seen;
+static struct { uint32_t looks, reports, events, positions, failures, reads_failed, firsts, kinds, fields; } seen;
 
 static void
 release_all(void)
@@ -902,6 +902,14 @@ coordinate(const uint8_t *event)
 	if (kind != HAKIOS_TOUCH_KIND_NORMAL && seen.kinds < 8) {
 		seen.kinds++;
 		say("sec_ts: touch: type %u palm/wet/glove, first non-normal contact finger %u\n", kind, id);
+	}
+	/* (the rest of the 16-byte report, tokened only: pressure z, major/minor, noise and
+	 * max-strength -- sec_ts_event_coordinate bytes 4, 5, 6 low, 8, 9; the vendor forwards
+	 * z raw as ABS_MT_PRESSURE when its platform asks, sec_ts.c there) */
+	if (seen.fields < 8) {
+		seen.fields++;
+		say("sec_ts: touch: report fields finger %u pressure %u major %u minor %u noise %u max-strength %u\n",
+			id, event[6] & 0x3f, event[4], event[5], event[8], event[9]);
 	}
 	hakios_touch_post_kind(contact[id].down ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, id, x, y, kind);
 	contact[id].down = true;
