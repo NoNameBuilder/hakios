@@ -202,12 +202,18 @@
 		smem-size = <0x00200000>;   // (live.dts:17757-17759)
 		smem-lock = <0x01f43000>;   // smem hwlocks <&tcsr_mutex 3>: 0x1f40000 + 3*0x1000 (live.dts:3066-3075)
 	};
-	// Playback (RX/WSA macros) for the feature "speaker-wsa88xx" (not in board.dts yet, so sound=3
-	// stays refused there until it and speaker-wsa { shutdown } land). Capture (TX) fields stay absent:
-	// sm7150's TX SoundWire pins are gpio18/19/20 (past boards.py's 0-15 LPASS-pin validator range) and
-	// its slew rate is two registers downstream (0x62b6f000/4), so TX lands with mic.c plumbing, not here;
-	// mic.c already refuses while tx-macro is 0. Votes/clock rate keep defaults (afe-vote-*/afe-clk-tx-*).
+	// Playback (RX/WSA macros) for the feature "speaker-wsa88xx" (board.dts), and capture (TX/VA
+	// macros) as substrate for mic.c (still refused there: no "mic-wcd938x" feature/mic { } yet).
+	// Still absent, with mic.c plumbing: TX SoundWire pins LPI gpio18/19/20 (past boards.py's 0-15
+	// LPASS-pin validator range and mic.c's 0x10000 LPI map), slew in two registers (0x62b6f000/4,
+	// DTBO fragment@44), reset on LPI gpio24 (DTBO wcd937x_rst_gpio; mic.c drives TLMM today).
+	// Votes/clock rate keep defaults (afe-vote-* 3/4, afe-clk-hz 19.2 MHz).
 	lpass {
+		tx-macro = <0x62ec0000>;        // tx-macro@62ec0000 reg 0x1000 (sm7150.dtsi txmacro; stock live.dts:16547)
+		va-macro = <0x62f20000>;        // va-macro@62f20000 reg 0x1000 (sm7150.dtsi vamacro; stock live.dts:16543)
+		tx-swr = <0x62ed0000>;          // swr2 soundwire@62ed0000 reg 0x2000 (sm7150.dtsi:3509; DTBO swrm-io-base)
+		afe-clk-tx-core = <0x30c>;      // Q6AFE_LPASS_CLK_ID_TX_CORE_MCLK (q6afe.h:137; DTBO tx_core_clk clk-id)
+		afe-clk-tx-npl = <0x30d>;       // Q6AFE_LPASS_CLK_ID_TX_CORE_NPL_MCLK (q6afe.h:138; DTBO tx_npl_clk clk-id)
 		rx-macro = <0x62ee0000>;        // rx-macro@62ee0000 reg 0x1000 (sm7150.dtsi:3536; stock live.dts:16555)
 		wsa-macro = <0x62f00000>;       // wsa-macro@62f00000 reg 0x1000 (sm7150.dtsi:3582; stock live.dts:16563)
 		wsa-swr = <0x62f10000>;         // swr0 soundwire@62f10000 reg 0x2000 (sm7150.dtsi:3599); hctl-reg absent (v1.5.1)
