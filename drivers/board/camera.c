@@ -3377,8 +3377,9 @@ cci_probe(void)
 		cci = ml_io_map(CAMERA.cci, 0x1000);
 	}
 	cci_time(m);
-	say("camera: cci ver %#x sctl %#x dctl %#x\n", rd(cci + CCI_HW_VERSION),
-	    rd(cci + CCI_I2C_Mm_SCL_CTL(m)), rd(cci + CCI_I2C_Mm_SDA_CTL_0(m)));
+	say("camera: cci ver %#x sctl %#x dctl %#x %#x %#x misc %#x\n", rd(cci + CCI_HW_VERSION),
+	    rd(cci + CCI_I2C_Mm_SCL_CTL(m)), rd(cci + CCI_I2C_Mm_SDA_CTL_0(m)),
+	    rd(cci + CCI_I2C_Mm_SDA_CTL_1(m)), rd(cci + CCI_I2C_Mm_SDA_CTL_2(m)), rd(cci + CCI_I2C_Mm_MISC_CTL(m)));
 	titan_down();
 }
 
