@@ -42,6 +42,10 @@
 #include "wifi3990.h"
 #include "log.h"
 #include "mmio.h"
+#include <mach/vm_param.h>
+#include <vm/vm_kern.h>
+#include <vm/vm_kern_xnu.h>	/* kmem_alloc_contig (board/dwc3.c) */
+#include "kernel.h"		/* kvtophys (board/dwc3.c, board/wifi3990_platform.c) */
 
 #if !__has_include("wlfw_wcn3990.h")
 
@@ -422,6 +426,86 @@ ce_probe(void)
 	}
 }
 
+/*
+ * The first host rings, programmed (the step after ce_probe's readback): host->target CE0
+ * (HTC control streams, 16 src entries) and CE3 (WMI, 32 src entries) -- ath10k's
+ * host_ce_config_wlan service map for WCN3990 (snoc.c); CE4 is HTT data, later. Entry
+ * counts and 2048-byte max are that table's; descriptors are ce_desc_64 (16 bytes: addr64,
+ * nbytes, flags, toeplitz) because wcn3990's hw_params has target_64bit=true (core.c).
+ * The rings themselves are zeroed and only the ring registers are programmed, in
+ * ath10k_ce_init_src_ring's order (ce.c): base lo/hi (hi masked to 5 bits,
+ * CE_DESC_ADDR_HI_MASK), size, ctrl1 dmax (sz_max, GENMASK(15,0)) with src byte-swap
+ * cleared (GENMASK(17,17)), src watermarks lowmark 0 / highmark nentries (wm regs
+ * 0x4c: low GENMASK(31,16), high GENMASK(15,0); ctrl1 at 0x18 -- wcn3990_ce_regs,
+ * hw.c). Read/write indices are not touched (mainline only reads them at init).
+ * Descriptors stay empty this round: filling one is the HTIF send, next task (and
+ * wcn3990's shadow_reg_support/rri_on_ddr index path is decided there, not here).
+ *
+ * Storage is the tree's device-visible idiom (board/dwc3.c): one physically contiguous
+ * page from kmem_alloc_contig, its device address from kvtophys (kernel.h) -- 16*16 +
+ * 32*16 bytes fit one page. ponytail: the page is allocated once and never freed
+ * (on() may run again; re-init zeroes and reprograms, as mainline's memset does);
+ * the VA is used directly, not an uncached mapping -- with only zeroed descriptors
+ * there is nothing for the device to read stale yet; add the flush/uncached map
+ * when the first descriptor is filled. No page: said, and nothing is programmed
+ * (the firmware's rings, read back by ce_probe, are left as found).
+ */
+#define CE_RING_PAGE	4096	/* CE0 16 + CE3 32 ce_desc_64 fit one page */
+
+static uint8_t *ce_ring_page;	/* the contig page (board/dwc3.c idiom), once */
+
+static void
+ce_init_pipes(void)
+{
+	/* CE0 host->target HTC ctrl, CE3 host->target WMI (host_ce_config_wlan, snoc.c) */
+	static const struct { unsigned pipe, nentries; } want[2] = { { 0, 16 }, { 3, 32 } };
+	uint64_t base, cursor_phys;
+	uint8_t *cursor;
+	vm_offset_t page;
+
+	if (ce_ring_page == NULL) {
+		page = 0;
+		if (kmem_alloc_contig(kernel_map, &page, CE_RING_PAGE, 0, 0, 0,
+		    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+			say("wifi3990: ce rings: no contig page: not programmed\n");
+			return;
+		}
+		ce_ring_page = (uint8_t *)page;
+	}
+	base = kvtophys((vm_offset_t)ce_ring_page);
+	if (base == 0) {
+		say("wifi3990: ce rings: the page has no physical address: not programmed\n");
+		return;
+	}
+	cursor = ce_ring_page;
+	cursor_phys = base;
+	for (unsigned i = 0; i < 2; i++) {
+		uint32_t pipe = WCN3990_CE_BASE + WCN3990_CE0 + want[i].pipe * 0x1000;
+		uint32_t ctrl1, wm;
+
+		memset(cursor, 0, want[i].nentries * 16);	/* 16 = sizeof ce_desc_64 */
+		wr(pipe + 0x00, (uint32_t)cursor_phys);
+		wr(pipe + 0x04, (uint32_t)(cursor_phys >> 32) & 0x1f);
+		wr(pipe + 0x08, want[i].nentries);
+		ctrl1 = rd(pipe + 0x18);
+		ctrl1 = (ctrl1 & ~0xffffu) | 2048;	/* dmax = src_sz_max */
+		wr(pipe + 0x18, ctrl1);
+		ctrl1 = rd(pipe + 0x18);
+		ctrl1 &= ~(1u << 17);	/* src byte-swap: 0, as mainline */
+		wr(pipe + 0x18, ctrl1);
+		wm = rd(pipe + 0x4c);
+		wm &= ~(0xffffu << 16);	/* src lowmark: 0 */
+		wr(pipe + 0x4c, wm);
+		wm = rd(pipe + 0x4c);
+		wm = (wm & ~0xffffu) | want[i].nentries;	/* src highmark */
+		wr(pipe + 0x4c, wm);
+		say("wifi3990: ce%u srcbase %#llx size %#x ctrl1 %#x wm %#x (ring zeroed, no descriptor yet)\n",
+		    want[i].pipe, (unsigned long long)cursor_phys, rd(pipe + 8), rd(pipe + 0x18), rd(pipe + 0x4c));
+		cursor += want[i].nentries * 16;
+		cursor_phys += want[i].nentries * 16;
+	}
+}
+
 const char *
 hakios_wifi3990_on(void)
 {
@@ -569,6 +653,7 @@ hakios_wifi3990_on(void)
 		return "no firmware ready indication";
 	}
 	ce_probe();	/* read-only: what the firmware left in the CE rings */
+	ce_init_pipes();	/* then ours: CE0/CE3 rings zeroed + programmed, descriptors empty (next: HTIF) */
 	radio_state = RADIO_ON;
 	return NULL;
 }
