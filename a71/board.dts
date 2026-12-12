@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -105,14 +105,20 @@
 
 	// The audio DSP, for the feature "adsp": its reserved memory is from the tree; the directory with
 	// this phone's adsp.mdt and its parts is yours to name (arch/arm64/boot/dts/_template/board.dts).
-	// The stock boot tree says 0x95700000+0x1e00000, but the bootloader relocates the region: the live
-	// tree (LineageOS 4.14.336, /sys/firmware/fdt) has 0x97f00000+0x2800000. Do not enable without
-	// checking the live tree on the phone first.
-	// adsp {
-		// firmware = "fw-audio-a71";
-		// memory = <0x97f00000>;
-		// memory-size = <0x02800000>;
-	// };
+	// ELF-native base: 0x93c00000 is the lowest LOAD paddr of the phone's signed adsp.mdt
+	// (tmp/fwpull/adsp/, span 0x02800000 to 0x96400000, entry at the base), and it lies inside
+	// XBL "PIL Reserved" (0x8ab00000+0x0cb00000), so MemoryMapLib stays verbatim. Rejected: stock
+	// 0x95700000+0x1e00000 (smaller than the ELF span) and live 0x97f00000+0x2800000 (starts in
+	// DXE Heap, crosses Display/FV/UEFI FD; docs/hardware-baseline.md). adsp.c takes this base
+	// as-is (mdt_within/lowest==memory at adsp.c:961/:999, MEM_SETUP at :1231); loader-rebase to
+	// an arbitrary base is deferred (ponytail: needs a schema delta field + two-pass loop, worth
+	// it only if a visit dump proves TZ expects a container base). Still refuses to start until
+	// ipc.ipcc and rpmh cmd-db are harvested (soc.dtsi): the disabled token, unchanged.
+	adsp {
+		firmware = "fw-audio-a71";
+		memory = <0x93c00000>;
+		memory-size = <0x02800000>;
+	};
 
 	// The Wi-Fi radio (WCN3990, SNOC: docs/hardware-baseline.md, WLAN): qcom,icnss@18800000,
 	// SNOC reg 0x18800000 (membase; live.dts:4979), IOMMU SID 0x240 with qcom,smmu-s1-bypass
