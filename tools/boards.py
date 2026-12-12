@@ -621,7 +621,7 @@ def load_soc(path, problems):
         names = rpmh.get('fallback_names') if isinstance(rpmh.get('fallback_names'), list) else []
         addrs = rpmh.get('fallback_addrs') if isinstance(rpmh.get('fallback_addrs'), list) else []
         if len(names) != len(addrs) or not names or len(names) > 8 or len(set(names)) != len(names) or \
-                any(not re.fullmatch(r'[a-z0-9.]{1,7}', name) for name in names) or any(not addr for addr in addrs):
+                any(not re.fullmatch(r'[A-Za-z0-9.]{1,7}', name) for name in names) or any(not addr for addr in addrs):
             problems.add(f'{shown(path)} [rpmh]', 'fallback-names and fallback-addrs go together, paired, one to eight: '
                          'different command-database resource names ("ldoa9") and the RPMh address each is asked at, '
                          'for while cmd-db itself is 0')
