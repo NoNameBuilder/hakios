@@ -1918,6 +1918,92 @@ wmi_peer_create(void)
 	return NULL;
 }
 
+/* Peer assoc + vdev up (ath10k_bss_assoc, mac.c: wmi_peer_assoc, then
+ * wmi_vdev_up(aid, bssid); the SMPS/txbf/peer-stats steps between them are
+ * HT/VHT/stats only and skipped). Peer assoc cmd 0x6005 tag101 (74 B
+ * wmi_tlv_peer_assoc_cmd): flags AUTH only (open AP, no cipher; the QoS
+ * flag needs the AP's WMM IE, not stored), caps = assoc-resp capab,
+ * listen 5, nss 1 (h_basic), ht/vht zero (no HT caps parsed this scope),
+ * phy_mode legacy by band (h_phymode fallback: 11B if any CCK rate in the
+ * assoc-resp rates, else 11G; 5 GHz 11A). Legacy rate codes convert as
+ * ath10k_mac_bitrate_to_rate: 500kbit units, BIT7 for CCK rates
+ * (codes 2/4/11/22). Both cmds are fire-and-forget in mainline (cmd send
+ * ret only). STOP: no install-key, no EAPOL. */
+static const char *
+wmi_peer_assoc_up(void)
+{
+	static uint8_t rates[24];
+	uint8_t *p;
+	const char *problem;
+	unsigned i, rlen, phy;
+	bool cck = false;
+
+	for (i = 0; i < htc_ctx.assoc_rates_len; i++) {
+		unsigned code = htc_ctx.assoc_rates[i] & 0x7f;
+
+		if (code == 2 || code == 4 || code == 11 || code == 22) {
+			code |= 0x80;
+			cck = true;
+		}
+		rates[i] = (uint8_t)code;
+	}
+	rlen = (htc_ctx.assoc_rates_len + 3) & ~3u;
+	phy = htc_ctx.ap_freq >= 5000 ? 0 : (cck ? 2 : 1);	/* MODE_11A/11B/11G */
+
+	bzero(vdev_buf, sizeof(vdev_buf));
+	p = vdev_buf;
+	put32(p, 0x6005);	/* WMI_TLV_PEER_ASSOC_CMDID */
+	p += 4;
+	put16(p, 101);		/* TAG_STRUCT_PEER_ASSOC_COMPLETE_CMD */
+	put16(p + 2, 74);
+	p += 4;
+	memcpy(p, htc_ctx.ap_bssid, 6);		/* mac_addr */
+	put32(p + 10, 1);			/* new_assoc */
+	put32(p + 14, htc_ctx.assoc_aid);	/* assoc_id */
+	put32(p + 18, 1);			/* flags: WMI_TLV_PEER_AUTH */
+	put32(p + 22, htc_ctx.assoc_capab);	/* caps */
+	put32(p + 26, 5);			/* listen_intval */
+	put32(p + 46, 1);			/* nss */
+	put32(p + 54, phy);			/* phy_mode */
+	put32(p + 66, htc_ctx.assoc_rates_len);	/* num_legacy_rates */
+	p += 74;
+	put16(p, 17);				/* ARRAY_BYTE: legacy rates */
+	put16(p + 2, (uint16_t)rlen);
+	p += 4;
+	memcpy(p, rates, htc_ctx.assoc_rates_len);
+	p += rlen;
+	put16(p, 17);				/* ARRAY_BYTE: ht rates (none) */
+	put16(p + 2, 0);
+	p += 4;
+	put16(p, 102);				/* TAG_STRUCT_VHT_RATE_SET */
+	put16(p + 2, 16);
+	p += 20;
+	problem = htc_send_msg(htc_ctx.wmi_eid, 3, vdev_buf, (unsigned)(p - vdev_buf));
+	if (problem != NULL) {
+		return problem;
+	}
+	say("wifi3990: peer assoc submitted aid %u rates %u\n",
+	    htc_ctx.assoc_aid, htc_ctx.assoc_rates_len);
+
+	bzero(vdev_buf, sizeof(vdev_buf));
+	p = vdev_buf;
+	put32(p, 0x5005);	/* WMI_TLV_VDEV_UP_CMDID */
+	p += 4;
+	put16(p, 92);		/* TAG_STRUCT_VDEV_UP_CMD */
+	put16(p + 2, 14);
+	p += 4;
+	put32(p, 0);				/* vdev_id */
+	put32(p + 4, htc_ctx.assoc_aid);	/* vdev_assoc_id */
+	memcpy(p + 8, htc_ctx.ap_bssid, 6);	/* vdev_bssid */
+	p += 14;
+	problem = htc_send_msg(htc_ctx.wmi_eid, 3, vdev_buf, (unsigned)(p - vdev_buf));
+	if (problem != NULL) {
+		return problem;
+	}
+	say("wifi3990: vdev up aid %u\n", htc_ctx.assoc_aid);
+	return NULL;
+}
+
 /* HTT mgmt tx (ath10k_htt_mgmt_tx, htt_tx.c): desc type 7, msdu_paddr ->
  * frame inside the CE4 tx slot (offset 64), desc_id 0, vdev 0, first 32
  * frame bytes in hdr[], rate pad zero; frame follows contiguously in the
@@ -2208,11 +2294,15 @@ htc_wmi_exchange(void)
 		problem = "association was refused";
 		goto out;
 	}
+	problem = wmi_peer_assoc_up();	/* peer assoc, then vdev up (bss_assoc) */
+	if (problem != NULL) {
+		goto out;
+	}
 out:
 	htif_cause_token();
-	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u other %u), ce2 dropped %u\n",
-	    htc_ctx.ce1_seen, htc_ctx.htt_rx_ind, htc_ctx.htt_tx_compl, htc_ctx.htt_other,
-	    htc_ctx.dropped);
+	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u mgmt-done %u other %u), ce2 dropped %u assoc-resp %u\n",
+	    htc_ctx.ce1_seen, htc_ctx.htt_rx_ind, htc_ctx.htt_tx_compl, htc_ctx.htt_mgmt_done,
+	    htc_ctx.htt_other, htc_ctx.dropped, htc_ctx.assoc_resp);
 	return problem;
 }
 
