@@ -1761,6 +1761,7 @@ wsa_rx_pins_restore(void)
 #define WSA_ASM_STREAM_CMD_OPEN_WRITE_V3        0x00010db3u
 #define WSA_ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2    0x00010d98u
 #define WSA_ASM_SESSION_CMD_RUN_V2              0x00010daau
+#define WSA_ASM_SESSION_CMD_PAUSE               0x00010bd3u   /* (mainline q6asm.c:27; downstream apr_audio-v2.h:7367) */
 #define WSA_ASM_STREAM_CMD_CLOSE                0x00010bcdu
 #define WSA_ASM_TOPOLOGY_NONE                   0x00010c68u
 #define WSA_ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2  0x00010da5u
@@ -2130,6 +2131,11 @@ wsa_pcm_session_close(void)
 	uint32_t handle = wsa_pcm_handle;
 
 	if (wsa_pcm_stream_open) {
+		/* (aud: pause before close sess 2: a stop pauses the session first -- downstream
+		 * msm-pcm-q6-noirq.c TRIGGER_STOP sends CMD_PAUSE (sync) before anything else;
+		 * header-only, session port, answer ignored as every close step: the close follows) */
+		(void)wsa_command("aud: pause before close sess 2", WSA_APR_SVC_ASM, WSA_STREAM_PORT,
+			WSA_ASM_SESSION_CMD_PAUSE, NULL, 0, 0, NULL);
 		(void)wsa_command("the stream, closed", WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_CLOSE, NULL, 0, 0,
 			NULL);
 		wsa_pcm_stream_open = false;

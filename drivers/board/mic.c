@@ -1429,6 +1429,7 @@ va_mic_off(void)
 #define ASM_STREAM_CMD_SET_ENCDEC_PARAM         0x00010c10u
 #define ASM_PARAM_ID_ENCDEC_ENC_CFG_BLK_V2      0x00010da3u
 #define ASM_SESSION_CMD_RUN_V2                  0x00010daau
+#define ASM_SESSION_CMD_PAUSE                   0x00010bd3u   /* (mainline q6asm.c:27; downstream apr_audio-v2.h:7367) */
 #define ASM_DATA_CMD_READ_V2                    0x00010dacu
 #define ASM_DATA_EVENT_READ_DONE_V2             0x00010d9au
 #define ASM_SESSION_EVENT_TX_OVERFLOW           0x00010c18u   /* (downstream ASM_SESSION_EVENTX_OVERFLOW) */
@@ -1640,6 +1641,10 @@ dsp_off(void)
 	uint16_t stop[2] = { MIC_PORT, 0 };
 
 	if (mic_stream_open) {
+		/* (aud: pause before close sess 3, board/speaker.c wsa_pcm_session_close(): header-only on
+		 * the stream port, direct as the close below (command() sends port 0); ignored likewise) */
+		say("mic: aud: pause before close sess 3\n");
+		(void)hakios_adsp_apr(APR_SVC_ASM, MIC_STREAM_PORT, 0, ASM_SESSION_CMD_PAUSE, NULL, 0, APR_WAIT_MS, NULL);
 		(void)hakios_adsp_apr(APR_SVC_ASM, MIC_STREAM_PORT, 0, ASM_STREAM_CMD_CLOSE, NULL, 0, APR_WAIT_MS, NULL);
 		say("mic: the stream, closed\n");
 		mic_stream_open = false;
