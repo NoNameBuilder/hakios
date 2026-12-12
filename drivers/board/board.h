@@ -219,6 +219,10 @@ struct hakios_board {
 		uint8_t swr_tx_pins[4];         /* the TX SoundWire's pins among them: its clock, then its data lines */
 		uint8_t swr_tx_slew[4];         /* ... each one's field (two bits) in the slew register */
 		uint8_t swr_tx_function[4];    /* ... each one's function on its LPASS pin (0: mic.c legacy states) */
+		uint8_t swr_rx_pin_count;
+		uint8_t swr_rx_pins[4];         /* the RX SoundWire's pins among them: its clock, then its data lines */
+		uint8_t swr_rx_slew[4];         /* ... each one's field (two bits) in the slew register */
+		uint8_t swr_rx_function[4];     /* ... each one's function on its LPASS pin (0: the RX pins are skipped) */
 	} lpass;
 
 	/* the way to the SoC's other processors (soc: ipc { }) */
