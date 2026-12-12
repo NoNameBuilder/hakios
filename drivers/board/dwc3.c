@@ -10,6 +10,9 @@
  * usb=3    the gadget as CDC-ACM instead of MSC (below): IAD + control/data
  *          interfaces, bulk plus a notification interrupt endpoint, class
  *          requests answered, bytes through /dev/dwc3-acm.
+ * usb=4    the gadget as a boot keyboard (HID class, subclass 1,
+ *          protocol 1): one interrupt-IN endpoint (EP1IN, dep 3),
+ *          8-byte reports written to /dev/hakios-hidg.
  *
  * Why EP0 only, and why polling: there is no UDC core in this tree (nothing
  * for endpoints to register with), and no driver here takes a hardware
@@ -199,7 +202,7 @@ static uint32_t g_msc_tag, g_msc_xfer, g_msc_done, g_msc_chunk, g_msc_lba, g_msc
 
 enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE, MSC_WRITE_OUT };
 
-/* gadget mode: 2 = MSC (BOT FSM above), 3 = CDC-ACM (below); bit set at init */
+/* gadget mode: 2 = MSC, 3 = CDC-ACM, 4 = HID boot keyboard; bit set at init */
 static int g_usb_mode = 2;
 static bool g_ep_halted[8];             /* per-dep ENDPOINT_HALT flags; GET_STATUS bit 0 reads these */
 static bool g_remote_wakeup;            /* DEVICE_REMOTE_WAKEUP stored; the signaling is deferred */
@@ -219,11 +222,21 @@ static uint8_t g_acm_coding[7] = { 0x80, 0x25, 0x00, 0x00, 0, 0, 8 };  /* 9600 8
 static uint8_t g_acm_tx_ring[ACM_RING], g_acm_rx_ring[ACM_RING];
 static unsigned g_acm_tx_head, g_acm_tx_tail, g_acm_rx_head, g_acm_rx_tail;
 static int g_acm_rx_chan;
+#define HID_REPORT_LEN          8u      /* boot keyboard report: modifier, reserved, 6 keys */
+static bool g_hid_on, g_hid_tx_busy, g_hid_pending;
+static uint8_t g_hid_pending_report[HID_REPORT_LEN];
+static uint8_t g_hid_last_report[HID_REPORT_LEN];    /* last sent: GET_REPORT answers this */
+static uint8_t g_hid_protocol = 1;    /* HID_REPORT_PROTOCOL (f_hid bind default) */
+static uint8_t g_hid_idle = 1;        /* f_hid bind default */
+static uint8_t g_hid_leds;            /* last SET_REPORT output byte (LEDs), discard-kept */
+static uint32_t g_hid_dropped;        /* busy-write drops, read back from /dev/hakios-hidg */
 
 LCK_GRP_DECLARE(acm_lck_grp, "dwc3-acm");
 static LCK_MTX_DECLARE(acm_lock, &acm_lck_grp);
+LCK_GRP_DECLARE(hidg_lck_grp, "dwc3-hidg");
+static LCK_MTX_DECLARE(hid_lock, &hidg_lck_grp);
 
-enum { EP0_SETUP, EP0_DATA_IN, EP0_STATUS_IN, EP0_STATUS_OUT, EP0_OUT_DATA };
+enum { EP0_SETUP, EP0_DATA_IN, EP0_STATUS_IN, EP0_STATUS_OUT, EP0_OUT_DATA, EP0_OUT_HID_REPORT };
 
 /* an endpoint command, its CMDACT clear within 10 ms (gadget.c: dwc3_send_gadget_ep_cmd) */
 static bool
@@ -424,6 +437,46 @@ static const uint8_t dwc3_acm_other_desc[] = {
 	9, 4, 1, 0, 2, 0x0a, 0, 0, 0,
 	7, 5, 0x81, 2, 0x00, 0x02, 0,
 	7, 5, 0x02, 2, 0x00, 0x02, 0,
+};
+
+/*
+ * HID boot keyboard (usb=4), f_hid.c's layout (report-only variant): one
+ * interface (class 3, subclass 1 BOOT, protocol 1 keyboard, iInterface
+ * string 5), the HID descriptor (type 0x21, bcdHID 0x0101, one report
+ * descriptor at type 0x22 -- f_hid.c:145-153, hidg_setup :929-952), and
+ * EP1IN (0x81 = dep 3) interrupt-IN only: wMaxPacketSize = report_length
+ * (8) and bInterval 4 on HS/SS (f_hid.c hidg_bind), SS companion
+ * wBytesPerInterval 8. The report map is the standard boot-keyboard
+ * descriptor (63 bytes: 8 modifier bits, 1 reserved byte, 5 LED bits +
+ * 3 pad, 6 keycode bytes, Usage Page 0x07 min 0 max 0x65): f_hid itself
+ * takes its map from configfs, and board/hid.c is the IOHIDUserDevice
+ * property sink (no fixed map), so the spec's boot template is the
+ * source here. No OUT endpoint: SET_REPORT (LEDs) rides EP0.
+ */
+static const uint8_t dwc3_hid_report_desc[] = {
+	0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xc0,
+};
+static const uint8_t dwc3_hid_desc[] = {
+	9, 0x21, 0x01, 0x01, 0x00, 0x01, 0x22, 63, 0,   /* HID: bcdHID 0x0101, 1 report desc, 63 bytes */
+};
+static const uint8_t dwc3_hid_config_desc[] = {
+	9, 2, 40, 0, 1, 1, 0, 0x80, 50,       /* wTotalLength 40 (SS), 1 interface */
+	9, 4, 0, 0, 1, 3, 1, 1, 5,            /* interface 0: HID, boot subclass, keyboard, iInterface 5 */
+	9, 0x21, 0x01, 0x01, 0x00, 0x01, 0x22, 63, 0,   /* HID descriptor */
+	7, 5, 0x81, 3, 8, 0, 4,               /* EP1IN interrupt, MPS 8 (report_length), interval 4 */
+	6, 48, 0, 0, 8, 0,                    /* SS companion: wBytesPerInterval 8 */
+};
+static const uint8_t dwc3_hid_config_hs_desc[] = {
+	9, 2, 34, 0, 1, 1, 0, 0x80, 50,
+	9, 4, 0, 0, 1, 3, 1, 1, 5,
+	9, 0x21, 0x01, 0x01, 0x00, 0x01, 0x22, 63, 0,
+	7, 5, 0x81, 3, 8, 0, 4,
+};
+static const uint8_t dwc3_hid_other_desc[] = {
+	9, 7, 34, 0, 1, 1, 0, 0x80, 50,       /* OTHER_SPEED_CONFIG: the HS bytes, type 7 */
+	9, 4, 0, 0, 1, 3, 1, 1, 5,
+	9, 0x21, 0x01, 0x01, 0x00, 0x01, 0x22, 63, 0,
+	7, 5, 0x81, 3, 8, 0, 4,
 };
 
 /* the link speed as the controller reports it (core.h:532 DWC3_DSTS_CONNECTSPD;
@@ -1273,6 +1326,9 @@ dwc3_bulk_disable(void)
 	g_acm_on = false;
 	g_acm_tx_busy = false;
 	g_acm_notify_busy = false;
+	g_hid_on = false;
+	g_hid_tx_busy = false;
+	g_hid_pending = false;
 }
 
 /*
@@ -1307,8 +1363,192 @@ dwc3_bulk_enable(void)
 }
 
 
+/*
+ * HID data plane (usb=4): one 8-byte boot report in flight at most.
+ * /dev/hakios-hidg write() takes one report (the first 8 bytes, mainline
+ * f_hidg_write clamps count to report_length and blocks until the
+ * previous request completes -- f_hid.c:451-510); here the writer never
+ * blocks: a busy slot drops the report with a token and bumps
+ * g_hid_dropped (read back as the one-word state, the torch.c shape).
+ * The poll thread arms the interrupt-IN TRB when a report is pending
+ * and re-arms for the next on XferComplete (hidg's req/complete cycle,
+ * f_hidg_req_complete). While suspended a pending report is a
+ * legitimate remote-wakeup source, as with ACM TX.
+ */
+static void
+hid_tx_pump(void)
+{
+	if (!g_hid_on) {
+		return;
+	}
+	if (g_suspended) {
+		bool pending;
+
+		lck_mtx_lock(&hid_lock);
+		pending = g_hid_pending;
+		lck_mtx_unlock(&hid_lock);
+		if (pending && g_remote_wakeup && !g_wakeup_pending) {
+			dwc3_remote_wakeup();
+		}
+		return;
+	}
+	lck_mtx_lock(&hid_lock);
+	if (g_hid_tx_busy || !g_hid_pending) {
+		lck_mtx_unlock(&hid_lock);
+		return;
+	}
+	memcpy(g_msc_data, g_hid_pending_report, HID_REPORT_LEN);
+	memcpy(g_hid_last_report, g_hid_pending_report, HID_REPORT_LEN);
+	g_hid_pending = false;
+	g_hid_tx_busy = true;
+	lck_mtx_unlock(&hid_lock);
+	if (!msc_start(3, MSC_TRB_IN, g_msc_data_phys, HID_REPORT_LEN)) {
+		say("usb: hid: the report TRB did not start\n");
+		lck_mtx_lock(&hid_lock);
+		g_hid_tx_busy = false;
+		memcpy(g_hid_pending_report, g_hid_last_report, HID_REPORT_LEN);
+		g_hid_pending = true;
+		lck_mtx_unlock(&hid_lock);
+	}
+}
+
+/* EP1IN interrupt complete: the report went out, pump any next one */
+static void
+hid_ep_in_event(void)
+{
+	g_hid_tx_busy = false;
+	say("usb: hid: report sent: modifier %#x, key %#x\n",
+	    g_hid_last_report[0], g_hid_last_report[2]);
+	hid_tx_pump();
+}
+
+static int
+hid_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+hid_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+{
+	return 0;
+}
+
+/* one-word state (torch_read's shape): the dropped-report count */
+static int
+hid_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint32_t value, n;
+
+	lck_mtx_lock(&hid_lock);
+	value = g_hid_dropped;
+	lck_mtx_unlock(&hid_lock);
+	if (uio_offset(uio) != 0) {
+		return 0;               /* the word once a read: then EOF */
+	}
+	n = (uint32_t)uio_resid(uio);
+	if (n > sizeof(value)) {
+		n = sizeof(value);
+	}
+	return uiomove((caddr_t)&value, (int)n, uio);
+}
+
+static int
+hid_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint8_t report[HID_REPORT_LEN];
+	uint8_t discard[8];
+	uint32_t stored = 0;
+	int error = 0;
+
+	memset(report, 0, sizeof(report));
+	lck_mtx_lock(&hid_lock);
+	if (!g_hid_on) {
+		lck_mtx_unlock(&hid_lock);
+		return ENXIO;           /* not configured: no endpoint to take it */
+	}
+	lck_mtx_unlock(&hid_lock);
+	while (uio_resid(uio) > 0 && stored < HID_REPORT_LEN) {
+		uint32_t seg = (uint32_t)uio_resid(uio);
+
+		if (seg > HID_REPORT_LEN - stored) {
+			seg = HID_REPORT_LEN - stored;
+		}
+		error = uiomove((caddr_t)&report[stored], (int)seg, uio);
+		if (error) {
+			break;
+		}
+		stored += seg;
+	}
+	while (!error && uio_resid(uio) > 0) {   /* past the first report: consumed, unused */
+		uint32_t seg = (uint32_t)uio_resid(uio);
+
+		if (seg > sizeof(discard)) {
+			seg = sizeof(discard);
+		}
+		error = uiomove((caddr_t)discard, (int)seg, uio);
+	}
+	if (error) {
+		return error;
+	}
+	lck_mtx_lock(&hid_lock);
+	if (g_hid_pending || g_hid_tx_busy) {
+		g_hid_dropped++;
+		say("usb: hid: report dropped, endpoint busy (%u dropped total)\n",
+		    g_hid_dropped);
+	} else {
+		memcpy(g_hid_pending_report, report, HID_REPORT_LEN);
+		g_hid_pending = true;
+	}
+	lck_mtx_unlock(&hid_lock);
+	return 0;
+}
+
+static const struct cdevsw hidg_cdevsw = {
+	.d_open = hid_open, .d_close = hid_close, .d_read = hid_read, .d_write = hid_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+static void
+hid_devfs_init(void)
+{
+	int major = cdevsw_add(-1, &hidg_cdevsw);
+
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, 501, 501, 0600, "hakios-hidg") == NULL) {
+		say("usb: hid: cannot create /dev/hakios-hidg\n");
+	}
+}
+
+/*
+ * The interrupt-IN endpoint on (f_hid's single IN endpoint, allocated to
+ * dep 3): type interrupt (3 << 1), MPS 8, FIFO_NUMBER 1 -- the ACM
+ * notify endpoint's SETEPCONFIG shape with the report length as MPS.
+ * No TRB is armed here: hid_tx_pump arms one only when a report is
+ * pending (an idle interrupt TRB would re-send a stale report).
+ */
+static void
+dwc3_hid_enable(void)
+{
+	if (!dep_cmd(3, DWC3_DEPCMD_SETEPCONFIG, (3u << 1) | (HID_REPORT_LEN << 3) | (1u << 17),
+	    (1u << 9) | (1u << 10) | (3u << 25), 0) ||
+	    !dep_cmd(3, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
+		say("usb: hid: the interrupt endpoint did not configure\n");
+		return;
+	}
+	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) | 0x08u);
+	g_hid_on = true;
+	g_hid_tx_busy = false;
+	g_hid_pending = false;
+	g_hid_protocol = 1;
+	g_hid_idle = 1;
+	say("usb: hid: EP1IN interrupt enabled (MPS %u, interval 4); reports via /dev/hakios-hidg\n",
+	    HID_REPORT_LEN);
+}
+
 /* endpoint address (wIndex low byte) -> dep index, per mode allocation:
  * MSC dep3 = 0x81 EP1IN, dep4 = 0x02 EP2OUT; ACM adds dep7 = 0x83 EP3IN
+ * notify; HID has only dep3 (0x81 interrupt-IN).
  * notify. -1: no such endpoint (endpoint 0 included: ENDPOINT_HALT on the
  * control pipe is a request error, gadget.c clears its stall on SETUP). */
 static int
@@ -1318,7 +1558,7 @@ ep_addr_to_dep(uint32_t addr)
 	case 0x81:
 		return 3;
 	case 0x02:
-		return 4;
+		return g_usb_mode == 4 ? -1 : 4;   /* HID has no OUT endpoint */
 	case 0x83:
 		return g_usb_mode == 3 ? 7 : -1;
 	default:
@@ -1351,7 +1591,11 @@ ep_halt_clear(int dep)
 		return false;
 	}
 	g_ep_halted[dep] = false;
-	if (g_usb_mode == 3) {
+	if (g_usb_mode == 4) {
+		if (dep == 3) {
+			hid_tx_pump();   /* a pending report can go now */
+		}
+	} else if (g_usb_mode == 3) {
 		if (dep == 4 && !msc_start(4, MSC_TRB_CBW, g_acm_rx_phys, 512)) {
 			say("usb: acm: the RX TRB did not rearm after clear-halt\n");
 		}
@@ -1379,6 +1623,78 @@ ep0_handle_setup(void)
 	uint32_t desc_len = 0, n;
 	bool in = (req_type & 0x80) != 0;
 
+	if ((req_type & 0x60) == 0x20 && g_usb_mode == 4) {   /* class request: HID (usb=4) */
+		if ((req_type & 0x1f) != 1 || (windex & 0xff) != 0) {
+			goto stall;
+		}
+		switch (req) {
+		case 0x01:                          /* GET_REPORT (f_hid hidg_setup) */
+			if (!in || wlength == 0) {
+				goto stall;
+			}
+			n = wlength < HID_REPORT_LEN ? wlength : HID_REPORT_LEN;
+			if ((wvalue >> 8) == 1) {     /* input report: the last one sent */
+				memcpy(g_ep0_buf, g_hid_last_report, n);
+			} else {                        /* output/feature: nothing kept to give back */
+				memset(g_ep0_buf, 0, n);
+			}
+			if (!queue_in(n, EP0_DATA_IN)) {
+				say("usb: gadget: the report did not start\n");
+			}
+			return;
+		case 0x02:                          /* GET_IDLE */
+			if (!in || wlength == 0) {
+				goto stall;
+			}
+			g_ep0_buf[0] = g_hid_idle;
+			if (!queue_in(1, EP0_DATA_IN)) {
+				say("usb: gadget: the idle did not start\n");
+			}
+			return;
+		case 0x03:                          /* GET_PROTOCOL */
+			if (!in || wlength == 0) {
+				goto stall;
+			}
+			g_ep0_buf[0] = g_hid_protocol;
+			if (!queue_in(1, EP0_DATA_IN)) {
+				say("usb: gadget: the protocol did not start\n");
+			}
+			return;
+		case 0x09:                          /* SET_REPORT (LEDs): OUT data stage, kept byte */
+			if (in || wlength == 0 || wlength > HID_REPORT_LEN) {
+				goto stall;
+			}
+			g_ep0_phase = EP0_OUT_HID_REPORT;
+			prepare_trb(0, g_buf_phys, wlength, DWC3_TRB_DATA);
+			if (!dep_cmd(0, DWC3_DEPCMD_STARTTRANSFER, (uint32_t)(g_trbs_phys >> 32),
+			    (uint32_t)g_trbs_phys, 0)) {
+				goto stall;
+			}
+			return;
+		case 0x0a:                          /* SET_IDLE: idle rate in wValue high byte */
+			if (in) {
+				goto stall;
+			}
+			g_hid_idle = (uint8_t)(wvalue >> 8);
+			say("usb: hid: idle rate %u\n", g_hid_idle);
+			if (!queue_status_in()) {
+				say("usb: gadget: the status stage did not start\n");
+			}
+			return;
+		case 0x0b:                          /* SET_PROTOCOL: 0 boot, 1 report (boot subclass) */
+			if (in || wvalue > 1) {
+				goto stall;
+			}
+			g_hid_protocol = (uint8_t)wvalue;
+			say("usb: hid: protocol %s\n", g_hid_protocol ? "report" : "boot");
+			if (!queue_status_in()) {
+				say("usb: gadget: the status stage did not start\n");
+			}
+			return;
+		default:
+			goto stall;
+		}
+	}
 	if ((req_type & 0x60) == 0x20) {          /* class request to an interface: CDC-ACM (usb=3) */
 		if (g_usb_mode != 3 || (req_type & 0x1f) != 1 || (windex & 0xff) > 1) {
 			goto stall;
@@ -1435,11 +1751,11 @@ ep0_handle_setup(void)
 			break;
 		case 2:                           /* configuration: form follows link speed and mode */
 			if (dwc3_speed() >= 4) {
-				desc = g_usb_mode == 3 ? dwc3_acm_config_desc : dwc3_config_desc;
-				desc_len = g_usb_mode == 3 ? sizeof(dwc3_acm_config_desc) : sizeof(dwc3_config_desc);
+				desc = g_usb_mode == 4 ? dwc3_hid_config_desc : g_usb_mode == 3 ? dwc3_acm_config_desc : dwc3_config_desc;
+				desc_len = g_usb_mode == 4 ? sizeof(dwc3_hid_config_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_config_desc) : sizeof(dwc3_config_desc);
 			} else {
-				desc = g_usb_mode == 3 ? dwc3_acm_config_hs_desc : dwc3_config_hs_desc;
-				desc_len = g_usb_mode == 3 ? sizeof(dwc3_acm_config_hs_desc) : sizeof(dwc3_config_hs_desc);
+				desc = g_usb_mode == 4 ? dwc3_hid_config_hs_desc : g_usb_mode == 3 ? dwc3_acm_config_hs_desc : dwc3_config_hs_desc;
+				desc_len = g_usb_mode == 4 ? sizeof(dwc3_hid_config_hs_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_config_hs_desc) : sizeof(dwc3_config_hs_desc);
 			}
 			break;
 		case 3:                           /* string: 0 = langid list, 1/2/3 = mfr/product/serial */
@@ -1456,6 +1772,8 @@ ep0_handle_setup(void)
 				desc_len = dwc3_desc_string(dwc3_str_serial);
 			} else if ((wvalue & 0xff) == 4) {
 				desc_len = dwc3_desc_string("CDC Serial");   /* f_acm IAD string */
+			} else if ((wvalue & 0xff) == 5 && g_usb_mode == 4) {
+				desc_len = dwc3_desc_string("HID");   /* f_hid iInterface */
 			} else {
 				goto stall;
 			}
@@ -1478,8 +1796,22 @@ ep0_handle_setup(void)
 			if (dwc3_speed() >= 4) {
 				goto stall;
 			}
-			desc = g_usb_mode == 3 ? dwc3_acm_other_desc : dwc3_other_desc;
-			desc_len = g_usb_mode == 3 ? sizeof(dwc3_acm_other_desc) : sizeof(dwc3_other_desc);
+			desc = g_usb_mode == 4 ? dwc3_hid_other_desc : g_usb_mode == 3 ? dwc3_acm_other_desc : dwc3_other_desc;
+			desc_len = g_usb_mode == 4 ? sizeof(dwc3_hid_other_desc) : g_usb_mode == 3 ? sizeof(dwc3_acm_other_desc) : sizeof(dwc3_other_desc);
+			break;
+		case 0x21:                         /* HID descriptor (f_hid hidg_setup) */
+			if (g_usb_mode != 4) {
+				goto stall;
+			}
+			desc = dwc3_hid_desc;
+			desc_len = sizeof(dwc3_hid_desc);
+			break;
+		case 0x22:                         /* report descriptor */
+			if (g_usb_mode != 4) {
+				goto stall;
+			}
+			desc = dwc3_hid_report_desc;
+			desc_len = sizeof(dwc3_hid_report_desc);
 			break;
 		case 15:                          /* BOS: a superspeed gadget serves it at any speed */
 			desc = dwc3_bos_desc;
@@ -1555,7 +1887,9 @@ ep0_handle_setup(void)
 		}
 		g_configured = (wvalue & 0xff) != 0;
 		if (g_configured) {
-			if (g_usb_mode == 3) {
+			if (g_usb_mode == 4) {
+				dwc3_hid_enable();
+			} else if (g_usb_mode == 3) {
 				dwc3_acm_enable();
 			} else {
 				dwc3_bulk_enable();
@@ -1626,8 +1960,10 @@ gadget_ep_event(uint32_t ev)
 	if (type != 1) {                      /* not XferComplete */
 		return;
 	}
-	if (ep == 3) {                        /* EP1IN: MSC data/CSW, or ACM TX (by mode) */
-		if (g_usb_mode == 3) {
+	if (ep == 3) {                        /* EP1IN: MSC data/CSW, ACM TX, or HID report (by mode) */
+		if (g_usb_mode == 4) {
+			hid_ep_in_event();
+		} else if (g_usb_mode == 3) {
 			acm_ep_in_event();
 		} else {
 			msc_ep_in_event();
@@ -1635,7 +1971,9 @@ gadget_ep_event(uint32_t ev)
 		return;
 	}
 	if (ep == 4) {                        /* EP2OUT: MSC CBW/discard, or ACM RX (by mode) */
-		if (g_usb_mode == 3) {
+		if (g_usb_mode == 4) {
+			return;   /* HID has no OUT endpoint: nothing arms one */
+		} else if (g_usb_mode == 3) {
 			acm_ep_out_event();
 		} else {
 			msc_ep_out_event();
@@ -1656,6 +1994,12 @@ gadget_ep_event(uint32_t ev)
 			say("usb: acm: line coding %u baud, %u stop bits, parity %u, %u data bits\n",
 			    g_acm_coding[0] | (g_acm_coding[1] << 8) | (g_acm_coding[2] << 16) |
 			    (g_acm_coding[3] << 24), g_acm_coding[4], g_acm_coding[5], g_acm_coding[6]);
+			if (!queue_status_in()) {
+				say("usb: gadget: the status stage did not start\n");
+			}
+		} else if (g_ep0_phase == EP0_OUT_HID_REPORT) {   /* SET_REPORT (LEDs) landed */
+			g_hid_leds = g_ep0_buf[0];
+			say("usb: hid: report out byte %#x (LEDs, kept, unused)\n", g_hid_leds);
 			if (!queue_status_in()) {
 				say("usb: gadget: the status stage did not start\n");
 			}
@@ -1711,7 +2055,7 @@ gadget_resumed(const char *why)
 	g_suspended = false;
 	g_wakeup_pending = false;
 	say("usb: gadget: resumed (%s)\n", why);
-	if (g_usb_mode != 3 && g_msc_state == MSC_OFF) {
+	if (g_usb_mode == 2 && g_msc_state == MSC_OFF) {
 		msc_arm_cbw();
 	}
 }
@@ -1816,6 +2160,9 @@ gadget_poll(void)
 		acm_console_drain();
 		acm_tx_pump();
 	}
+	if (g_usb_mode == 4) {
+		hid_tx_pump();
+	}
 }
 
 /* the events are looked for, not delivered: no interrupt reaches this kernel yet */
@@ -1871,6 +2218,9 @@ dwc3_gadget_start(const struct hakios_board *board, vm_offset_t dwc3)
 	g_acm_rx_phys = phys + ACM_RX_OFF;
 	if (g_usb_mode == 3) {
 		acm_devfs_init();
+	}
+	if (g_usb_mode == 4) {
+		hid_devfs_init();
 	}
 	g_sense_key = 0;
 	g_sense_asc = 0;
@@ -2243,7 +2593,7 @@ hakios_dwc3_init(void)
 	if (!PE_parse_boot_argn("usb", &asked, sizeof(asked)) || asked == 0) {
 		return;
 	}
-	g_usb_mode = asked >= 3 ? 3 : 2;
+	g_usb_mode = asked >= 4 ? 4 : asked == 3 ? 3 : 2;
 	if (g_usb_mode == 3 &&
 	    PE_parse_boot_argn("acm_console", &g_acm_console, sizeof(g_acm_console)) && g_acm_console) {
 		say("usb: acm: kernel console mirrors to /dev/dwc3-acm here (acm_console=1)\n");
