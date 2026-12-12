@@ -1,0 +1,227 @@
+diff --git a/osfmk/arm/arm_timer.c b/osfmk/arm/arm_timer.c
+--- a/osfmk/arm/arm_timer.c
++++ b/osfmk/arm/arm_timer.c
+@@ -240,6 +240,33 @@ timer_queue_assign(
+ 	return queue;
+ }
+ 
++/*
++ * hakios F4: a timer assigned to the boot CPU queue from a non-running CPU
++ * never pulled the boot CPU's HW deadline earlier. Called after the timer
++ * is enqueued; poke the boot CPU to expire/resync in software.
++ */
++void
++timer_queue_assign_pull(
++	mpqueue_head_t          *queue,
++	uint64_t                deadline)
++{
++	cpu_data_t *boot_cdp = cpu_datap(boot_cpu_id);
++
++#if defined(__arm64__)
++	if (!hakios_timer_rescue) {
++		return; /* stock: =0 is a full kill-switch */
++	}
++#endif
++	if (getCpuDatap()->cpu_running) {
++		return;
++	}
++	if ((queue == &boot_cdp->rtclock_timer.queue) &&
++	    boot_cdp->cpu_running &&
++	    (deadline < boot_cdp->rtclock_timer.deadline)) {
++		(void) cpu_signal(boot_cdp, SIGPTimerLocal, NULL, NULL);
++	}
++}
++
+ void
+ timer_queue_cancel(
+ 	mpqueue_head_t          *queue,
+diff --git a/osfmk/arm/machine_routines.h b/osfmk/arm/machine_routines.h
+--- a/osfmk/arm/machine_routines.h
++++ b/osfmk/arm/machine_routines.h
+@@ -1458,7 +1458,9 @@ extern void wfe_timeout_init(void);
+ #endif /* __arm64__ */
+ 
+ void ml_timer_evaluate(void);
++void ml_timer_evaluate_idle(void);
+ boolean_t ml_timer_forced_evaluation(void);
++extern boolean_t hakios_timer_rescue;
+ void ml_gpu_stat_update(uint64_t);
+ uint64_t ml_gpu_stat(thread_t);
+ #endif /* __APPLE_API_PRIVATE */
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -139,6 +139,8 @@ uint64_t expecting_ipi_wfe_timeout_mt = 0x0ULL; /* initialized to a non-zero val
+  * loop. The default.
+  */
+ uint32_t idle_proximate_io_wfe_unmasked = 1;
++/* hakios F2: poll CNTVCT in cpu_idle instead of sleeping forever on a dead HW pop; boot-arg hakios_timer_rescue=0 disables */
++boolean_t hakios_timer_rescue = TRUE;
+ #if DEVELOPMENT || DEBUG
+ uint32_t idle_proximate_timer_wfe = 1;
+ uint32_t idle_proximate_io_wfe_masked = 0;
+@@ -545,6 +547,34 @@ cpu_idle(void)
+ 		}
+ 	}
+ 
++	/*
++	 * hakios F2 rescue: with a deadline armed on this CPU, the indefinite
++	 * WFE/WFI below wakes only on the CNTV pop. If that pop never arrives,
++	 * sleep is forever. Poll CNTVCT until the deadline instead (no WFE/WFI:
++	 * they block until an event that may never come); on expiry run the
++	 * software rescan, then re-enter the scheduler.
++	 */
++	if (__probable(hakios_timer_rescue) &&
++	    (cpu_data_ptr->idle_timer_notify == NULL) &&
++	    (cpu_data_ptr->rtcPop != EndOfAllTime) &&
++	    (cpu_data_ptr->rtcPop != 0)) {
++		uint64_t rescue_now = 0;
++
++		while ((rescue_now = mach_approximate_time()) < cpu_data_ptr->rtcPop) {
++			if (cpu_interrupt_is_pending()) {
++				break; /* taken on unmask: normal pop/other IRQ path */
++			}
++			/* spin */
++		}
++		if ((rescue_now >= cpu_data_ptr->rtcPop) &&
++		    (cpu_data_ptr->rtcPop != EndOfAllTime) &&
++		    (cpu_data_ptr->rtcPop != 0)) {
++			ml_timer_evaluate_idle();
++			Idle_load_context();
++		}
++		/* IRQ pended or timer cancelled: fall through to normal idle */
++	}
++
+ 	if (__improbable(cpu_proximate_timer())) {
+ 		if (idle_proximate_timer_wfe == 1) {
+ 			/* Poll issuing WFEs until the expected
+@@ -1189,6 +1219,14 @@ cpu_machine_idle_init(boolean_t from_boot)
+ 			idle_enable = TRUE;
+ 		}
+ 
++		{
++			uint32_t timer_rescue = 1;
++
++			if (PE_parse_boot_argn("hakios_timer_rescue", &timer_rescue, sizeof(timer_rescue))) {
++				hakios_timer_rescue = (timer_rescue != 0);
++			}
++		}
++
+ #if DEVELOPMENT || DEBUG
+ 		uint32_t wfe_mode = 0;
+ 		if (PE_parse_boot_argn("wfe_mode", &wfe_mode, sizeof(wfe_mode))) {
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -47,6 +47,7 @@
+ #include <kern/startup.h>
+ #include <kern/thread.h>
+ #include <kern/timer_queue.h>
++#include <kern/thread_call.h>
+ #include <mach/machine.h>
+ #include <machine/atomic.h>
+ #include <machine/config.h>
+@@ -2943,15 +2944,73 @@ ml_delay_on_yield(void)
+ #endif
+ }
+ 
++static SIMPLE_LOCK_DECLARE(hakios_ml_timer_eval_slock, 0);
++static _Atomic uint32_t hakios_ml_timer_eval_in_progress;
++
++/*
++ * hakios F2 evaluate. expire_local=FALSE (ml_timer_evaluate, thread/QoS
++ * callers): rescan + remote SIGPTimerLocal only, never run timer callbacks
++ * inline on this CPU (coalition callers hold coalition_policy_lock).
++ * expire_local=TRUE (idle-spin caller only): also expire local queue here.
++ */
++static void
++hakios_ml_timer_evaluate_internal(boolean_t expire_local)
++{
++	cpu_data_t *this_cdp = getCpuDatap();
++	uint64_t now;
++	unsigned int cpu;
++
++	if (!hakios_timer_rescue) {
++		return; /* stock: =0 is a full kill-switch */
++	}
++	if (os_atomic_load(&hakios_ml_timer_eval_in_progress, relaxed) != 0) {
++		return; /* in progress (incl. reentrant call on this CPU) */
++	}
++	simple_lock(&hakios_ml_timer_eval_slock, LCK_GRP_NULL);
++	if (os_atomic_load(&hakios_ml_timer_eval_in_progress, relaxed) != 0) {
++		simple_unlock(&hakios_ml_timer_eval_slock);
++		return;
++	}
++	hakios_ml_timer_eval_in_progress = 1; /* plain store: os_atomic_store dropped by compiler in cand80v2 build (objdump-proven) */
++
++	/* Promote overdue delayed thread_calls, bypassing the HW pop. */
++	thread_call_delayed_timer_rescan_all();
++
++	/* Expire timer_call queues in software: local only on idle path, others via IPI. */
++	now = mach_absolute_time();
++	if (expire_local && (this_cdp->rtclock_timer.deadline <= now)) {
++		timer_queue_expire_local(NULL);
++	}
++	for (cpu = 0; cpu < real_ncpus; cpu++) {
++		cpu_data_t *cdp = cpu_datap((int)cpu);
++
++		if ((cdp != this_cdp) && cdp->cpu_running &&
++		    (cdp->rtclock_timer.deadline <= now)) {
++			(void) cpu_signal(cdp, SIGPTimerLocal, NULL, NULL);
++		}
++	}
++
++	hakios_ml_timer_eval_in_progress = 0;
++	simple_unlock(&hakios_ml_timer_eval_slock);
++}
++
+ void
+ ml_timer_evaluate(void)
+ {
++	hakios_ml_timer_evaluate_internal(FALSE);
++}
++
++void
++ml_timer_evaluate_idle(void)
++{
++	hakios_ml_timer_evaluate_internal(TRUE);
+ }
+ 
+ boolean_t
+ ml_timer_forced_evaluation(void)
+ {
+-	return FALSE;
++	/* TRUE = rescan authorized (rescue on); rescan reachable only via internal() rescue gate. Must not encode expire_local: thread path rescans too (thread_call.c:2096 assert). */
++	return hakios_timer_rescue;
+ }
+ 
+ void
+diff --git a/osfmk/kern/timer_call.c b/osfmk/kern/timer_call.c
+--- a/osfmk/kern/timer_call.c
++++ b/osfmk/kern/timer_call.c
+@@ -725,6 +725,10 @@ timer_call_enter_internal(
+ 	if (queue == NULL) {
+ 		queue = timer_queue_assign(deadline);
+ 		old_queue = timer_call_enqueue_deadline_unlocked(call, queue, deadline, sdeadline, ttd, param1, flags);
++#if defined(__arm64__)
++		/* hakios F4: entry is enqueued now; poke remote queue owner if cross-CPU */
++		timer_queue_assign_pull(queue, deadline);
++#endif
+ 	}
+ 
+ #if TIMER_TRACE
+diff --git a/osfmk/kern/timer_queue.h b/osfmk/kern/timer_queue.h
+--- a/osfmk/kern/timer_queue.h
++++ b/osfmk/kern/timer_queue.h
+@@ -47,6 +47,11 @@
+ extern mpqueue_head_t * timer_queue_assign(
+ 	uint64_t                deadline);
+ 
++/* hakios F4: after enqueue, poke remote queue owner if assigned cross-CPU */
++extern void             timer_queue_assign_pull(
++	mpqueue_head_t          *queue,
++	uint64_t                deadline);
++
+ extern uint64_t         timer_call_slop(
+ 	uint64_t                deadline,
+ 	uint64_t                armtime,
