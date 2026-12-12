@@ -3804,7 +3804,14 @@ hakios_gpu_parameter(uint32_t which, uint64_t *value)
 	case 0x01:                              /* GPU_ID: none, the chip ID says it */
 	case 0x06:                              /* GMEM_BASE */
 	case 0x08:                              /* PP_PGTABLE */
-	case 0x09:                              /* FAULTS */
+	case 0x09:                              /* FAULTS: resets this run (see below) */
+		/* How many times the core has been reset in this run (gpu_recoveries, above). The metal
+		 * plugin's waiter tells a submission a reset gave up on from one that ran by this number
+		 * moving since it was committed (plugin/src/command.cpp, CommandQueue::waiter); answering
+		 * 0 here made every such submission finish as completed. Mainline answers its fault count
+		 * the same way (MSM_PARAM_FAULTS, adreno_gpu.c). */
+		*value = gpu_recoveries;
+		return true;
 	case 0x0a:                              /* SUSPENDS */
 	case 0x11:                              /* RAYTRACING */
 		*value = 0;
