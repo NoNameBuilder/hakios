@@ -1044,7 +1044,9 @@ htc_send_msg(unsigned eid, unsigned pipe, const uint8_t *payload, unsigned len)
  * linux-6.12.119). Mirrors __ath_regd_init alpha2 assignment
  * (regd.c:683): rd masked ~WORLDWIDE_ROAMING_FLAG (regd.c:205),
  * COUNTRY_ERD_FLAG values are country codes, others direct
- * regdmn; invalid rd (is_eeprom_valid regd.c:551) -> "??" token
+ * regdmn (rd==COUNTRY_ERD_FLAG sanitized to 0x64 first,
+ * ath_regd_sanitize regd.c:677); invalid rd
+ * (is_eeprom_valid regd.c:551) -> "??" token
  * marker (mainline fails init there). Token-only. */
 struct rd_country { uint16_t cc, rd; char iso[3]; };
 static const struct rd_country rd_countries[] = {
@@ -1291,6 +1293,9 @@ static void
 rd_alpha2(unsigned raw, char out[3])
 {
 	unsigned r = raw & 0xffff & ~0x4000u;
+	if (r == 0x8000) {
+		r = 0x64;
+	}
 	unsigned i, valid = 0;
 	unsigned cc = 0;
 	const struct rd_country *c;
