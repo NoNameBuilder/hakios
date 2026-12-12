@@ -115,7 +115,9 @@ struct hakios_board {
 	struct {
 		uint32_t gcc, gcc_disp_ahb_cbcr;
 		uint32_t dispcc, dispcc_mdss_gdscr, dispcc_mdss_ahb_cbcr;
-		uint32_t dispcc_mdss_pclk0_cbcr, dispcc_mdss_mdp_cbcr;  /* only looked at (display_probe=1); 0: not known */
+		uint32_t dispcc_mdss_pclk0_cbcr, dispcc_mdss_mdp_cbcr;
+		uint32_t dispcc_mdss_byte0_cbcr, dispcc_mdss_byte0_intf_cbcr, dispcc_mdss_esc0_cbcr;
+		uint32_t dispcc_mdss_byte0_src, dispcc_mdss_byte0_div, dispcc_mdss_pclk0_src, dispcc_mdss_esc0_src;  /* only looked at (display_probe=1); 0: not known */
 	} clocks;
 
 	/* the display controller (soc: display { }) */
@@ -129,6 +131,7 @@ struct hakios_board {
 		uint32_t scanout_flush_bit;
 		uint32_t intf_flush_bit;        /* the interface's bit in CTL_INTF_FLUSH; only used when flipping is armed */
 		uint32_t flip_region;
+		uint32_t dsi0_phy0, dsi0_pll0;
 	} display;
 
 	/* the panel's light (board: backlight { }; soc: display { }) */
