@@ -1115,6 +1115,7 @@ codec_init(void)
  * clipped tone at about the bus clock / 560, whatever the microphone hears (mic_main=1 shows it).
  */
 static uint8_t bank_now;
+static bool adc_taken;                  /* adc1_on() entered: codec_widgets_off() owes the POST_PMD writes back */
 static uint32_t adc_on = 1;             /* boot-arg mic_adc=0 (a test): ADC1 and its mic bias left off, the port alone */
 static uint32_t main_timing;            /* boot-arg mic_main=1 (a test): the bus and ports of Android's one-microphone tables */
 static uint32_t tap;                    /* boot-arg mic_tap=1 (a test): the vibration motor (haptic=5) runs from 2 s to 3 s of listening */
@@ -1224,6 +1225,7 @@ datapath_on(void)
 static bool
 adc1_on(void)
 {
+	adc_taken = true;
 	if (codec_is_937x) {
 		/* 937x: no MICB4 test register, and 0x3417/0x3410 are RX_DELAY_CTL /
 		 * DEM_BYPASS_DATA0 there (wcd937x.h), not the 938x TX clock/mode words below. */
@@ -1246,6 +1248,50 @@ adc1_on(void)
 	       codec_bits(WCD_CDC_REQ_CTL, 0x02, 0x02) && codec_bits(WCD_CDC_REQ_CTL, 0x01, 0x00) &&
 	       codec_bits(WCD_ANA_TX_CH2, 0x40, 0x40) && codec_bits(WCD_CDC_TX_ANA_MODE_0_1, 0x0f, 0x05) &&
 	       codec_bits(WCD_CDC_DIG_CLK_CTL, 0x10, 0x10) && codec_bits(WCD_ANA_TX_CH2, 0x40, (test_bits & 2) ? 0x40 : 0x00);
+}
+
+/*
+ * What adc1_on() enabled in the codec, given back: mainline's and the vendor tree's POST_PMD writes for
+ * ADC1 (shift 0) and MICBIAS1, in reverse-enable order. The enables with no POST_PMD clear in either tree
+ * -- CDC_REQ_CTL's FS bits, the DIG_CLK bits above TXD0's, CDC_ANA_TX_CLK_CTL, the MICBx_TEST_CTL_2 bits --
+ * are left: both trees leave them in plain sight (wcd938x.c:1186-1325,1416 / wcd937x.c:906-966,1102;
+ * vendor 4.0 wcd938x.c wcd938x_enable_req POST_PMD, wcd937x.c same). The codec_init() registers are probe
+ * init in both trees (wcd937x_io_init) and are not widget power. Fail-soft: a dead bus says so and the
+ * rest of undo() proceeds; adc_taken is cleared either way, so a second stop sends nothing.
+ */
+static void
+codec_widgets_off(void)
+{
+	if (!adc_taken) {
+		return;
+	}
+	broken = false;
+	say("mic: aud: codec widgets off\n");
+	if (codec_is_937x) {
+		/* wcd937x_enable_req() POST_PMD: the TX channels' enables off (hakios set none of BIT(7) in
+		 * CH1/CH2 and never touches CH3, so CH1/CH2 only), TXD0's clock off, the analog clock off at
+		 * count zero (one ADC here), DIG_CLK's BIT(7) off; then wcd937x_codec_enable_adc() POST_PMD's
+		 * BIT(3); then the HPF init pulse cleared (the end-state of its PRE_PMU); then MICB_DISABLE. */
+		(void)codec_bits(WCD_ANA_TX_CH1, 0x80, 0x00);
+		(void)codec_bits(WCD_ANA_TX_CH2, 0x80, 0x00);
+		(void)codec_bits(WCD_CDC_DIG_CLK_CTL, 0x10, 0x00);
+		(void)codec_bits(WCD_CDC_ANA_CLK_CTL, 0x10, 0x00);
+		(void)codec_bits(WCD_CDC_DIG_CLK_CTL, 0x80, 0x00);
+		(void)codec_bits(WCD_CDC_ANA_CLK_CTL, 0x08, 0x00);
+		(void)codec_bits(WCD_ANA_TX_CH2, 0x40, 0x00);
+		(void)codec_bits(WCD_ANA_MICB1, 0xc0, 0x00);
+	} else {
+		/* wcd938x_adc_enable_req() POST_PMD (shift 0): TXD0's mode 0, its clock off, DIV2 off; then
+		 * wcd938x_codec_enable_adc() POST_PMD's BIT(3); then the HPF1 init bit cleared
+		 * (wcd938x_tx_channel_config(..., 0) at the end of its PRE_PMU); then MICB_DISABLE. */
+		(void)codec_bits(WCD_CDC_TX_ANA_MODE_0_1, 0x0f, 0x00);
+		(void)codec_bits(WCD_CDC_DIG_CLK_CTL, 0x10, 0x00);
+		(void)codec_bits(WCD_CDC_ANA_CLK_CTL, 0x10, 0x00);
+		(void)codec_bits(WCD_CDC_ANA_CLK_CTL, 0x08, 0x00);
+		(void)codec_bits(WCD_ANA_TX_CH2, 0x40, 0x00);
+		(void)codec_bits(WCD_ANA_MICB1, 0xc0, 0x00);
+	}
+	adc_taken = false;
 }
 
 /* ---- the TX macro's decimator 1 ------------------------------------------------------------------------- */
@@ -1936,6 +1982,7 @@ undo(void)
 	dsp_off();
 	dec1_off();
 	va_mic_off();
+	codec_widgets_off();
 	master_off();
 	tx_clocks_off();
 	pins_restore();
