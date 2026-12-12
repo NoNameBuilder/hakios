@@ -3176,6 +3176,97 @@ vdev_width_cand(unsigned *op_mhz)
 	return cand;
 }
 
+/* Channel-number -> MHz (mainline ieee80211_channel_to_freq_khz,
+ * net/wireless/util.c:69; tree twin lx_80211.c:376
+ * linuxkpi_ieee80211_channel_to_frequency, Annex E). Chan 0 -> 0. */
+static unsigned
+chan_freq_mhz(unsigned chan, unsigned band5)
+{
+	if (chan == 0) {
+		return 0;
+	}
+	if (band5) {
+		return chan >= 182 && chan <= 196 ? 4000 + 5 * chan :
+			5000 + 5 * chan;
+	}
+	if (chan == 14) {
+		return 2484;
+	}
+	return chan < 14 ? 2407 + 5 * chan : 0;
+}
+
+/* Vdev channel candidate, computed-only (start bytes unchanged).
+ * Follows mac80211 ieee80211_determine_ap_chan (mlme.c:151) +
+ * ieee80211_chandef_ht_oper (util.c:2907: sec-offset bits0-1 only,
+ * ABOVE=1 BELOW=3) -> cfg80211_chandef_create (chan.c:44: 40MHz
+ * center = pri +/-10) and ieee80211_chandef_vht_oper (util.c:2933:
+ * 80 center1=cf0, deprecated 160 center1=cf0, deprecated 80+80
+ * center1=cf0 center2=cf1), mode via chan_to_phymode (ath10k
+ * mac.c:574 set this round). Wrong-control-chan (IE61 primary
+ * freq != scan freq) or missing HT cap/fw -> LEGACY, i.e. exactly
+ * the bytes sent today (mode 11A/11G, bcf1=ap_freq, bcf2=0).
+ * ponytail: mainline enc1 ccf1 adjustment (diff8 ->160,
+ * diff>8 ->80+80, cfg80211_chandef selection via supp-width/
+ * ext-nss bits + HT opmode CCFS2) not modeled; upgrade when the
+ * 160/80+80 landing scope quotes that switch end to end.
+ * bcf1/bcf2 units: MHz. */
+static void
+vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
+{
+	unsigned band5 = htc_ctx.ap_freq >= 5000;
+	unsigned width = 1;	/* NL80211_CHAN_WIDTH_20 */
+	unsigned offset;
+
+	*mode = band5 ? 0 : 1;	/* MODE_11A / MODE_11G: current bytes */
+	*bcf1 = htc_ctx.ap_freq;
+	*bcf2 = 0;
+	if (htc_ctx.ap_htop_len != 22 || htc_ctx.ap_ht_len != 26 ||
+		(htc_ctx.fw_ht_cap & 0x0001) == 0) {
+		return;
+	}
+	if (chan_freq_mhz(htc_ctx.ap_htop[0], band5) != htc_ctx.ap_freq) {
+		return;	/* wrong control channel: mainline -> LEGACY */
+	}
+	offset = htc_ctx.ap_htop[1] & 0x03;
+	if (offset == 1) {
+		width = 2;	/* HT40PLUS */
+		*bcf1 = htc_ctx.ap_freq + 10;
+	} else if (offset == 3) {
+		width = 2;	/* HT40MINUS */
+		*bcf1 = htc_ctx.ap_freq - 10;
+	}
+	if (band5 && htc_ctx.ap_vhtop_len == 5 && htc_ctx.ap_vht_len == 12 &&
+		htc_ctx.fw_vht_cap != 0 && htc_ctx.ap_vhtop[0] != 0) {
+		unsigned cf0 = chan_freq_mhz(htc_ctx.ap_vhtop[1], band5);
+		unsigned cf1 = chan_freq_mhz(htc_ctx.ap_vhtop[2], band5);
+
+		if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 1) {
+			width = 3;	/* VHT80 */
+			*bcf1 = cf0;
+			*bcf2 = 0;
+		} else if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 2) {
+			width = 5;	/* deprecated enc 160 */
+			*bcf1 = cf0;
+			*bcf2 = 0;
+		} else if (cf0 != 0 && cf1 != 0 && htc_ctx.ap_vhtop[0] == 3 &&
+			(htc_ctx.fw_vht_cap & 0x00000008) != 0) {
+			width = 4;	/* 80+80: supp field 0x8 (ccf1 switch 0x20) */
+			*bcf1 = cf0;
+			*bcf2 = cf1;
+		} else if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 3) {
+			width = 3;	/* ccf1=0 case (supp field 0) */
+			*bcf1 = cf0;
+			*bcf2 = 0;
+		}
+	}
+	if (band5) {
+		*mode = width == 1 ? 4 : width == 2 ? 6 : width == 3 ? 10 :
+			width == 4 ? 14 : 15;	/* chan_to_phymode 5GHz */
+	} else {
+		*mode = width == 2 ? 7 : 5;	/* NG_HT40 / NG_HT20 */
+	}
+}
+
 /* STA vdev 0 (ath10k_mac_vif_start -> ath10k_wmi_vdev_create/start,
  * mac.c/wmi-tlv.c): create (type STA=2, subtype NONE, addr = the ready-event
  * MAC), then start-request with the chosen AP's SSID and channel (72 B
@@ -3260,6 +3351,13 @@ wmi_vdev_create_start(void)
 		unsigned cand = vdev_width_cand(&op_mhz);
 
 		say("wifi: vdev width cand %u op %u\n", cand, op_mhz);
+	}
+	{
+		unsigned cmode = 0, bcf1 = 0, bcf2 = 0;
+
+		vdev_chan_cand(&cmode, &bcf1, &bcf2);
+		say("wifi: vdev chan cand mode %u bcf1 %u bcf2 %u\n",
+			cmode, bcf1, bcf2);
 	}
 	return NULL;
 }
