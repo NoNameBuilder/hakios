@@ -2660,6 +2660,14 @@ smmu_down(void)
 #define CSIPHY_CMN_STATUSn(n)   (0x8b0 + 4 * (n))   /* 0x800 + 0xb0 + 4*n */
 #define CSIPHY_SHOW_REV_ID      0x2
 
+/* common lane control (3ph CTRL0/5/7 = offset+4*n, :45; PWRDN_B bit 0, :47;
+ * written by csiphy_lanes_enable :940-952, zeroed by lanes_disable :969-978;
+ * in-file csiphy_common :3119-3121 writes the same three) */
+#define CSIPHY_CMN_CTRL0        0x800
+#define CSIPHY_CMN_CTRL5        0x814
+#define CSIPHY_CMN_CTRL7        0x81c
+#define CSIPHY_COMMON_PWRDN_B   0x1
+
 #define CSID_HW_VERSION         0x000
 #define CSID_RST_STROBES        0x010
 #define CSID_CSI2_RX_IRQ_STATUS 0x020
@@ -2986,6 +2994,22 @@ titan_down(void)
  * module file never reach this (the dispatch calls it only from the
  * no-file probe branches).
  */
+/*
+ * Data-lane bitmask per chip (bit n = lane n): UNSOURCED (0) for every A71
+ * sensor. The DTBO cam-sensor nodes carry no lane props, only
+ * csiphy-sd-index (dtbo_e0.dts:6815/6867/7064); live.dts and the downstream
+ * sdmmagpie camera dtsis on disk carry none either. Stock lane assignment
+ * lives in the sensormodule .bin: the same absent harvest as the rear
+ * slave addresses. A sourced mask enables the common-block writes in
+ * camss_probe() below (CTRL7 0x02 is mainline lanes_enable's literal).
+ */
+static const struct {
+	const char *chip;
+	uint8_t lanes;
+} lane_masks[] = {
+	{ "IMX616", 0 }, { "S5KGW1", 0 }, { "IMX682", 0 }, { "GC5035", 0 },
+};
+
 static void
 camss_probe(void)
 {
@@ -3006,6 +3030,35 @@ camss_probe(void)
 	say("camera: CSID-lite version %#x\n", rd(csid + CSID_HW_VERSION));
 	say("camera: CSIPHY%u version %#x status %#x\n", hw->csiphy, version,
 	    rd(csiphy + CSIPHY_CMN_STATUSn(0)));
+	uint8_t lanes = 0;
+	uint32_t lane_enable = 0x80;       /* clock lane (3ph :46 BIT(7)) */
+
+	for (unsigned i = 0; i < sizeof(lane_masks) / sizeof(lane_masks[0]); i++) {
+		if (strcmp(hw->chip, lane_masks[i].chip) == 0) {
+			lanes = lane_masks[i].lanes;
+		}
+	}
+	if (lanes == 0) {
+		say("camera: camss: phy%u lanes unsourced: skipped\n", hw->csiphy);
+	} else {
+		for (unsigned pos = 0; pos < 4; pos++) {
+			if (lanes & (1u << pos)) {
+				lane_enable |= 1u << (2 * pos);
+			}
+		}
+		/* (the common writes of mainline csiphy_lanes_enable, :940-952; the
+		 * per-lane CFG table is not written: its settle count needs a link
+		 * frequency no module file gives for these sensors, :781-800) */
+		wr(csiphy + CSIPHY_CMN_CTRL5, lane_enable);
+		wr(csiphy + CSIPHY_CMN_CTRL6, CSIPHY_COMMON_PWRDN_B);
+		wr(csiphy + CSIPHY_CMN_CTRL7, 0x02);
+		wr(csiphy + CSIPHY_CMN_CTRL0, 0);
+		say("camera: camss: phy%u lanes %#x ctrl6 %#x st0 %#x\n", hw->csiphy, lanes,
+		    rd(csiphy + CSIPHY_CMN_CTRL6), rd(csiphy + CSIPHY_CMN_STATUSn(0)));
+		/* (mainline csiphy_lanes_disable :969-978: common block back off) */
+		wr(csiphy + CSIPHY_CMN_CTRL5, 0);
+		wr(csiphy + CSIPHY_CMN_CTRL6, 0);
+	}
 	titan_down();
 }
 
