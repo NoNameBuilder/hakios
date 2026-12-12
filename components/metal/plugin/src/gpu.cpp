@@ -197,6 +197,11 @@ int Gpu::submit(uint32_t queue, const Bo& commands, const std::vector<std::pair<
             bos.push_back(MsmSubmitBo{u.write ? kSubmitBoWrite : kSubmitBoRead, u.bo->handle(), u.bo->gpuAddress()});
         }
     }
+    // (the kernel refuses nr_bos over its GPU_SUBMIT_BOS before it copies anything (BoardGPU.cpp submit, 8192): refuse
+    // here in the same EINVAL idiom as the run checks above, instead of a call made only to be turned away)
+    if (bos.size() > kMaxSubmitBos) {
+        return EINVAL;
+    }
     std::vector<MsmSubmitCmd> cmds(runs.size());
     for (size_t i = 0; i < runs.size(); i++) {
         cmds[i].type = kSubmitCmdBuf;
