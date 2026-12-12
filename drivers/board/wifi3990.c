@@ -3196,6 +3196,22 @@ chan_freq_mhz(unsigned chan, unsigned band5)
 	return chan < 14 ? 2407 + 5 * chan : 0;
 }
 
+/* cfg80211_valid_center_freq (chan.c:306), 6GHz strict only:
+ * outside 5955..7115 passes; inside, bw containment in
+ * 5945..7125 plus (center-bw/2-5945)%bw alignment (step=bw,
+ * chan.c:333; 320MHz step exception unreachable here). */
+static int
+chan_vcf_ok(unsigned center, unsigned bw)
+{
+	if (center < 5955 || center > 7115) {
+		return 1;
+	}
+	if (center - bw / 2 < 5945 || center + bw / 2 > 7125) {
+		return 0;
+	}
+	return (center - bw / 2 - 5945) % bw == 0;
+}
+
 /* Vdev channel candidate, computed-only (start bytes unchanged).
  * Follows mac80211 ieee80211_determine_ap_chan (mlme.c:151) +
  * ieee80211_chandef_ht_oper (util.c:2907: sec-offset bits0-1 only,
@@ -3218,12 +3234,20 @@ chan_freq_mhz(unsigned chan, unsigned band5)
  * Enc3 supp1/2 seg1=0 -> cf1=0 -> same center2=0 valid()
  * failure -> HT retained; adjacent centers (abs diff 80,
  * chan.c:392) likewise invalid -> HT retained.
+ * Center-vs-control (valid() second switch, chan.c:402+):
+ * 160 needs |c1-control| 70/50, else fallthrough 80 {30}
+ * then 40 {10}; 80/80P80 need {30} else fallthrough {10};
+ * else invalid -> HT retained. valid_center_freq 6GHz
+ * containment/alignment (chan.c:306) for c1 and 80P80 c2.
+ * ch14 unreachable in this 5GHz block; EDMG/puncturing
+ * constant-pass here (punctured=0 inherited, chan.c:152).
  * bcf1/bcf2 units: MHz. */
 static void
 vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 {
 	unsigned band5 = htc_ctx.ap_freq >= 5000;
 	unsigned width = 1;	/* NL80211_CHAN_WIDTH_20 */
+	unsigned ht_width, ht_bcf1;
 	unsigned offset;
 
 	*mode = band5 ? 0 : 1;	/* MODE_11A / MODE_11G: current bytes */
@@ -3244,6 +3268,8 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 		width = 2;	/* HT40MINUS */
 		*bcf1 = htc_ctx.ap_freq - 10;
 	}
+	ht_width = width;
+	ht_bcf1 = *bcf1;
 	if (band5 && htc_ctx.ap_vhtop_len == 5 && htc_ctx.ap_vht_len == 12 &&
 		htc_ctx.fw_vht_cap != 0 && htc_ctx.ap_vhtop[0] != 0) {
 		unsigned cf0 = chan_freq_mhz(htc_ctx.ap_vhtop[1], band5);
@@ -3285,6 +3311,26 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 			width = 4;	/* 80+80: AP supp 1/2, centers non-adjacent */
 			*bcf1 = cf0;
 			*bcf2 = cf1;
+		}
+		if (width >= 3) {
+			unsigned d = *bcf1 > htc_ctx.ap_freq ?
+				*bcf1 - htc_ctx.ap_freq : htc_ctx.ap_freq - *bcf1;
+			unsigned bw = width == 5 ? 160 : 80;
+			int ok = width == 5 ?
+				(d == 70 || d == 50 || d == 30 || d == 10) :
+				(d == 30 || d == 10);
+
+			if (ok && !chan_vcf_ok(*bcf1, bw)) {
+				ok = 0;
+			}
+			if (ok && width == 4 && !chan_vcf_ok(*bcf2, bw)) {
+				ok = 0;
+			}
+			if (!ok) {
+				width = ht_width;
+				*bcf1 = ht_bcf1;
+				*bcf2 = 0;
+			}
 		}
 	}
 	if (band5) {
