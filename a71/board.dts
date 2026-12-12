@@ -79,14 +79,10 @@
 		flip-region = <0x1700000>;
 	};
 
-	// Temperature sensors (soc.dtsi thermal { tsens = <0x0c263000 0x0c265000>; }):
-	// presence of this section makes tools/boards.py emit .thermal.tsens[] into
-	// board_table.h; without it tsens[0]==0 and hakios_thermal_init() returns
-	// silently (hw.thermal.hottest stays -2730). Empty = look-only (thermal=1
-	// default): reads TSENS MMIO status words, logs tl:/hottest, writes nothing.
-	// TODO before thermal=2: soc.dtsi needs cpufreq { } and floor-mhz per group.
-	thermal {
-	};
+	// Temperature sensors: thermal { } section NOT yet present — boards.py
+	// validator rejects [thermal] without cpufreq{}/scmi-perf in soc.dtsi
+	// (device.py update check). soc.dtsi has thermal{tsens=<0x0c263000
+	// 0x0c265000>}; add cpufreq profile first, then thermal{} for look-only.
 
 	// Our UEFI's GOP framebuffer (sec_log: FrameBufferBase:0x9C000000). The loader tells boards apart by it.
 	loader {
