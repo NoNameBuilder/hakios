@@ -3212,6 +3212,9 @@ chan_freq_mhz(unsigned chan, unsigned band5)
  * 0 hits in ath10k mac.c); diff8+fw160 -> 160 center=cf1,
  * diff>8+fw80_80 -> 80+80 center2=cf1. ponytail: ext-nss cases
  * (CCFS2 from IE61 opmode) unmodeled until hw flag exists.
+ * Enc3 supp 0/3: ccf1=0 (util.c:2983 default) -> center2=0
+ * -> cfg80211_chandef_valid fails (chan.c:389) -> HT chandef
+ * retained (mlme.c:284): leaves HT width/bcf1 untouched below.
  * bcf1/bcf2 units: MHz. */
 static void
 vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
@@ -3278,8 +3281,9 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 			width = 4;	/* 80+80: AP supp 1/2 -> ccf1=seg1 */
 			*bcf1 = cf0;
 			*bcf2 = cf1;
-		} else if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 3) {
-			width = 3;	/* AP supp 0/3: ccf1=0 (HT fallback unmodeled) */
+		} else if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 3 &&
+			(supp == 1 || supp == 2)) {
+			width = 3;	/* supp1/2 seg1=0: keep 80 */
 			*bcf1 = cf0;
 			*bcf2 = 0;
 		}
