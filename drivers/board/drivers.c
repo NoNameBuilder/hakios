@@ -27,6 +27,7 @@
 
 extern void hakios_bt_uart_init(void);
 extern void hakios_bt_wcn6750_init(void);
+extern const char *hakios_wifi3990_on(void);	/* board/wifi3990.c: the SNOC radio's power-on exchange */
 extern void hakios_nfc_init(void);
 extern void hakios_grip_init(void);
 extern void hakios_scmi_perf_init(void);
@@ -145,6 +146,27 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_MODEM_SM7325 || CONFIG_MODEM_SM7150) {
 		hakios_mpss_init();  /* boot-arg modem=1: the modem started and linked (board features "modem-sm7325"/"modem-sm7150") */
+	}
+	if (CONFIG_WIFI_WCN3990) {
+		/* boot-arg wifi=1, after the modem above: the exchange
+		 * rides its QRTR transport and refuses (saying so, rails
+		 * rolled back) while that is down. radio_model 2 only
+		 * (board.h's wifi { }): every other board keeps the
+		 * paths above byte-identical. */
+		const struct hakios_board *board = hakios_board();
+		uint32_t wifi_level = 0;
+
+		if (board != NULL && board->wifi.radio_model == 2 &&
+		    PE_parse_boot_argn("wifi", &wifi_level,
+				       sizeof(wifi_level)) &&
+		    wifi_level >= 1) {
+			const char *problem = hakios_wifi3990_on();
+
+			/* fail-soft: boot carries on either way */
+			hakios_say("wifi: wcn3990: %s\n",
+				   problem != NULL ? problem :
+				   "firmware ready");
+		}
 	}
 
 	/* sound, and the parts that are looked at or switched by hand */
