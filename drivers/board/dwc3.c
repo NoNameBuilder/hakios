@@ -141,6 +141,7 @@ gdsc_on(vm_offset_t base, uint32_t off)
 #define DWC3_DEPCMD_SETEPCONFIG     0x01
 #define DWC3_DEPCMD_SETTRANSFRESOURCE 0x02
 #define DWC3_DEPCMD_SETSTALL        0x04
+#define DWC3_DEPCMD_CLEARSTALL      0x05
 #define DWC3_DEPCMD_STARTTRANSFER   0x06
 #define DWC3_DEPCMD_DEPSTARTCFG     0x09
 #define DWC3_DEPCMD_CMDACT          (1u << 10)
@@ -156,6 +157,11 @@ gdsc_on(vm_offset_t base, uint32_t off)
 #define GAD_TRB_OFF                 0x800
 #define GAD_BUF_OFF                 0x900           /* the SETUP-sized EP0 buffer, and descriptors */
 #define GAD_EP0_MPS                 512             /* super-speed EP0 packet size */
+#define MSC_TRB_CBW                 2               /* EP0 keeps slots 0/1; bulk slots follow */
+#define MSC_TRB_IN                  3
+#define MSC_TRB_OUT                 4
+#define MSC_CBW_OFF                 0xb00           /* 31-byte CBW, free page tail past the EP0 buffer */
+#define MSC_DATA_OFF                0xc00           /* 512-byte bounce block, then responses/CSW */
 
 struct dwc3_trb {
 	uint32_t bpl, bph, size, ctrl;
@@ -171,6 +177,16 @@ static uint32_t g_evt_pos;
 static int g_ep0_phase;
 static bool g_configured, g_have_addr;
 static uint32_t g_pending_addr;
+
+/* MSC (bulk-only) state: one command in flight, moved on XferComplete only */
+static uint8_t *g_msc_cbw, *g_msc_data;
+static uint64_t g_msc_cbw_phys, g_msc_data_phys;
+static int g_msc_state;
+static bool g_msc_ignore;
+static uint8_t g_msc_opcode, g_msc_status, g_sense_key, g_sense_asc, g_sense_ascq;
+static uint32_t g_msc_tag, g_msc_xfer, g_msc_done, g_msc_chunk, g_msc_lba, g_msc_left;
+
+enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE };
 
 enum { EP0_SETUP, EP0_DATA_IN, EP0_STATUS_IN, EP0_STATUS_OUT };
 
@@ -349,11 +365,343 @@ dwc3_desc_string(const char *s)
 	return 2 + 2 * len;
 }
 
+/*
+ * Bulk-only mass storage on EP1IN/EP2OUT (dep 3/4): CBW in, one data phase,
+ * CSW out, back to idle -- Linux f_mass_storage.c's shape
+ * (drivers/usb/gadget/function/f_mass_storage.c received_cbw/send_csw;
+ * wrappers in include/linux/usb/storage.h: CBW 31 bytes 'USBC' 0x43425355,
+ * CSW 13 bytes 'USBS' 0x53425355, status 0 ok / 1 fail / 2 phase).
+ *
+ * SCSI subset: TEST UNIT READY, INQUIRY, REQUEST SENSE, READ CAPACITY(10),
+ * READ(10); anything else fails with CSW status 1 and NOT READY sense.
+ * Responses follow f_mass_storage.c's fills (do_inquiry/do_request_sense/
+ * do_read_capacity). A CBW with a bad signature or length wedges EP1IN
+ * (SETSTALL) and discards OUT data until the next bus reset -- the
+ * bulk-only spec behaviour fsg implements (received_cbw: "MUST stall the
+ * IN endpoint (6.6.1) ... accept and discard any data received").
+ *
+ * The page's free tail holds the CBW (0xb00) and one 512-byte bounce block
+ * (0xc00, also the response/CSW scratch); TRB slots 2/3/4 follow EP0's 0/1.
+ * One TRB is in flight per endpoint; the poll thread advances the FSM on
+ * XferComplete events, exactly as it advances EP0.
+ *   ponytail: the backing store. dwc3_msc_read/dwc3_msc_capacity below are
+ *   the seam: they return ENODEV today. The sdhci worker's CMD17 PIO read
+ *   is static inside sdhci.c's sdhci_card_init (sdmmc=3 path); when it is
+ *   exported (a hakios_sd_read_blocks(lba, buf, count) of 512-byte blocks
+ *   is the natural shape), these two bodies call it -- READ(10) then reads
+ *   block by block through the bounce buffer unchanged. Until then READ
+ *   CAPACITY fails rather than inventing a size.
+ */
+
+/* the backing-store seam (above): -1 = nothing behind the LUN yet */
+static int
+dwc3_msc_read(uint32_t lba, uint32_t count, uint8_t *buf)
+{
+	(void)lba;
+	(void)count;
+	(void)buf;
+	return -1;
+}
+
+static int
+dwc3_msc_capacity(uint32_t *blocks, uint32_t *block_size)
+{
+	(void)blocks;
+	(void)block_size;
+	return -1;
+}
+
+static uint32_t
+msc_get32le(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void
+msc_put32le(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+	p[3] = (uint8_t)(v >> 24);
+}
+
+static void
+msc_put32be(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)(v >> 24);
+	p[1] = (uint8_t)(v >> 16);
+	p[2] = (uint8_t)(v >> 8);
+	p[3] = (uint8_t)v;
+}
+
+/* one TRB started on a bulk endpoint (the EP0 STARTTRANSFER idiom, slot-scaled) */
+static bool
+msc_start(uint32_t dep, uint32_t slot, uint64_t buf_phys, uint32_t len)
+{
+	prepare_trb(slot, buf_phys, len, DWC3_TRB_DATA);
+	return dep_cmd(dep, DWC3_DEPCMD_STARTTRANSFER, (uint32_t)((g_trbs_phys + slot * 16) >> 32),
+	    (uint32_t)(g_trbs_phys + slot * 16), 0);
+}
+
+/* the next CBW listened for on EP2OUT, exactly 31 bytes (fsg queues CB_WRAP_LEN) */
+static void
+msc_arm_cbw(void)
+{
+	if (g_msc_ignore) {
+		g_msc_state = MSC_IGNORE;
+	} else {
+		g_msc_state = MSC_IDLE;
+	}
+	if (!msc_start(4, MSC_TRB_CBW, g_msc_cbw_phys, 31)) {
+		say("usb: msc: the CBW TRB did not start\n");
+	}
+}
+
+/* the CSW (13 bytes, tag echoed) on EP1IN; residue is data not transferred */
+static void
+msc_send_csw(void)
+{
+	msc_put32le(g_msc_data, 0x53425355u);        /* 'USBS' */
+	msc_put32le(g_msc_data + 4, g_msc_tag);
+	msc_put32le(g_msc_data + 8, g_msc_xfer - g_msc_done);
+	g_msc_data[12] = g_msc_status;
+	g_msc_state = MSC_CSW;
+	if (!msc_start(3, MSC_TRB_IN, g_msc_data_phys, 13)) {
+		say("usb: msc: the CSW TRB did not start\n");
+	}
+}
+
+/* a fixed response (INQUIRY/sense/capacity) clipped to the CBW transfer length */
+static void
+msc_queue_resp(uint32_t len)
+{
+	uint32_t n = len;
+
+	if (g_msc_xfer != 0 && g_msc_xfer < n) {
+		n = g_msc_xfer;
+	}
+	g_msc_chunk = n;
+	g_msc_state = MSC_DATA_IN;
+	if (!msc_start(3, MSC_TRB_IN, g_msc_data_phys, n)) {
+		say("usb: msc: the response TRB did not start\n");
+		g_msc_status = 1;
+		msc_send_csw();
+	}
+}
+
+/* next READ(10) block through the bounce buffer, or the CSW when none are left */
+static void
+msc_read_next(void)
+{
+	uint32_t chunk;
+
+	if (g_msc_left == 0 || g_msc_done >= g_msc_xfer) {
+		msc_send_csw();
+		return;
+	}
+	if (dwc3_msc_read(g_msc_lba, 1, g_msc_data) != 0) {
+		say("usb: msc: READ block %u could not be read (no backing store)\n", g_msc_lba);
+		g_msc_status = 1;
+		g_sense_key = 0x02;
+		g_sense_asc = 0x3a;
+		g_sense_ascq = 0x00;
+		msc_send_csw();
+		return;
+	}
+	chunk = 512;
+	if (g_msc_xfer - g_msc_done < chunk) {
+		chunk = g_msc_xfer - g_msc_done;
+	}
+	g_msc_chunk = chunk;
+	g_msc_state = MSC_DATA_IN;
+	if (!msc_start(3, MSC_TRB_IN, g_msc_data_phys, chunk)) {
+		say("usb: msc: the data TRB did not start\n");
+		g_msc_status = 1;
+		msc_send_csw();
+	}
+}
+
+/* an OUT data phase nobody wants (unknown opcode): swallowed, then the CSW */
+static void
+msc_discard_out(void)
+{
+	g_msc_chunk = g_msc_xfer;
+	g_msc_state = MSC_DATA_OUT;
+	if (!msc_start(4, MSC_TRB_OUT, g_msc_data_phys, g_msc_xfer)) {
+		say("usb: msc: the discard TRB did not start\n");
+		msc_send_csw();
+	}
+}
+
+/* a CBW has landed on EP2OUT: validate, dispatch, start its data phase */
+static void
+msc_handle_cbw(void)
+{
+	uint32_t actual = 31 - (g_trbs[MSC_TRB_CBW].size & 0x00ffffff);
+	uint32_t sig = msc_get32le(g_msc_cbw);
+	uint32_t blocks, bsize;
+	const uint8_t *cdb = g_msc_cbw + 15;
+
+	if (actual != 31 || sig != 0x43425355u) {    /* not a 31-byte 'USBC' (received_cbw) */
+		say("usb: msc: invalid CBW (len %u sig %#x): EP1IN wedged, OUT discarded until reset\n",
+		    actual, sig);
+		if (!dep_cmd(3, DWC3_DEPCMD_SETSTALL, 0, 0, 0)) {
+			say("usb: msc: EP1IN stall did not take\n");
+		}
+		g_msc_ignore = true;
+		msc_arm_cbw();
+		return;
+	}
+	g_msc_tag = msc_get32le(g_msc_cbw + 4);
+	g_msc_xfer = msc_get32le(g_msc_cbw + 8);
+	g_msc_done = 0;
+	g_msc_status = 0;
+	g_msc_opcode = cdb[0];
+	say("usb: msc: CBW tag %#x len %u flags %#x lun %u opcode %#x\n", g_msc_tag, g_msc_xfer,
+	    g_msc_cbw[12], g_msc_cbw[13], g_msc_opcode);
+	if (g_msc_cbw[13] != 0 || g_msc_cbw[14] == 0 || g_msc_cbw[14] > 16) {
+		/* fsg stalls both pipes here; a CSW fail says the same with less state */
+		say("usb: msc: non-meaningful CBW (lun %u cmdlen %u): CSW fail\n",
+		    g_msc_cbw[13], g_msc_cbw[14]);
+		g_msc_status = 1;
+		g_sense_key = 0x05;
+		g_sense_asc = 0x24;
+		g_sense_ascq = 0x00;
+		msc_send_csw();
+		return;
+	}
+	switch (g_msc_opcode) {
+	case 0x00:                            /* TEST UNIT READY */
+		if (dwc3_msc_capacity(&blocks, &bsize) != 0) {
+			g_msc_status = 1;
+			g_sense_key = 0x02;
+			g_sense_asc = 0x3a;
+			g_sense_ascq = 0x00;
+		}
+		msc_send_csw();
+		break;
+	case 0x12:                            /* INQUIRY (do_inquiry's field layout) */
+		memset(g_msc_data, 0, 36);
+		g_msc_data[0] = 0x00;             /* TYPE_DISK: direct-access */
+		g_msc_data[1] = 0x80;             /* removable */
+		g_msc_data[2] = 2;                /* ANSI SCSI level 2 */
+		g_msc_data[3] = 2;                /* SCSI-2 INQUIRY format */
+		g_msc_data[4] = 31;               /* additional length */
+		memcpy(g_msc_data + 8, "Hakios  ", 8);
+		memcpy(g_msc_data + 16, "DWC3 MSC gadget ", 16);
+		memcpy(g_msc_data + 32, "1.0 ", 4);
+		msc_queue_resp(36);
+		break;
+	case 0x03:                            /* REQUEST SENSE (do_request_sense's shape) */
+		memset(g_msc_data, 0, 18);
+		g_msc_data[0] = 0x70;             /* valid, current error */
+		g_msc_data[2] = g_sense_key;
+		g_msc_data[7] = 10;               /* additional sense length (18 - 8) */
+		g_msc_data[12] = g_sense_asc;
+		g_msc_data[13] = g_sense_ascq;
+		g_sense_key = 0;
+		g_sense_asc = 0;
+		g_sense_ascq = 0;
+		msc_queue_resp(18);
+		break;
+	case 0x25:                            /* READ CAPACITY(10) (do_read_capacity) */
+		if (dwc3_msc_capacity(&blocks, &bsize) != 0) {
+			g_msc_status = 1;             /* never fake a capacity */
+			g_sense_key = 0x02;
+			g_sense_asc = 0x3a;
+			g_sense_ascq = 0x00;
+			msc_send_csw();
+			break;
+		}
+		msc_put32be(g_msc_data, blocks - 1);   /* last LBA */
+		msc_put32be(g_msc_data + 4, bsize);    /* block length */
+		msc_queue_resp(8);
+		break;
+	case 0x28:                            /* READ(10): LBA at cdb[2..5], blocks at cdb[7..8] */
+		g_msc_lba = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) |
+		    ((uint32_t)cdb[4] << 8) | cdb[5];
+		g_msc_left = ((uint32_t)cdb[7] << 8) | cdb[8];
+		if (g_msc_xfer == 0 || g_msc_left == 0) {
+			msc_send_csw();
+		} else {
+			msc_read_next();
+		}
+		break;
+	default:                              /* unknown opcode: fail, NOT READY sense */
+		say("usb: msc: unknown opcode %#x: CSW fail\n", g_msc_opcode);
+		g_msc_status = 1;
+		g_sense_key = 0x02;
+		g_sense_asc = 0x3a;
+		g_sense_ascq = 0x00;
+		if ((g_msc_cbw[12] & 0x80) == 0 && g_msc_xfer != 0) {
+			msc_discard_out();
+		} else if (g_msc_xfer != 0) {
+			g_msc_done = 0;               /* residue reports the whole transfer */
+			msc_send_csw();
+		} else {
+			msc_send_csw();
+		}
+		break;
+	}
+}
+
+/* EP1IN XferComplete: data phase advanced, CSW sent, or back to listening */
+static void
+msc_ep_in_event(void)
+{
+	if (g_msc_state == MSC_CSW) {
+		msc_arm_cbw();
+		return;
+	}
+	if (g_msc_state != MSC_DATA_IN) {
+		return;
+	}
+	g_msc_done += g_msc_chunk;
+	if (g_msc_opcode == 0x28) {
+		g_msc_left--;
+		g_msc_lba++;
+		msc_read_next();
+	} else {
+		msc_send_csw();
+	}
+}
+
+/* EP2OUT XferComplete: CBW handled, discard finished, or ignored bytes swallowed */
+static void
+msc_ep_out_event(void)
+{
+	if (g_msc_state == MSC_IGNORE) {
+		msc_arm_cbw();
+		return;
+	}
+	if (g_msc_state == MSC_DATA_OUT) {
+		g_msc_done += g_msc_chunk;
+		msc_send_csw();
+		return;
+	}
+	if (g_msc_state == MSC_IDLE) {
+		msc_handle_cbw();
+	}
+}
+
+/* bus reset / disconnect: wedge and FSM cleared (bulk_disable clears the config) */
+static void
+msc_on_reset(void)
+{
+	g_msc_ignore = false;
+	g_msc_state = MSC_OFF;
+	if (!dep_cmd(3, DWC3_DEPCMD_CLEARSTALL, 0, 0, 0)) {
+		say("usb: msc: EP1IN stall did not clear\n");
+	}
+}
+
 /* the bulk pair off: their DALEPENA bits (dep 3 and 4) cleared */
 static void
 dwc3_bulk_disable(void)
 {
 	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) & ~0x18u);
+	g_msc_state = MSC_OFF;
 }
 
 /*
@@ -384,6 +732,7 @@ dwc3_bulk_enable(void)
 	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) | 0x18u);
 	say("usb: gadget: bulk EP1IN/EP2OUT enabled (MPS %u, %s)\n", mps,
 	    dwc3_speed() >= 4 ? "super-speed" : "high/full-speed");
+	msc_arm_cbw();   /* MSC idle: a CBW TRB is listening on EP2OUT */
 }
 
 /* a SETUP packet has landed in g_ep0_buf: answer it, or stall it */
@@ -556,8 +905,12 @@ gadget_ep_event(uint32_t ev)
 	if (type != 1) {                      /* not XferComplete */
 		return;
 	}
-	if (ep == 3 || ep == 4) {             /* EP1IN / EP2OUT: token only, no data phase yet */
-		say("usb: gadget: bulk endpoint %u complete (status %#x)\n", ep, (ev >> 12) & 0xf);
+	if (ep == 3) {                        /* EP1IN: MSC data/CSW completions */
+		msc_ep_in_event();
+		return;
+	}
+	if (ep == 4) {                        /* EP2OUT: CBW / discard completions */
+		msc_ep_out_event();
 		return;
 	}
 	if (ep == 0) {
@@ -597,12 +950,14 @@ gadget_dev_event(uint32_t ev)
 		g_configured = false;
 		g_have_addr = false;
 		dwc3_bulk_disable();
+		msc_on_reset();
 		break;
 	case 1:                               /* bus reset */
 		say("usb: gadget: bus reset\n");
 		g_configured = false;
 		g_have_addr = false;
 		dwc3_bulk_disable();
+		msc_on_reset();
 		dwc3_set_address(0);
 		if (!arm_setup()) {
 			say("usb: gadget: EP0 setup did not rearm after a reset\n");
@@ -687,6 +1042,15 @@ dwc3_gadget_start(const struct hakios_board *board, vm_offset_t dwc3)
 	g_ep0_buf = (uint8_t *)(uncached + GAD_BUF_OFF);
 	g_trbs_phys = phys + GAD_TRB_OFF;
 	g_buf_phys = phys + GAD_BUF_OFF;
+	g_msc_cbw = (uint8_t *)(uncached + MSC_CBW_OFF);
+	g_msc_data = (uint8_t *)(uncached + MSC_DATA_OFF);
+	g_msc_cbw_phys = phys + MSC_CBW_OFF;
+	g_msc_data_phys = phys + MSC_DATA_OFF;
+	g_msc_state = MSC_OFF;
+	g_msc_ignore = false;
+	g_sense_key = 0;
+	g_sense_asc = 0;
+	g_sense_ascq = 0;
 	g_evt_pos = 0;
 	g_configured = false;
 	g_have_addr = false;
