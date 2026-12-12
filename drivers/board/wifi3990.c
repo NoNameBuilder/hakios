@@ -2489,6 +2489,8 @@ static const char *htt_assoc_req(void);
 static void wmi_vdev_delete(void);
 static const char *wmi_scan(void);
 static void wifi_roam(void);
+static const char *wmi_vdev_set_param(uint32_t param, uint32_t value);
+static const char *wmi_set_psmode(uint32_t mode);
 
 /* Lease renewal at T1 (0.5x lease, RFC 2131): unicast REQUEST to the
  * server (IP dst + option 54; the ethernet dst stays broadcast -- the
@@ -2596,6 +2598,30 @@ wifi_join_attempt(void)
 	}
 	if (problem == NULL) {
 		htc_ctx.stage = WIFI_STAGE_UP;
+		if (radio_board != NULL && radio_board->wifi.sta_ps) {
+			/* STA power save (board wifi{} sta_ps, default off:
+			 * mainline enables when mac80211 ps is on --
+			 * ath10k_mac_vif_setup_ps sets params then mode;
+			 * we send the two fully-sourced pieces: LISTEN_
+			 * INTERVAL (TLV param 4) = 1 (mainline STA
+			 * workaround, mac.c listen_intval helper: fw
+			 * unstable at 5) and PS MODE = ENABLED (1).
+			 * INACTIVITY_TIME (param 3) skipped: its value
+			 * derives from dynamic_ps_timeout / beacon_int,
+			 * neither sourced here -- firmware default stands.
+			 * Soft-fail: PS is an optimization, never a
+			 * join failure (disclosed deviation). */
+			problem = wmi_vdev_set_param(4, 1);
+			if (problem == NULL) {
+				problem = wmi_set_psmode(1);
+			}
+			if (problem != NULL) {
+				say("wifi: power mode set failed: %s\n", problem);
+			} else {
+				say("wifi: power mode 1 listen 1\n");
+			}
+			problem = NULL;
+		}
 		if (htc_ctx.wpa_mode) {
 			problem = wpa_handshake();
 		}
@@ -3403,6 +3429,44 @@ wmi_vdev_delete(void)
 	if (htc_send_msg(htc_ctx.wmi_eid, 3, buf, 12) == NULL) {
 		say("wifi3990: vdev delete submitted\n");
 	}
+}
+
+/* Vdev set-param (WMI_TLV_VDEV_SET_PARAM_CMDID 0x5008 tag95
+ * {vdev_id, param_id, value}; TLV param ids, wmi-tlv.h enum:
+ * LISTEN_INTERVAL 4, DTIM_PERIOD 13) and STA PS mode
+ * (WMI_TLV_STA_POWERSAVE_MODE_CMDID 0x9001 tag108 {vdev_id,
+ * sta_ps_mode}; gen in wmi-tlv.c ath10k_wmi_tlv_op_gen_set_psmode).
+ * Tag numbers counted from the wmi-tlv.h tag enum against two
+ * verified anchors (VDEV_CREATE_CMD 86, PEER_CREATE_CMD 97). */
+static const char *
+wmi_vdev_set_param(uint32_t param, uint32_t value)
+{
+	uint8_t buf[20];
+	uint8_t *p = buf;
+
+	memset(buf, 0, sizeof(buf));
+	put32(p, 0x5008);
+	put16(p + 4, 95);		/* TAG_STRUCT_VDEV_SET_PARAM_CMD */
+	put16(p + 6, 12);
+	put32(p + 8, 0);		/* vdev_id */
+	put32(p + 12, param);
+	put32(p + 16, value);
+	return htc_send_msg(htc_ctx.wmi_eid, 3, buf, 20);
+}
+
+static const char *
+wmi_set_psmode(uint32_t mode)
+{
+	uint8_t buf[16];
+	uint8_t *p = buf;
+
+	memset(buf, 0, sizeof(buf));
+	put32(p, 0x9001);
+	put16(p + 4, 108);		/* TAG_STRUCT_STA_POWERSAVE_MODE_CMD */
+	put16(p + 6, 8);
+	put32(p + 8, 0);		/* vdev_id */
+	put32(p + 12, mode);
+	return htc_send_msg(htc_ctx.wmi_eid, 3, buf, 16);
 }
 
 /* Assoc request (mac80211 MLME builds this frame in mainline --
