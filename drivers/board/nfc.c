@@ -629,7 +629,7 @@ nfc_deactivate(unsigned slave, uint8_t type)
 	uint8_t deactivate_cmd[] = { 0x21, 0x06, 0x01, type };
 	int length;
 
-	say("nfc: RF_DEACTIVATE: %s\n", type == 1 ? "sleep mode" : type == 3 ? "discovery mode" : "idle mode");
+	say("nfc: RF_DEACTIVATE: %s\n", type == 0 ? "idle mode" : type == 1 ? "sleep mode" : type == 2 ? "sleep-af mode" : "discovery mode");
 	if (!write_frame(slave, deactivate_cmd, sizeof(deactivate_cmd)) || !irq_ready()) {
 		say("nfc: RF_DEACTIVATE not answered (90 ms bound)\n");
 		return;
