@@ -233,6 +233,7 @@ static vm_offset_t tlmm;
 #define SDHCI_CMD_RESP_SHORT_BUSY	0x03u	/* short response, DAT0 busy after (R1b: CMD6) */
 #define SDHCI_CMD_CRC		0x08u
 #define SDHCI_CMD_INDEX		0x10u
+#define SDHCI_CMD_DATA		0x20u
 #define SDHCI_MAKE_CMD(c, f)	((((c) & 0xffu) << 8) | ((f) & 0xffu))
 
 /* the card identification constants (include/linux/mmc/mmc.h, sd.h, host.h;
@@ -639,7 +640,7 @@ sdhc_halt(vm_offset_t sdhc, const char *what, uint32_t status)
  * on the CMD18 multi-block path, and falls back to per-sector CMD17
  * reads itself, mmc_blk_read_single() :1791). */
 static bool
-sdhc_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, unsigned len, bool wr)
+sdhc_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, unsigned len, bool is_write)
 {
 	uint32_t resp[4], status, word;
 	unsigned w;
@@ -659,10 +660,10 @@ sdhc_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, u
 	}
 	if (!sdhc_cmd(sdhc, opcode, arg,
 		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA,
-		      wr ? SDHCI_TRNS_BLK_CNT_EN : (SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_READ), resp)) {
+		      is_write ? SDHCI_TRNS_BLK_CNT_EN : (SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_READ), resp)) {
 		return false;
 	}
-	if (wr && (resp[0] & MMC_R1_ERRORS)) {
+	if (is_write && (resp[0] & MMC_R1_ERRORS)) {
 		say("emmc: CMD%u R1 error bits %#x\n", opcode, resp[0] & MMC_R1_ERRORS);
 		return false;
 	}
@@ -672,7 +673,7 @@ sdhc_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, u
 			if (status & SDHCI_INT_ERROR_MASK) {
 				return false;
 			}
-			if (rd(sdhc + SDHCI_PRESENT_STATE) & (wr ? SDHCI_SPACE_AVAILABLE : SDHCI_DATA_AVAILABLE)) {
+			if (rd(sdhc + SDHCI_PRESENT_STATE) & (is_write ? SDHCI_SPACE_AVAILABLE : SDHCI_DATA_AVAILABLE)) {
 				break;
 			}
 			delay(100);
@@ -680,7 +681,7 @@ sdhc_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, u
 		if (w > 100000) {
 			return false;
 		}
-		if (wr) {
+		if (is_write) {
 			word = (uint32_t)buf[off] | ((uint32_t)buf[off + 1] << 8) |
 			       ((uint32_t)buf[off + 2] << 16) | ((uint32_t)buf[off + 3] << 24);
 			wr(sdhc + SDHCI_BUFFER_PORT, word);
@@ -1528,7 +1529,7 @@ sdhc_sd_uhs_attempt(vm_offset_t sdhc, vm_offset_t gcc,
 	bool tassadar, ok = true;
 
 	if (!sdhc_cmd(sdhc, SD_CMD55_APP_CMD, rca << 16,
-		      SDHCI_CMD_RESP_SHORT, resp) ||
+		      SDHCI_CMD_RESP_SHORT, 0, resp) ||
 	    (resp[0] & SD_R1_APP_CMD) == 0 ||
 	    !sdhc_data_block(sdhc, SD_CMD51_SEND_SCR, 0, scr, 8, false)) {
 		say("sdmmc: uhs: SCR (ACMD51) failed: stays default speed\n");
@@ -1919,7 +1920,7 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 			  rd(sdhc + SDHCI_INT_STATUS));
 		return;
 	}
-	user_sig = sd_block0[510] | ((uint32_t)sd_block0[511] << 8);
+	uint32_t user_sig = sd_block0[510] | ((uint32_t)sd_block0[511] << 8);
 	{
 		const uint32_t *words = (const uint32_t *)sd_block0;
 		uint32_t sig = user_sig;
@@ -2013,26 +2014,22 @@ sdhc_emmc_switch(vm_offset_t sdhc, unsigned index, uint8_t value,
 	if (!sdhc_cmd(sdhc, MMC_CMD6_SWITCH, arg,
 		      SDHCI_CMD_RESP_SHORT_BUSY | SDHCI_CMD_CRC | SDHCI_CMD_INDEX,
 		      0, resp)) {
-		say("emmc: switch to %s: CMD6 failed
-", what);
+		say("emmc: switch to %s: CMD6 failed\n", what);
 		return false;
 	}
 	if (resp[0] & MMC_R1_SWITCH_ERROR) {
-		say("emmc: switch to %s: R1 switch-error bit set (%#x)
-", what, resp[0]);
+		say("emmc: switch to %s: R1 switch-error bit set (%#x)\n", what, resp[0]);
 		return false;
 	}
 	delay((uint32_t)wait_ms * 1000u);
 	if (!sdhc_cmd(sdhc, MMC_CMD13_SEND_STATUS, MMC_RCA_EMMC << 16,
 		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX,
 		      0, resp)) {
-		say("emmc: switch to %s: CMD13 status failed
-", what);
+		say("emmc: switch to %s: CMD13 status failed\n", what);
 		return false;
 	}
 	if (resp[0] & MMC_R1_SWITCH_ERROR) {
-		say("emmc: switch to %s: CMD13 switch-error bit set (%#x)
-", what, resp[0]);
+		say("emmc: switch to %s: CMD13 switch-error bit set (%#x)\n", what, resp[0]);
 		return false;
 	}
 	return true;
