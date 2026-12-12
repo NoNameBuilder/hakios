@@ -21,6 +21,7 @@
 #include "time.h"
 #include "log.h"
 #include "cmd_db.h"
+#include "regulator.h"	/* hakios_regulator_cmd_db_address: fallback while rpmh.cmd_db == 0 */
 #include "spmi.h"
 #include "bt_hci.h"
 #include "bt_qca.h"
@@ -94,19 +95,24 @@ pmic_write(uint8_t reg, uint8_t value)
 	return problem == NULL;
 }
 
-/* Every resource is resolved and type-checked before the first regulator vote. */
+/* Every resource is resolved and type-checked before the first regulator vote. While the SoC file
+ * names no command database (rpmh.cmd_db == 0), names resolve in the board data's fallback table
+ * instead (board/regulator.c, as wifi3990_platform.c asks rfclka1): an unlisted name resolves to 0
+ * and stops here, exactly as a name the database lacks does. */
 static bool
 resources(void)
 {
-	const struct cmd_db_header *header = (const struct cmd_db_header *)db;
+	const struct hakios_board *b = hakios_board();
+	const struct cmd_db_header *header = b->rpmh.cmd_db != 0 ? (const struct cmd_db_header *)db : NULL;
 
-	if (!hakios_cmd_db_valid(header)) {
+	if (header != NULL && !hakios_cmd_db_valid(header)) {
 		hakios_say("bt-uart: invalid command database\n");
 		return false;
 	}
 	for (unsigned i = 0; i <= W->supply_count; i++) {
 		const char *name = i == W->supply_count ? W->rf_clock : W->supplies[i];
-		uint32_t address = hakios_cmd_db_address(header, hakios_board()->rpmh.cmd_db_size, name);
+		uint32_t address = header != NULL ? hakios_cmd_db_address(header, b->rpmh.cmd_db_size, name) :
+		    hakios_regulator_cmd_db_address(name);
 
 		hakios_say("bt-uart: resource %s at %#x\n", name, address);
 		if (!address || ((address >> 16) & 15) != 4) {
@@ -704,7 +710,12 @@ download(const char *name)
 	return true;
 }
 
-/* The patch, then the configuration, then HCI_Reset, after which the controller runs what it was given */
+/* The patch, then the configuration, then HCI_Reset, after which the controller runs what it was given.
+ * ponytail: the NVM goes as the phone's file has it (board/bt_qca.h: its baud/sleep tags are not this
+ * UART's to rewrite), so the loader's synthetic /chosen mac-address-bluetooth0 is not written into it;
+ * bt_wcn6750.c's darwin_address() + bt_qca_nvm_fit() is the pattern if Darwin ever needs the
+ * controller to present that address. The QCA download (bt_qca.h) is the same for a WCN3990 as for
+ * the controllers this driver already serves; the file names are bluetooth { } rampatch/nvm. */
 static bool
 firmware(void)
 {
@@ -878,9 +889,9 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 	wrapper = ml_io_map(W->wrapper, 0x1000);
 	gcc = ml_io_map(b->clocks.gcc, 0x60000);
 	tlmm = ml_io_map(b->pins.tlmm, TLMM_SIZE);
-	db = ml_io_map_wcomb(b->rpmh.cmd_db, b->rpmh.cmd_db_size);
+	db = b->rpmh.cmd_db != 0 ? ml_io_map_wcomb(b->rpmh.cmd_db, b->rpmh.cmd_db_size) : 0;
 	rsc_base = ml_io_map(b->rpmh.rsc, 0x10000);
-	if (!se || !wrapper || !gcc || !tlmm || !db || !rsc_base) {
+	if (!se || !wrapper || !gcc || !tlmm || !rsc_base || (b->rpmh.cmd_db != 0 && !db)) {
 		hakios_say("bt-uart: mapping failed\n");
 		goto done;
 	}
@@ -964,7 +975,7 @@ hakios_bt_uart_init(void)
 	const struct hakios_board *b = hakios_board();
 
 	if (!W->serial_engine || !W->wrapper || !W->supply_count || W->supply_count > 8 || !W->rf_clock ||
-	    !b->clocks.gcc || !b->pins.tlmm || !b->rpmh.rsc || !b->rpmh.cmd_db || !b->spmi.channels) {
+	    !b->clocks.gcc || !b->pins.tlmm || !b->rpmh.rsc || !b->spmi.channels) {
 		hakios_say("bt-uart: incomplete bluetooth { }, clocks { }, pins { }, rpmh { } or spmi { }\n");
 		return;
 	}
