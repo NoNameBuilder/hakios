@@ -122,6 +122,7 @@ side to see it by.
 | `bsd/dev/board/haptic.c` | An Awinic AW86927 vibration motor driver. | `haptic-aw86927` / `haptic=` | part; which pins it is on and the motor's calibration are data (`haptic { }`) |
 | `bsd/dev/board/torch.c` | The flash LED module of a PM8350C. | `torch-pm8350c` / `torch=` | part; the arbiter and where the module is on the PMICs' bus are data (`spmi { }`, `torch { }`) |
 | `bsd/dev/board/vibrator.c` | A PMIC's vibrator LDO (the phone's vibration motor). | `vibrator-pm6150` / `vibrator=` | part; the arbiter and where the LDO is on the PMICs' bus, its voltage and overdrive are data (`spmi { }`, `vibrator { }`) |
+| `bsd/dev/board/typec.c` | The PMIC's USB Type-C controller, read only: type/subtype and the CC/power status it reports. | `typec-pm6150` / `typec=` | part; the arbiter and where the controller is on the PMIC's bus are data (`spmi { }`, `typec { }`) |
 | `bsd/dev/board/camera.c` | cameras on an SM7325 as the board's `camera { }` wires them: sensors (four chips known), CSI, ISP. | `camera-sm7325` / `cam=` | part; each sensor's wiring and supplies, and which is Darwin's back and front camera, are data (`camera { }`), as are where the camera's clocks are in its clock controller and how its PLLs are configured (the SoC file's `camera { }`) |
 | `bsd/dev/board/virtio_sound.c` | QEMU's sound device as the sink. | QEMU only | any (QEMU) |
 

@@ -25,7 +25,7 @@
 	// and these, each a driver of one part wired the way one phone has it -- list one only if your phone
 	// has that part on the same pins and bus (drivers/board/board.h, Documentation/drivers.md):
 	// touch-goodix, touch-ft3658u, touch-ft5x06, touch-sec-ts, speaker-aw88261, haptic-aw86927, imu-lsm6dso, imu-bmi160, torch-pm8350c,
-	// camera-sm7325, wifi-wcn6750, mic-wcd938x, modem-sm7325, modem-sm7150, bluetooth-wcn-uart, bluetooth-wcn6750, panel-s6e3fa9
+	// camera-sm7325, wifi-wcn6750, mic-wcd938x, modem-sm7325, modem-sm7150, bluetooth-wcn-uart, bluetooth-wcn6750, panel-s6e3fa9, typec-pm6150
 	// Documentation/features.md has what each needs written down first; tools/boards.py status NAME says it for
 	// this board.
 	features = <>;
@@ -222,6 +222,12 @@
 	// torch {
 		// flash = <0x2ee>;             // qcom,flash_led@ee00 (qcom,pm8350c-flash-led) under qcom,pm8350c@2
 		// alarm = <0x20a>;             // qcom,temp-alarm@a00 of the same PMIC
+	// };
+
+	// The USB Type-C controller, for the feature "typec-pm6150": the PMIC's typec peripheral, as SPMI
+	// slave << 8 | the high byte of its registers.
+	// typec {
+		// peripheral = <0x015>;        // qcom,typec@1500 under a PM6150 (slave 0: 0 << 8 | 0x15)
 	// };
 
 	// The audio DSP, for the feature "adsp".

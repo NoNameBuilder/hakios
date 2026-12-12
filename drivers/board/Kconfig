@@ -194,6 +194,13 @@ config VIBRATOR
 	help
 	  A PMIC's vibrator LDO as a motor burst at the board's voltage (board/vibrator.c, vibrator=).
 
+config TYPEC
+	bool "The USB Type-C controller on the PMIC"
+	default y
+	select QCOM_SPMI
+	help
+	  A PMIC's USB Type-C controller, read only for now (board/typec.c, typec=).
+
 config NFC
 	bool "The NFC controller on SE2's I2C"
 	default y

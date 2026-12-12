@@ -366,6 +366,12 @@ beside the code, so the file named in each heading has the full explanation.
 | `vibrator` | The PMIC's vibrator LDO: vibrator=1 a look, reading only (the arbiter's channel, type/subtype (expected values UNKNOWN), status, enable, voltage); vibrator=2 one burst at the board's voltage, then off, every write read back |
 | `vibrator_ms` | The burst's length for vibrator=2 (default 500; clamped to the vendor driver's 50 to 15000 ms). With overdrive not disabled in the profile, the first 30 ms are at twice the voltage, capped at the LDO's maximum, as the vendor driver does |
 
+### `bsd/dev/board/typec.c`
+
+| Argument | What the source says |
+| --- | --- |
+| `typec` | The PMIC's USB Type-C controller: typec=1 a look, reading only (the arbiter's channel, type/subtype (expected values UNKNOWN), the sink/source/misc status registers, and the CC state and orientation they decode to) |
+
 ### `bsd/dev/board/virtio_sound.c`
 
 | Argument | What the source says |

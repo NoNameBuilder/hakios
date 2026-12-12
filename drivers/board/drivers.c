@@ -36,6 +36,7 @@ extern void hakios_thermal_init(void);          /* bsd/dev/board/thermal.c */
 extern void hakios_imu_init(void);              /* bsd/dev/board/imu.c */
 extern void hakios_dwc3_init(void);              /* board/dwc3.c */
 extern void hakios_sdhci_init(void);             /* board/sdhci.c */
+extern void hakios_typec_init(void);              /* board/typec.c */
 extern void hakios_rtc_init(void);              /* bsd/dev/board/rtc.c */
 
 /* The touch screen: the driver of the controller this board has, if it lists one. */
@@ -159,6 +160,9 @@ hakios_drivers_init(void)
 	}
 	if (CONFIG_VIBRATOR) {
 		hakios_vibrator_init();  /* boot-arg vibrator=N: the vibration motor, the PMIC's vibrator LDO */
+	}
+	if (CONFIG_TYPEC) {
+		hakios_typec_init();  /* boot-arg typec=1: the USB Type-C controller, a look, reading only */
 	}
 	if (CONFIG_IMU_LSM6DSO) {
 		hakios_imu_init();  /* boot-arg sensors=N: the motion sensor, the phone's orientation */
