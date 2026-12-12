@@ -3241,6 +3241,14 @@ chan_vcf_ok(unsigned center, unsigned bw)
  * containment/alignment (chan.c:306) for c1 and 80P80 c2.
  * ch14 unreachable in this 5GHz block; EDMG/puncturing
  * constant-pass here (punctured=0 inherited, chan.c:152).
+ * Compatible (mlme.c:293): same-chan (:541), differing
+ * widths (:548) and narrow/S1G exclusion (:563) pass by
+ * construction here; HT20 narrower<=20 always compatible
+ * (chan.c:579); HT40 needs primary-40(VHT)==HT center
+ * (chan.c:582 via chandef_primary :468), else HT retained.
+ * usable() downgrade loop (mlme.c:918) NOT modeled:
+ * per-subchan regdomain flags, country and local ext-nss
+ * tx_highest are not stored (chan.c:1133, loop :1296).
  * bcf1/bcf2 units: MHz. */
 static void
 vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
@@ -3325,6 +3333,22 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 			}
 			if (ok && width == 4 && !chan_vcf_ok(*bcf2, bw)) {
 				ok = 0;
+			}
+			if (ok && ht_width == 2) {
+				unsigned pc = *bcf1;
+				unsigned tw = bw;
+
+				while (tw > 40) {
+					if (htc_ctx.ap_freq > pc) {
+						pc += tw / 4;
+					} else {
+						pc -= tw / 4;
+					}
+					tw /= 2;
+				}
+				if (pc != ht_bcf1) {
+					ok = 0;
+				}
 			}
 			if (!ok) {
 				width = ht_width;
