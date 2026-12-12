@@ -530,8 +530,17 @@ hakios_panel_s6e3fa9_on(const struct hakios_board *board)
 		panel_rollback(board, completed);
 		return "the panel's commands could not be sent";
 	}
-	say("panel: dcs %s %u/%u sent\n", "on", hakios_panel_tx_on_count, hakios_panel_tx_on_count);
 	(void)panel_brightness_apply(board);   /* stock order: brightness packet at on (fail-soft, said there) */
+	{
+		static const uint8_t display_on[] = { 0x29, 0x00 };
+
+		if (!hakios_dsi_send(display_on, sizeof(display_on), true)) {
+			panel_rollback(board, completed);
+			return "the panel's display-on command could not be sent";
+		}
+		say("panel: display-on sent\n");
+	}
+	say("panel: dcs %s %u/%u sent\n", "on", hakios_panel_tx_on_count, hakios_panel_tx_on_count);
 	panel_dsi_probe(board);   /* read-only host probe token (no DSI writes) */
 	panel_state = PANEL_ON;
 	say("panel: on\n");
