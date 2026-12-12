@@ -479,7 +479,11 @@ look(void)
 	for (size_t i = 0; i < sizeof(swr) / sizeof(swr[0]); i++) {
 		(void)get(&tx_swr, swr[i].name, swr[i].offset);
 	}
-	(void)get(&tx_hctl, "HCTL", HCTL);
+	if (tx_hctl.phys != 0) {
+		(void)get(&tx_hctl, "HCTL", HCTL);
+	}
+	/* (no tx_swr_hctl profiled: a v1.5.1 master (A71: no hctl-reg in its DTBO node,
+	 * lpisoc2) has no HCTL to read, and phys 0 is never mapped) */
 }
 
 /* ---- the codec's reset, the master's pins ------------------------------------------------------------ */
@@ -552,7 +556,7 @@ reset_restore(void)
 }
 
 static struct block lpi_slew = { "the LPASS pins' slew rates", 0, 0x1000 };     /* where: the SoC file's lpass { } */
-static uint32_t found_pin_cfg[4], found_pin_dir[4], found_slew, slew_mask;   /* (the slew bits the pins have) */
+static uint32_t found_pin_cfg[4], found_pin_dir[4], found_slew, found_slew2, slew_mask, slew_mask2;   /* (the slew bits the pins have) */
 static bool pins_taken;
 
 /* where each block is: the SoC file's pins { } and lpass { } */
@@ -571,7 +575,7 @@ blocks_from_board(void)
 static bool
 pins_on(void)
 {
-	uint32_t slew;
+	uint32_t slew, slew2;
 
 	if (SWR_PINS == 0 || lpi.phys == 0) {
 		/* (no pins of the master's are profiled: mapping phys 0 and writing the slew register
@@ -592,18 +596,46 @@ pins_on(void)
 		found_pin_dir[i] = rd(lpi.base + 0x1000 * SWR_PIN(i) + 4);
 	}
 	found_slew = rd(lpi_slew.base);
+	found_slew2 = rd(lpi_slew.base + 4);
 	pins_taken = true;
 	slew = found_slew;
+	slew2 = found_slew2;
 	for (unsigned i = 0; i < SWR_PINS; i++) {
-		slew = (slew & ~(3u << SWR_SLEW_BIT(i))) | (1u << SWR_SLEW_BIT(i));
-		slew_mask |= 3u << SWR_SLEW_BIT(i);
+		uint32_t bit = SWR_SLEW_BIT(i);
+
+		/* Two slew registers (stock DTBO slew_rate_reg1/2 = 0x62b6f000/0x62b6f004, values
+		 * 0x3333/0x0f: every pin's field 1, as set here, written wholesale by bolero-cdc):
+		 * pins 0..15 live in the first, 16..31 in the second at reg1 + 4 (a profile field
+		 * for reg2 is owed, lpisoc2; the donor's pins are all in the first, untouched). */
+		if (SWR_PIN(i) < 16) {
+			slew = (slew & ~(3u << bit)) | (1u << bit);
+			slew_mask |= 3u << bit;
+		} else {
+			slew2 = (slew2 & ~(3u << bit)) | (1u << bit);
+			slew_mask2 |= 3u << bit;
+		}
 	}
-	if (!put(&lpi_slew, "slew rates: 1 for the SoundWire's pins", 0, slew, slew_mask)) {
+	if (slew_mask && !put(&lpi_slew, "slew rates: 1 for the SoundWire's pins (first register)", 0, slew, slew_mask)) {
+		return false;
+	}
+	if (slew_mask2 && !put(&lpi_slew, "slew rates: 1 for the SoundWire's pins (second register)", 4, slew2, slew_mask2)) {
 		return false;
 	}
 	for (unsigned i = 0; i < SWR_PINS; i++) {
-		/* [1:0] pull, [5:2] function, [8:6] drive (mA / 2 - 1), [9] output: function 1, 2 mA, not an output */
-		uint32_t cfg = (found_pin_cfg[i] & ~0x3ffu) | SWR_PULL(i) | 1u << 2;
+		/* [1:0] pull, [5:2] function, [8:6] drive (mA / 2 - 1), [9] output, not an output.
+		 * The stock states of gpio18/19/20 (DTBO tx_swr_clk/data1/data2 active: functions
+		 * 2/3/2, drive-strength 8, bias-bus-hold = keeper pull 2) come from the pin numbers
+		 * themselves until a swr-tx-function profile field exists (lpisoc2); any other pin
+		 * keeps the donor state (function 1, drive field 0, the pull above). */
+		uint32_t pull = SWR_PULL(i), func = 1u << 2, drive = 0;
+		uint32_t cfg;
+
+		if (SWR_PIN(i) == 18 || SWR_PIN(i) == 19 || SWR_PIN(i) == 20) {
+			pull = 2;
+			drive = 3u << 6;
+			func = (SWR_PIN(i) == 19 ? 3u : 2u) << 2;
+		}
+		cfg = (found_pin_cfg[i] & ~0x3ffu) | pull | func | drive;
 
 		if (!put(&lpi, i == 0 ? "the SoundWire TX clock's pin" : "a SoundWire TX data pin", 0x1000 * SWR_PIN(i), cfg, 0x3ff) ||
 		    !put(&lpi, "its direction: in", 0x1000 * SWR_PIN(i) + 4, 0, 2)) {
@@ -624,7 +656,12 @@ pins_restore(void)
 		(void)put(&lpi, "a pin, as it was found", 0x1000 * SWR_PIN(i), found_pin_cfg[i], 0x3ff);
 		(void)put(&lpi, "its direction, as it was found", 0x1000 * SWR_PIN(i) + 4, found_pin_dir[i], 2);
 	}
-	(void)put(&lpi_slew, "slew rates, as they were found", 0, found_slew, slew_mask);
+	if (slew_mask) {
+		(void)put(&lpi_slew, "slew rates, as they were found", 0, found_slew, slew_mask);
+	}
+	if (slew_mask2) {
+		(void)put(&lpi_slew, "slew rates (second register), as they were found", 4, found_slew2, slew_mask2);
+	}
 	pins_taken = false;
 }
 
@@ -724,16 +761,21 @@ master_on(void)
 	uint32_t ssp = SWR_BUS_HZ * 2 / (SWR_ROWS * SWR_COLUMNS * SWR_FRAME_SYNC_HZ), cfg;
 	bool linked = false;
 
-	if (tx_hctl.base == 0) {
-		tx_hctl.base = ml_io_map(tx_hctl.phys, tx_hctl.size);
+	/* "SW workaround to gate hw_ctl for SWR version >= 1.6": a v1.5.1 master has no HCTL
+	 * (no tx_swr_hctl profiled, and no hctl-reg in its stock node, lpisoc2) -- nothing to
+	 * gate, and phys 0 is never mapped. */
+	if (tx_hctl.phys != 0) {
+		if (tx_hctl.base == 0) {
+			tx_hctl.base = ml_io_map(tx_hctl.phys, tx_hctl.size);
+		}
+		found_hctl = rd(tx_hctl.base + HCTL);
+		master_taken = true;
+		if (!put(&tx_hctl, "HCTL: bit 1 cleared", HCTL, found_hctl & ~2u, 0x3)) {
+			return false;
+		}
+		spin_us(505);
 	}
-	found_hctl = rd(tx_hctl.base + HCTL);
 	master_taken = true;
-	/* "SW workaround to gate hw_ctl for SWR version >= 1.6" */
-	if (!put(&tx_hctl, "HCTL: bit 1 cleared", HCTL, found_hctl & ~2u, 0x3)) {
-		return false;
-	}
-	spin_us(505);
 	/* swrm_runtime_resume(): the reset written twice, as it does */
 	if (!put(&tx_swr, "COMP_SW_RESET", SWRM_COMP_SW_RESET, 1, 0) || !put(&tx_swr, "COMP_SW_RESET", SWRM_COMP_SW_RESET, 1, 0) ||
 	    !put(&tx_swr, "MCP_BUS_CTRL", SWRM_MCP_BUS_CTRL, 1, 0)) {
@@ -778,7 +820,9 @@ master_off(void)
 	(void)put(&tx_swr, "INTERRUPT_EN: none", SWRM_INTERRUPT_EN, 0, 0);
 	(void)put(&tx_swr, "CPU1_INTERRUPT_EN: none", SWRM_CPU1_INTERRUPT_EN, 0, 0);
 	(void)put(&tx_swr, "COMP_SW_RESET", SWRM_COMP_SW_RESET, 1, 0);
-	(void)put(&tx_hctl, "HCTL, as it was found", HCTL, found_hctl, 0x3);
+	if (tx_hctl.phys != 0) {
+		(void)put(&tx_hctl, "HCTL, as it was found", HCTL, found_hctl, 0x3);
+	}
 	master_taken = false;
 }
 
