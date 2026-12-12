@@ -352,12 +352,16 @@ main(int argc, char **argv)
 	service = IOServiceGetMatchingService(0, IOServiceMatching("HakiosGPU"));
 	if (service == 0 || IOServiceOpen(service, mach_task_self(), 0, &connection) != 0) {
 		printf("gl_test: no GPU service in this kernel to put the picture on the panel with\n");
-		return 0;
+		return 1;
 	}
 	for (int i = 0; i < seconds * 5; i++) {
 		struct show show = { (uint64_t)(uintptr_t)shown, (uint32_t)width, (uint32_t)height, (uint32_t)width * 4, 0 };
 		kern_return_t result = IOConnectCallStructMethod(connection, 0x7f, &show, sizeof(show), NULL, NULL);
 
+		if (result != KERN_SUCCESS) {
+			printf("gl_test: putting the picture on the panel failed: %#x\n", result);
+			return 1;
+		}
 		if (i == 0) {
 			printf("gl_test: the picture is on the panel (%#x), for %d seconds\n", result, seconds);
 		}
