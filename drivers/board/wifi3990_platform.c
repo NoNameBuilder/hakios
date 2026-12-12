@@ -1,8 +1,10 @@
 /*
  * The WCN3990's XO clock and the hypervisor assignment of its MSA memory (board/wifi3990.h's
  * hooks, board/wifi3990_platform.h): defined here strong, over board/wifi3990.c's weak "not
- * wired" defaults, and not called by anything yet -- no build-list entry, as board/wifi3990.c
- * itself (board/lcdb.c's company).
+ * wired" defaults. board/wifi3990.c calls them on its power-on path (XO after the rails,
+ * the MSA assignment once the firmware's regions check, the release first in rollback);
+ * drivers.c starts that exchange at wifi>=1. Both files reach the kernel tree with the
+ * wlfw message descriptions (kernel/build.sh), without which wifi3990.c's stub refuses.
  *
  * The XO is the rfclka1 resource of the command database, asked the way Linux's clk-rpmh asks
  * it (clk-rpmh.c: its address, +4 to enable): 1 to switch it on, 0 to give it back, through
