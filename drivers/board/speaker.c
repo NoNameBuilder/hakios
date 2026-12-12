@@ -1292,6 +1292,7 @@ static uint8_t wsa_read_id;
 static uint32_t wsa_level;
 static uint8_t wsa_amp_dev[11];
 static unsigned wsa_amp_count;
+static bool wsa_amps_cleared;           /* wsa_amps_clears() done for this enumeration: a second stop sends nothing */
 
 static bool
 wsa_put(struct wsa_block *b, const char *name, uint32_t offset, uint32_t value, uint32_t check)
@@ -2364,6 +2365,7 @@ wsa_enumerate(void)
 	unsigned matched = 0;
 
 	wsa_amp_count = 0;
+	wsa_amps_cleared = false;
 
 	for (uint8_t d = 1; d <= 11; d++) {
 		uint64_t id = (uint64_t)wsa_swr_rd(WSA_SWRM_ENUMERATOR_SLAVE_DEV_ID_2(d)) << 32 |
@@ -2574,6 +2576,57 @@ wsa_slave_standby(uint8_t device)
 	wsa_broken = was;
 }
 
+/*
+ * What wsa_slave_program()'s power-up switched on, given back after standby (mute + OCP hold), in the
+ * vendor tree's rdac_event POST_PMD order (asoc/codecs/wsa881x-analog.c rdac_event POST_PMD, and the
+ * digital wsa881x.c same): boost_ctrl(DISABLE) clears WSA881X_BOOST_EN_CTL bit 7 and settles 1.5 ms;
+ * clk_ctrl(DISABLE) writes CDC_ANA_CLK_CTL and CDC_DIG_CLK_CTL 0; bandgap_ctrl(DISABLE) clears
+ * TEMP_OP bits 2 then 3. The DAC's bit is vendor-analog rdac_ctrl(false) at PRE_PMD (SPKR_DAC_CTL
+ * 0x80=0, "ensure class-D amp is off"); in mainline's tree all of these are DAPM-framework clears
+ * (SUPPLY/DAC_E widget definitions, no direct write) -- the direct writes quoted are the vendor
+ * tree's. Hakios uses rmw masks where the vendor writes whole bytes, so other bits stay as found;
+ * the vendor refcounts are 1 here (each amp programmed once, no second client of these clocks).
+ * Broken is lifted per write, as in standby: tried even after a failed write. Fail-soft.
+ */
+static void
+wsa_slave_clears(uint8_t device)
+{
+	bool was = wsa_broken, ok = true;
+
+	wsa_broken = false;
+	ok = wsa_slave_rmw(device, WSA881X_BOOST_EN_CTL, 0x80, 0x00) && ok;
+	sleep_ms(2);                    /* (the vendor's 1.5 ms boost settle; 2 ms at the power-up switch) */
+	wsa_broken = false;
+	ok = wsa_slave_rmw(device, WSA881X_SPKR_DAC_CTL, 0x80, 0x00) && ok;
+	wsa_broken = false;
+	ok = wsa_slave_rmw(device, WSA881X_CDC_ANA_CLK_CTL, 0x01, 0x00) && ok;
+	wsa_broken = false;
+	ok = wsa_slave_rmw(device, WSA881X_CDC_DIG_CLK_CTL, 0x01, 0x00) && ok;
+	wsa_broken = false;
+	ok = wsa_slave_rmw(device, WSA881X_TEMP_OP, 0x04, 0x00) && ok;
+	wsa_broken = false;
+	ok = wsa_slave_rmw(device, WSA881X_TEMP_OP, 0x08, 0x00) && ok;
+	if (!ok) {
+		say("speaker-wsa:   device %u: could not be cleared cleanly\n", device);
+	}
+	wsa_broken = was;
+}
+
+/* every enumerated amplifier only (the wsa_amp_dev list, as standby): a slave that did not
+ * enumerate is never written to; a second call for the same enumeration sends nothing */
+static void
+wsa_amps_clears(void)
+{
+	if (wsa_amp_count == 0 || wsa_amps_cleared) {
+		return;
+	}
+	say("speaker-wsa: aud: wsa clears\n");
+	for (unsigned i = 0; i < wsa_amp_count; i++) {
+		wsa_slave_clears(wsa_amp_dev[i]);
+	}
+	wsa_amps_cleared = true;
+}
+
 static bool
 wsa_slave_program(uint8_t device)
 {
@@ -2740,6 +2793,7 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 				wsa_slave_standby(wsa_amp_dev[i]);
 			}
 		}
+		wsa_amps_clears();          /* (after standby: boost, DAC, clocks and bandgap off, in the vendor rdac POST_PMD order) */
 		wsa_master_off();
 		wsa_rx_clocks_off();
 		wsa_rx_pins_restore();
