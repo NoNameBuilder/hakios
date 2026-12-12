@@ -41,7 +41,7 @@
  *   register the card with; the 400 kHz clock is only ever raised less,
  *   never to a data rate, until then.
  *
- * emmc=1     the SDCC1 host's eMMC, identification only and read-only: the
+ * emmc=1/2   the SDCC1 host's eMMC, identification only and read-only: the
  *            GCC SDCC1 clocks on at the 400 kHz identification rate, host
  *            reset, power on, then CMD0/CMD1 (sector mode)/CMD2/CMD3
  *            (RCA 1)/CMD9/CMD7(/CMD16) as mmc_attach_mmc()/mmc_init_card()
@@ -50,12 +50,18 @@
  *            the 510 signature -- a GPT protective MBR on a stock part).
  *            The card is powered off on the way out, and the sector-read
  *            API above is NOT pointed at it: that stays the microSD card's.
+ *            At emmc=2, after select, CMD8 (SEND_EXT_CSD, mmc_get_ext_csd()
+ *            via mmc_send_adtc_data(): arg 0, R1, one 512-byte block) is
+ *            read once by the same PIO harness and the capacity is taken
+ *            from SEC_COUNT (EXT_CSD_SEC_COUNT, mmc_decode_ext_csd()) when
+ *            nonzero -- the figure that supersedes the CSD's above ~2 GiB
+ *            -- else the CSD's stands. hakios_emmc_sector_count() says
+ *            the winning figure; it is NOT wired to the MSC gadget (that
+ *            stays the microSD card's: eMMC-as-MSC would expose the
+ *            boot-critical userdata/system areas to a host).
  *   ponytail: HS200/HS400 speeds, bus width and tuning wait for a consumer
- *   above identification (the eMMC's fast modes are 1.8 V work); no EXT_CSD
- *   read, so the SEC_COUNT capacity that supersedes the CSD's waits with
- *   it (CMD8 on an eMMC is SEND_EXT_CSD, a data command mainline reads
- *   after select, drivers/mmc/core/mmc_ops.c). No writes ever: CMD24/25
- *   are not in this driver.
+ *   above identification (the eMMC's fast modes are 1.8 V work). No writes
+ *   to the eMMC ever: CMD24 is used only on the SDCC2 card, by sdmmc=6.
  *
  * Why probe only: there is no MMC/SD core in this tree -- no mmc host API,
  * no block layer under it, nothing for a card init (CMD0/CMD8/ACMD41) to
@@ -83,8 +89,9 @@
  * version registers (sdhci.h).
  *
  * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
- * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1 (the eMMC's
- * identification) asks for it, and every failure is said and left there:
+ * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1/2 (the eMMC's
+ * identification, =2 adding the EXT_CSD read) asks for it, and every
+ * failure is said and left there:
  * the boot carries on.
  * At sdmmc=2 a failed command halts the sequence and says so; nothing is
  * reported as identified that was not.
@@ -179,6 +186,10 @@ static vm_offset_t tlmm;
 #define MMC_CMD1_SEND_OP_COND	1	/* MMC_SEND_OP_COND, R3 (include/linux/mmc/mmc.h:32) */
 #define MMC_OCR_SECTOR_MODE	(1u << 30)	/* the (1 << 30) mmc_init_card() adds to its op-cond arg */
 #define MMC_RCA_EMMC		1u	/* card->rca = 1 for MMC (mmc.c, mmc_init_card) */
+#define MMC_CMD8_SEND_EXT_CSD	8	/* MMC_SEND_EXT_CSD, R1+data (include/linux/mmc/mmc.h:39) */
+#define EXT_CSD_REV		192	/* RO (mmc.h:283) */
+#define EXT_CSD_CARD_TYPE	196	/* RO (mmc.h:285) */
+#define EXT_CSD_SEC_CNT	212	/* RO, 4 bytes little-endian (mmc.h:293) */
 #define SD_CMD17_READ_SINGLE	17	/* MMC_READ_SINGLE_BLOCK, R1 (mmc.h:53) */
 #define SD_CMD24_WRITE_SINGLE	24	/* MMC_WRITE_BLOCK, R1 (mmc.h:63) */
 #define SDHCI_BLOCK_SIZE_COUNT	0x04	/* BLOCK_SIZE (low) | BLOCK_COUNT (high) (sdhci.h:30,33) */
@@ -415,22 +426,10 @@ sdhc_halt(vm_offset_t sdhc, const char *what, uint32_t status)
  * on the CMD18 multi-block path, and falls back to per-sector CMD17
  * reads itself, mmc_blk_read_single() :1791). */
 static bool
-sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
+sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf)
 {
-	uint32_t resp[4], status, word, arg;
+	uint32_t resp[4], status, word;
 	unsigned w;
-
-	if (ccs) {
-		if (lba > 0xffffffffull) {
-			return false;
-		}
-		arg = (uint32_t)lba;
-	} else {
-		if (lba > 0xffffffffull / SD_BLOCK_LEN) {
-			return false;
-		}
-		arg = (uint32_t)(lba * SD_BLOCK_LEN);
-	}
 
 	wr(sdhc + SDHCI_BLOCK_SIZE_COUNT,
 	   SDHCI_MAKE_BLKSZ(0, SD_BLOCK_LEN) | (1u << 16));
@@ -443,7 +442,7 @@ sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
 	if (w > 100000) {
 		return false;
 	}
-	if (!sdhc_cmd(sdhc, SD_CMD17_READ_SINGLE, arg,
+	if (!sdhc_cmd(sdhc, opcode, arg,
 		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA,
 		      SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_READ, resp)) {
 		return false;
@@ -479,6 +478,24 @@ sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
 		delay(100);
 	}
 	return false;
+}
+
+/* one sector by CMD17: the argument is the lba (sector-addressed) or
+ * lba*512 (byte-addressed), as sdhc_read_data_block()'s caller forms it */
+static bool
+sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
+{
+	if (ccs) {
+		if (lba > 0xffffffffull) {
+			return false;
+		}
+		return sdhc_read_data_block(sdhc, SD_CMD17_READ_SINGLE, (uint32_t)lba, buf);
+	}
+	if (lba > 0xffffffffull / SD_BLOCK_LEN) {
+		return false;
+	}
+	return sdhc_read_data_block(sdhc, SD_CMD17_READ_SINGLE,
+				    (uint32_t)(lba * SD_BLOCK_LEN), buf);
 }
 
 
@@ -677,6 +694,16 @@ hakios_sdhci_sector_count(void)
 	return sd_state.ready ? sd_state.sectors : 0;
 }
 
+/* total 512-byte sectors on the identified eMMC, 0 when none is (emmc=1/2
+ * has not run to success). Deliberately NOT wired to the dwc3 MSC gadget:
+ * that stays backed by the microSD card; an eMMC-backed MSC would expose
+ * the boot-critical userdata/system areas to a USB host. */
+uint32_t
+hakios_emmc_sector_count(void)
+{
+	return emmc_sectors;
+}
+
 /* say a sector-0 buffer as an MBR: the signature word at 510, then the
  * four 16-byte entries at 446 (boot flag, type at +4, start LBA and
  * sector count little-endian at +8/+12). A type 0xee entry is a GPT
@@ -826,6 +853,12 @@ sdhc_gpt_say(uint8_t *buf)
  * are, because PIO needs no contiguity (SDMA is not programmed -- the
  * ponytail in the header) and 512 bytes is a needless stack guest */
 static uint8_t sd_block0[SD_BLOCK_LEN];
+
+/* the eMMC's winning sector count (SEC_COUNT at emmc=2, else the CSD's)
+ * and its EXT_CSD block: static, as sd_block0 is -- half a KiB on stack
+ * in a kernel thread is not missed, but the precedent is the static. */
+static uint32_t emmc_sectors;
+static uint8_t sd_ext_csd[SD_BLOCK_LEN];
 
 /* the sdmmc=6 write-test's readback landing pad (the pattern stays in
  * sd_block0 while this receives the card's answer) */
@@ -1157,16 +1190,19 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
  * 1 s bound (MMC_OP_COND_PERIOD_US / MMC_OP_COND_TIMEOUT_MS, mmc_ops.c).
  * Capacity is mmc_decode_csd()'s arithmetic (mmc.c: structure 1/2; C_SIZE
  * at [62,12], C_SIZE_MULT at [47,3], capacity (1+C_SIZE) << (MULT+2) in
- * read_blkbits units, block.c's set_capacity shift) -- said as the CSD's,
- * because the SEC_COUNT in EXT_CSD that supersedes it for parts over
- * about 2 GiB (mmc.c mmc_decode_ext_csd) is the deferred read above.
+ * read_blkbits units, block.c's set_capacity shift). At emmc=2 the
+ * EXT_CSD SEC_COUNT supersedes it when nonzero -- mmc_decode_ext_csd()'s
+ * rule for parts over about 2 GiB -- and hakios_emmc_sector_count()
+ * returns the winner.
  * Block length is set only for a byte-addressed part, as on the SD side.
  * No card detect: the part is non-removable (live.dts qcom,nonremovable).
+ * ext_csd (emmc=2) adds the CMD8 read between select and the sector-0
+ * proof; emmc=1 leaves the CSD figure as the accessor's answer.
  * The read API's state is left untouched: sd_state stays the microSD
  * card's, by design -- pointing an MSC at the boot-critical eMMC is a
  * decision for whoever writes that gadget. */
 static void
-sdhci_emmc_init(const struct hakios_board *board)
+sdhci_emmc_init(const struct hakios_board *board, bool ext_csd)
 {
 	vm_offset_t gcc, sdhc;
 	uint32_t size, resp[4], ocr_arg, rocr = 0, sectors = 0, csd_struct, capacity, blkbits;
@@ -1285,10 +1321,39 @@ sdhci_emmc_init(const struct hakios_board *board)
 			return;
 		}
 	}
-	say("emmc: identified: OCR %#x, CSD structure %u, %u sectors (%u MiB) by CSD%s "
-	    "(EXT_CSD SEC_COUNT deferred)\n",
+	emmc_sectors = sectors;
+	say("emmc: identified: OCR %#x, CSD structure %u, %u sectors (%u MiB) by CSD%s\n",
 	    rocr, csd_struct, sectors, sectors >> 11,
 	    sector_mode ? ", sector addressed" : ", byte addressed, block length set to 512");
+
+	/* emmc=2 only: CMD8 SEND_EXT_CSD, arg 0, one 512-byte block --
+	 * mmc_get_ext_csd()'s mmc_send_adtc_data() shape (mmc_ops.c), read
+	 * here right after select as mmc_init_card() reads it (mmc.c).
+	 * SEC_COUNT (212, little-endian) wins when nonzero
+	 * (mmc_decode_ext_csd()); a zero keeps the CSD figure above. */
+	if (ext_csd) {
+		uint32_t sec_count = 0;
+
+		if (!sdhc_read_data_block(sdhc, MMC_CMD8_SEND_EXT_CSD, 0, sd_ext_csd)) {
+			sdhc_halt(sdhc, "CMD8 (EXT_CSD) data phase failed",
+				  rd(sdhc + SDHCI_INT_STATUS));
+			emmc_sectors = 0;
+			return;
+		}
+		sec_count = (uint32_t)sd_ext_csd[EXT_CSD_SEC_CNT] |
+			    ((uint32_t)sd_ext_csd[EXT_CSD_SEC_CNT + 1] << 8) |
+			    ((uint32_t)sd_ext_csd[EXT_CSD_SEC_CNT + 2] << 16) |
+			    ((uint32_t)sd_ext_csd[EXT_CSD_SEC_CNT + 3] << 24);
+		say("emmc: ext_csd rev %u cardtype %#x sectors %u (csd %u)%s\n",
+		    sd_ext_csd[EXT_CSD_REV], sd_ext_csd[EXT_CSD_CARD_TYPE],
+		    sec_count != 0 ? sec_count : sectors, sectors,
+		    sec_count != 0 && sec_count != sectors ? " MISMATCH: SEC_COUNT wins" : "");
+		if (sec_count != 0) {
+			emmc_sectors = sec_count;
+		}
+	} else {
+		say("emmc: ext_csd not read (emmc=2 adds it): CSD capacity stands\n");
+	}
 
 	/* the read-only proof: sector 0 once, by the same PIO read the SD side
 	 * uses. Said as it comes back -- a stock eMMC's is a GPT protective
@@ -1320,15 +1385,16 @@ hakios_sdhci_init(void)
 	vm_offset_t gcc, sdhc;
 	uint32_t size, version;
 
-	/* emmc=1 first: it describes a different host (SDCC1, the eMMC) and
-	 * leaves the sdmmc state alone, so the two never share a run. */
+	/* emmc=1/2 first: it describes a different host (SDCC1, the eMMC) and
+	 * leaves the sdmmc state alone, so the two never share a run. =2 adds
+	 * the EXT_CSD read (and with it the SEC_COUNT capacity). */
 	if (PE_parse_boot_argn("emmc", &asked_emmc, sizeof(asked_emmc)) && asked_emmc != 0) {
 		board = hakios_board();
 		if (board == NULL || board->sdhci.sdhc1 == 0) {
 			say("emmc: disabled: the SoC file does not say where the SDCC1 host is (sdhci { } sdhc1)\n");
 			return;
 		}
-		sdhci_emmc_init(board);
+		sdhci_emmc_init(board, asked_emmc >= 2);
 		return;
 	}
 	if (!PE_parse_boot_argn("sdmmc", &asked, sizeof(asked)) || asked == 0) {

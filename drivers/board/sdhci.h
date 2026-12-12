@@ -14,5 +14,11 @@
 int hakios_sdhci_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf);
 int hakios_sdhci_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf);
 uint32_t hakios_sdhci_sector_count(void);
+/* the eMMC's 512-byte sectors, 0 when unidentified (emmc=1/2 has not run
+ * to success): SEC_COUNT from EXT_CSD when read (emmc=2), else the CSD's.
+ * Read-only identification only -- nothing wires this to the dwc3 MSC
+ * gadget (that stays the microSD card's, hakios_sdhci_sector_count()):
+ * eMMC-as-MSC would expose the boot-critical userdata/system areas. */
+uint32_t hakios_emmc_sector_count(void);
 
 #endif /* HAKIOS_SDHCI_H */
