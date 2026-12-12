@@ -59,6 +59,11 @@
  *           fail-soft: a refused or unanswered command is a token, the activation
  *           stands (no rollback of discovery/activation, as nfc_deactivate's
  *           ending is a token, never a failure of the round).
+ *           RF_DEACTIVATE notifications (61 06: type + reason) arriving in
+ *           the drain are parsed beside FIELD_INFO: token, the active
+ *           connection forgotten (mainline ntf handler ends the data
+ *           exchange and leaves poll-active for every type), frame still
+ *           queued whole -- the drain then ends and ven powers off.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -732,6 +737,23 @@ nfc_field(const uint8_t *frame, int length)
 	return true;
 }
 
+/* An RF_DEACTIVATE notification (61 06): two octets, deactivation type + reason (spec
+ * DeactivationType/DeactivationReason; mainline nci.h:159-162 types, :528-531 the
+ * {type,reason} ntf). Mainline handler (ntf.c:915) completes any data exchange
+ * with -EIO and moves out of poll-active for every type, so the connection is dead
+ * here too: clear active_valid -- the drain loop ends, the caller powers ven off,
+ * the same ending the last close takes. The frame is still queued whole. */
+static bool
+nfc_deact_ntf(const uint8_t *frame, int length)
+{
+	if (length < 5 || (frame[0] & 0xe0) != 0x60 || frame[1] != 0x06 || frame[2] < 2 || length < 3 + (int)frame[2]) {
+		return false;
+	}
+	say("nfc: deactivate %u reason %u: active connection gone\n", frame[3], frame[4]);
+	active_valid = false;
+	return true;
+}
+
 /* An RF_INTF_ACTIVATED notification (61 05): the conn id is the header's low nibble (mainline
  * creates the RF conn at the static id 0 on the select response, rsp.c:240; the nibble is read
  * regardless), intf/protocol/tech/max-packet/credits the first payload bytes (nci.h
@@ -1000,6 +1022,7 @@ nfc_drain(unsigned slave)
 				break;
 			}
 			nfc_field(frame, got);
+			nfc_deact_ntf(frame, got);
 			ring_put(frame, (unsigned)got);
 			batch++;
 			if (ring_head - ring_tail >= NFC_RING_FRAMES) {
