@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -79,10 +79,20 @@
 		flip-region = <0x1700000>;
 	};
 
+	// Temperature sensors (soc.dtsi thermal { tsens = <0x0c263000 0x0c265000>; }):
+	// presence of this section makes tools/boards.py emit .thermal.tsens[] into
+	// board_table.h; without it tsens[0]==0 and hakios_thermal_init() returns
+	// silently (hw.thermal.hottest stays -2730). Empty = look-only (thermal=1
+	// default): reads TSENS MMIO status words, logs tl:/hottest, writes nothing.
+	// TODO before thermal=2: soc.dtsi needs cpufreq { } and floor-mhz per group.
+	thermal {
+	};
+
 	// Our UEFI's GOP framebuffer (sec_log: FrameBufferBase:0x9C000000). The loader tells boards apart by it.
 	loader {
 		fb-base = <0x9C000000>;
 		log-other-cpu; // keep notes + live kernel log in the log partition while the kernel runs on another core
+		uefi-charger;	// loader reads battery via Qualcomm charger protocols -> battery_shared_pa=
 	};
 
 	// The audio DSP, for the feature "adsp": its reserved memory is from the tree; the directory with
