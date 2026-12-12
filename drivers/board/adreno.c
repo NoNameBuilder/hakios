@@ -2099,6 +2099,17 @@ struct hfi_perf_table {
 		uint32_t vote, khz;
 	} gmu[4];
 };
+/* GEN1 (legacy) fw speaks the v1 perf table: two-word levels (vote, freq) -- vendor
+ * kgsl_hfi.h opp_desc + hfi_send_dcvstbl_v1 (HFI major < 2); mainline a6xx_hfi_start_v1. */
+struct hfi_perf_table_v1 {
+	uint32_t header, gpu_levels, gmu_levels;
+	struct {
+		uint32_t vote, khz;
+	} gpu[16];
+	struct {
+		uint32_t vote, khz;
+	} gmu[4];
+};
 struct hfi_bw_table {
 	uint32_t header, levels, cnoc_commands, ddr_commands, cnoc_wait, ddr_wait;
 	uint32_t cnoc_address[6], cnoc_data[2][6], ddr_address[8], ddr_data[16][8];
@@ -2328,6 +2339,7 @@ step_core_power(void)
 {
 	const struct adreno_speed *speeds;
 	static struct hfi_perf_table perf;
+	static struct hfi_perf_table_v1 perf_v1;
 	static struct hfi_bw_table bw;
 	uint32_t core_start[2] = { 0, 0 }, start[1] = { 0 }, vote[4] = { 0, 1, 3, HFI_NO_INDEX }, granted = 0, speed = 0;
 	uint16_t gfx[16], cx[16], mx[16];
@@ -2367,6 +2379,17 @@ step_core_power(void)
 		printf(" %#x", perf.gpu[i].vote);
 	}
 	printf(", GMU %#x %#x\n", perf.gmu[0].vote, perf.gmu[1].vote);
+
+	perf_v1.gpu_levels = perf.gpu_levels;
+	perf_v1.gmu_levels = perf.gmu_levels;
+	for (unsigned i = 0; i < perf.gpu_levels; i++) {
+		perf_v1.gpu[i].vote = perf.gpu[i].vote;
+		perf_v1.gpu[i].khz = perf.gpu[i].khz;
+	}
+	for (unsigned i = 0; i < perf.gmu_levels; i++) {
+		perf_v1.gmu[i].vote = perf.gmu[i].vote;
+		perf_v1.gmu[i].khz = perf.gmu[i].khz;
+	}
 
 	bw.levels = 1;
 	bw.ddr_commands = 3;
@@ -2429,7 +2452,8 @@ step_core_power(void)
 
 	announce("send the GMU its tables (speeds and supply levels, bus votes), \"start\", and the speed wanted; "
 	    "from here on it casts votes in RPMh by itself");
-	if (!hfi_send("the table of speeds", HFI_PERF_TABLE, &perf.header, sizeof(perf) / 4) ||
+	if (!hfi_send("the table of speeds", HFI_PERF_TABLE, gmu_legacy() ? &perf_v1.header : &perf.header,
+	    gmu_legacy() ? sizeof(perf_v1) / 4 : sizeof(perf) / 4) ||
 	    !hfi_send("the table of bus votes", HFI_BW_TABLE, &bw.header, sizeof(bw) / 4) ||
 	    !hfi_send("\"start the core firmware\"", HFI_CORE_FW_START, core_start, 2) ||
 	    !hfi_send("the speed wanted", HFI_GX_BW_PERF_VOTE, vote, 4)) {
