@@ -2741,6 +2741,7 @@ smmu_down(void)
 #define CCI_I2C_Mm_READ_BUF_LEVEL(m)  (0x11c + 0x100 * (m))
 #define CCI_I2C_Mm_Qn_EXEC_WORD_CNT(m, n) (0x300 + 0x200 * (m) + 0x100 * (n))
 #define CCI_I2C_Mm_Qn_CUR_WORD_CNT(m, n)  (0x304 + 0x200 * (m) + 0x100 * (n))
+#define CCI_I2C_Mm_Qn_REPORT_STATUS(m, n) (0x30c + 0x200 * (m) + 0x100 * (n))
 #define CCI_I2C_Mm_Qn_LOAD_DATA(m, n)     (0x310 + 0x200 * (m) + 0x100 * (n))
 #define CCI_IRQ_GLOBAL_CLEAR_CMD      0xc00
 #define CCI_IRQ_MASK_0                0xc04
@@ -3352,7 +3353,8 @@ cci_transfer(uint8_t address, const uint8_t *out, unsigned out_count, uint8_t *i
 	what = r == -1 ? "timed out" : r == -2 ? "found a full queue" : r == -3 ? "read the wrong number of words" :
 	    irq & nack ? "not acknowledged" : "met an engine error";
 	if (!cci_warned) {
-		say("camera: cci transfer: master %u slave %#x %s (irq %#x)\n", m, address, what, irq);
+		say("camera: cci transfer: master %u slave %#x %s (irq %#x report %#x %#x)\n", m, address, what, irq,
+		    rd(cci + CCI_I2C_Mm_Qn_REPORT_STATUS(m, 0)), rd(cci + CCI_I2C_Mm_Qn_REPORT_STATUS(m, 1)));
 		cci_warned = true;
 	}
 	return 0;
