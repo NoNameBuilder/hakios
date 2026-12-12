@@ -2719,6 +2719,57 @@ step_core_power(void)
 	return !space_faulted(&gmu_space);
 }
 
+/*
+ * Runtime perf re-vote: the boot step-17 sequence (above) with a new index, nothing else -- mainline's
+ * a6xx_gmu_set_freq (a6xx_gmu.c:108-165) is the same write at runtime: legacy ack/perf-setting/
+ * bw-invalid/OOB, non-legacy one GX_BW_PERF_VOTE; BW stays invalid (firmware decides: DCVS_BW_INVALID
+ * legacy, HFI_NO_INDEX in the vote), so no per-level BW is needed or invented. Bounds mirror the boot
+ * clamp (adreno_speed: 1 <= speed < gpu_levels, else the profile default). core_khz moves only on
+ * success (boot sets it before the vote, but a boot failure stops the steps anyway; here the old
+ * speed must survive a refused re-vote).
+ * ponytail: no caller -- the ceiling is this entry alone; a policy caller (thermal step to level
+ * mapping) lands when that table is sourced on the device (loop-10), not before.
+ */
+bool
+hakios_gpu_setperf(uint32_t level)
+{
+	uint32_t vote[4] = { 0, 1, 3, HFI_NO_INDEX }, granted = 0, dcvs_ret;
+
+	if (gpu_profile == NULL || !core_is_on) {
+		printf("gpu: setperf %u: refused (no profile or core off)\n", level);
+		return false;
+	}
+	if (level < 1 || level >= gpu_profile->speed_count) {
+		level = gpu_profile->default_speed;	/* (the boot clamp: out of table = the default speed) */
+	}
+	vote[2] = level;
+	if (gmu_legacy()) {
+		put(&gmu, "dcvs_ack_option", GMU_DCVS_ACK_OPTION, DCVS_ACK_NONBLOCK);
+		put(&gmu, "dcvs_perf_setting", GMU_DCVS_PERF_SETTING, (DCVS_CLKSET_ATLEAST << 28) | vote[2]);
+		put(&gmu, "dcvs_bw_setting", GMU_DCVS_BW_SETTING, DCVS_BW_INVALID);
+		put(&gmu, "host2gmu_intr_set", GMU_HOST2GMU_INTR_SET, 1u << 23);	/* GPU_DCVS set */
+		for (int i = 0; i < 5000 && !(granted & (1u << 31)); i++) {
+			sleep_us(100);
+			granted = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+		}
+		put(&gmu, "gmu2host_intr_clr", GMU_GMU2HOST_INTR_CLR, 1u << 31);	/* GPU_DCVS ack */
+		dcvs_ret = get(&gmu, "dcvs_return", GMU_DCVS_RETURN);
+		put(&gmu, "host2gmu_intr_set", GMU_HOST2GMU_INTR_SET, 1u << 31);	/* GPU_DCVS clear (vendor reads RETURN before clear) */
+		printf("gpu: setperf %u: dcvs perf %u (%u kHz, level %u), readback %#x\n", level, vote[2],
+		    gpu_profile->speeds[level].khz, gpu_profile->speeds[level].level, dcvs_ret);
+		if (!(granted & (1u << 31)) || dcvs_ret != 0) {
+			printf("gpu: setperf %u: the GMU does not take the dcvs perf setting (gmu2host_intr_info %#x, dcvs_return %#x)\n",
+			    level, granted, dcvs_ret);
+			return false;
+		}
+	} else if (!hfi_send("the speed wanted", HFI_GX_BW_PERF_VOTE, vote, 4)) {
+		printf("gpu: setperf %u: the GMU does not take the gx bw perf vote\n", level);
+		return false;
+	}
+	core_khz = gpu_profile->speeds[level].khz;
+	return true;
+}
+
 /* ---- step 18: the 3D core's memory and its microcode -------------------------------------------------------- */
 
 /*
