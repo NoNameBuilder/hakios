@@ -11,6 +11,7 @@
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
 #include <sys/board/bt.h>
 #include <sys/board/input.h>
 #include <sys/errno.h>
@@ -730,10 +731,10 @@ download(const char *name)
 
 /* The patch, then the configuration, then HCI_Reset, after which the controller runs what it was given.
  * ponytail: the NVM goes as the phone's file has it (board/bt_qca.h: its baud/sleep tags are not this
- * UART's to rewrite), so the loader's synthetic /chosen mac-address-bluetooth0 is not written into it;
- * bt_wcn6750.c's darwin_address() + bt_qca_nvm_fit() is the pattern if Darwin ever needs the
- * controller to present that address. The QCA download (bt_qca.h) is the same for a WCN3990 as for
- * the controllers this driver already serves; the file names are bluetooth { } rampatch/nvm. */
+ * UART's to rewrite); the loader's address is set afterwards with the EDL_NVM_ACCESS tag-2 command
+ * (set_bdaddr below: mainline btqca.c qca_set_bdaddr_rome), which needs no NVM rewrite. The QCA download
+ * (bt_qca.h) is the same for a WCN3990 as for the controllers this driver already serves; the file
+ * names are bluetooth { } rampatch/nvm. */
 static bool
 firmware(void)
 {
@@ -744,6 +745,60 @@ firmware(void)
 	}
 	hakios_say("bt-uart: sending HCI_Reset after the firmware\n");
 	return transmit(reset, sizeof(reset)) && wait_event(false);
+}
+
+/* The loader's address for the controller: /chosen mac-address-bluetooth0 (board/bt_wcn6750.c's
+ * darwin_address: the same channel run.c writes the Wi-Fi address by), when named and nonzero. */
+static bool
+darwin_address(uint8_t address[6])
+{
+	DTEntry chosen;
+	const void *value;
+	unsigned int size;
+
+	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "mac-address-bluetooth0", &value, &size) != kSuccess || size < 6) {
+		return false;
+	}
+	memcpy(address, value, 6);
+	return (address[0] | address[1] | address[2] | address[3] | address[4] | address[5]) != 0;
+}
+
+/* Write BD_ADDR (EDL_NVM_ACCESS 0xfc0b, tag 2: mainline btqca.c qca_set_bdaddr_rome), least significant
+ * byte first as the NVM's tag 2 holds it. No address named, or no answer: the controller keeps its own. */
+static void
+set_bdaddr(void)
+{
+	uint8_t address[6], command[12];
+	uint8_t event[258];
+	uint64_t deadline = now_us() + 2000000;
+
+	if (!darwin_address(address)) {
+		hakios_say("bt-uart: no /chosen mac-address-bluetooth0: the controller keeps its own address\n");
+		return;
+	}
+	command[0] = 1; command[1] = 0x0b; command[2] = 0xfc; command[3] = 8;
+	command[4] = 0x01; command[5] = 0x02; command[6] = 0x06;
+	for (unsigned i = 0; i < 6; i++) {
+		command[7 + i] = address[5 - i];
+	}
+	if (!transmit(command, sizeof(command))) {
+		hakios_say("bt-uart: BD_ADDR write not sent: the controller keeps its own address\n");
+		return;
+	}
+	for (unsigned n = 0; n < 16; n++) {
+		int length = receive_event(event, deadline, false);
+
+		if (length <= 0) {
+			break;
+		}
+		if (length >= 4 && event[1] == 0xff && event[3] == 0x0b) {
+			hakios_say("bt-uart: BD_ADDR %02x:%02x:%02x:%02x:%02x:%02x from /chosen mac-address-bluetooth0\n",
+			    address[0], address[1], address[2], address[3], address[4], address[5]);
+			return;
+		}
+	}
+	hakios_say("bt-uart: BD_ADDR write not answered: the controller keeps its own address\n");
 }
 
 /* Shared rollback: locks and sleeping are bypassed only at loader return. */
@@ -961,6 +1016,7 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 		    " (bluetooth { } names none: the controller runs its ROM)" : " (bt_fw=0)");
 	}
 	if (mode == 2) {
+		set_bdaddr();
 		int error = board_bt_start(&qualcomm_uart);
 
 		if (error != 0) {
