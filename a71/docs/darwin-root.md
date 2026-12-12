@@ -251,6 +251,28 @@ ufs=2 root_apfs=ufs_darwin -v
   a device name under `/dev/`, not an IOMedia. The `disk0` IOMedia the kernel also publishes
   for `darwin` is for MobileGestalt's disk capacity, not the root mount.
 
+No APFS volume publish stands between this path and the root. `flash_root` calls
+`mount("apfs", "/flash", MNT_RDONLY, devpath)` directly (`hakios/init/init.c:217`); the native
+APFS VFS (`hakios/fs/apfs/apfs_vfsops.c`) resolves that device path itself, and
+`apfs_mount_common`'s success path sets only statfs/fsprivate -- it publishes no IOService.
+The kernel's loader-ramdisk root is the same code by another door: `apfs_mountroot` calls
+`apfs_mount_common` on the md0 vnode. The one IOService storage object the kernel does publish
+is BoardMedia's bare whole-disk `IOMedia` named `disk0` (`hakios/drivers/iokit/BoardMedia.cpp`),
+for MobileGestalt's capacity reading; no `AppleAPFSVolume` or container object exists, and
+nothing in this tree matches that class. Stock `mount_apfs`, spawned by Apple's launchd for
+the Data volume, does match `AppleAPFSVolume` -- and on the phone it stalls in that match
+(after dyld init, no `mount(2)`; `tmp/mount83/report.md`), because the class is never created.
+A draft shim that publishes a bare `AppleAPFSVolume` IOService from `apfs_mount_common`
+exists in `tmp/apfsstall/`; it is not landed and is not needed for the root: its BSD names
+(`diskN`) are not `/dev` nodes here (the nodes are `ufs_darwin`/`ufs_darwin_var`), and stock
+`mount_apfs` may demand a real block-storage provider, in which case the shim fails fast
+instead of mounting. The Data volume's deterministic path is stage0's own native mount,
+which bypasses IOKit matching entirely -- and its blockers are not publish-shaped:
+`var_apfs=1|format` plus `ufs_write=1` on the cmdline (no generator emits the `var_apfs`
+token yet), and `/etc/var-apfs.tmpl` in the live root for a fresh var slice (the cand-S
+flash root and the ramdisk images do not carry it; `tools/apfs/mkvarapfs.py` makes it
+host-side). Until those land, `/private/var` falls back to ramfs.
+
 Both build pieces for this path now exist on the host (2026-12-08, not yet run on the phone):
 
 1. The payload ramdisk is a Boot volume whose `/sbin/launchd` is `stage0`, with the small image
