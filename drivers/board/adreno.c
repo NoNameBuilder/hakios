@@ -2426,6 +2426,7 @@ step_core_power(void)
 	unsigned gfx_levels, cx_levels, mx_levels;
 
 	if (gpu_profile == NULL) {
+		printf("adreno: %u: no GPU profile: step 17 cannot run\n", step);
 		return false;           /* (the driver does not start without one: hakios_adreno_init) */
 	}
 	speeds = gpu_profile->speeds;
@@ -2875,6 +2876,7 @@ step_zap_load(void)
 		return false;
 	}
 	if (gpu_profile == NULL || zap_memory_size() < 0x1000 || (zap_memory() & 0xfff) != 0) {
+		printf("adreno: %u: no usable zap place from the board: not loading\n", step);
 		return false; /* fail closed: no board zap place, no SCM, no write */
 	}
 	announce("ask TrustZone to give up a zap shader that a kernel before this one may have left");
