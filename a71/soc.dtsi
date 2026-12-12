@@ -59,7 +59,7 @@
 	// harvested read-only (stock reg <0xc3f000c 0x8>, live.dts:3053-3057, is an 8-byte locator, NOT
 	// the blob -- le32 base @+0, le32 size @+4 there; accept only if bytes db 30 03 0c verify at
 	// base+4; never put <0xc3f000c>/<0x8> here). While cmd-db == 0, boards/regulator.c answers the
-		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00 0x50000 0x5003c 0x5000c>;   // paired, in order
+	// names below from fallback-names/fallback-addrs instead (paired, in order); a harvested blob
 	// base wins over them. The addresses are this board's, from its TWRP cmd-db debugfs dump
 	// (tmp/cmddb_dump_twrp.txt, sha256 a41b1b5a...; all five slave bits [19:16] == 4): a wrong one
 	// votes the wrong RPMh slot with no magic check to catch it, so re-harvest after any firmware
@@ -70,7 +70,17 @@
 		rsc = <0x18220000>;         // apps_rsc drv-id 2, reg[0]
 		tcs-offset = <0xd00>;       // reg[1] 0x18220d00 - rsc
 		fallback-names = "rfclka1", "ldoa9", "ldoc1", "ldoc2", "ldoc10", "MC0", "SH0", "ACV";
-		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00>;   // paired with fallback-names, in order
+		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00 0x50000 0x5003c 0x5000c>;   // paired with fallback-names, in order
+	};
+
+	// CPU freq: OSM (live.dts qcom,clk-cpu-osm-sdmmagpie: osm_l3 0x18321000 excluded,
+	// osm_pwrcl 0x18323000 / osm_perfcl 0x18325800, 0x1400 each; cpu0-5 pwrcl, cpu6-7 perfcl).
+	cpufreq {
+		block = "osm";                  // OSM layout: table +0x110 row 32B, perf_state +0x920, LMh limit +0x704 mask 0x3ff
+		epss = <0x18323000>;            // osm_pwrcl_base, group 0 (6 silver cores); == domains[0]
+		epss-domain-size = <0x1400>;    // stock reg size per domain; >= 0x924 OSM extent
+		domains = <0x18323000 0x18325800>; // step 0x2800 != size 0x1400, explicit list required
+		domain-cores = <6 2>;           // 6 silver + 2 gold; sum 8 = platform cores
 	};
 
 	// Temperature, for a board's thermal { }.
