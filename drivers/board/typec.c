@@ -148,12 +148,15 @@ find_channel(uint16_t id)
  * The CC state the status registers decode to, as qcom_pmic_typec_port.c's get_cc does
  * (:392-441): nothing attached is open/open; in source mode the SRC_STATUS detects name the
  * active pin's termination, in sink mode the SNK_STATUS Rp; MISC_STATUS's orientation bit
- * says which pin is the active one (set: CC2).
+ * says which pin is the active one (set: CC2). The token line after it is that decode in
+ * one line: cc is the active pin's termination, orient the raw MISC_STATUS bit 1,
+ * vbus MISC_STATUS bit 5, role MISC_STATUS bit 6 (set: source). Unsourced bits
+ * (legacy, u-usb, type/subtype) stay rawhex in the dump above.
  */
 static void
 show_cc(uint8_t misc, uint8_t snk, uint8_t src)
 {
-	int cc1 = CC_OPEN, cc2 = CC_OPEN;
+	int cc1 = CC_OPEN, cc2 = CC_OPEN, term = CC_OPEN;
 	bool attached = (misc & MISC_CC_ATTACHED) != 0;
 	bool on_cc2 = (misc & MISC_CC_ORIENTATION) != 0;
 
@@ -185,6 +188,7 @@ show_cc(uint8_t misc, uint8_t snk, uint8_t src)
 		} else {
 			active = CC_RP_DEF;	/* mainline's default (:434-436) */
 		}
+		term = active;
 		if (on_cc2) {
 			cc2 = active;
 			cc1 = other;
@@ -198,6 +202,9 @@ show_cc(uint8_t misc, uint8_t snk, uint8_t src)
 	    on_cc2 ? "cc2" : "cc1", (misc & MISC_SNK_SRC_MODE) ? "source" : "sink",
 	    (misc & MISC_VBUS_DETECT) ? "present" : "absent",
 	    (misc & MISC_VBUS_ERROR) ? ", vbus error" : "");
+	say("typec: cc %s orient %u vbus %s role %s\n", cc_names[term], on_cc2 ? 1u : 0u,
+	    (misc & MISC_VBUS_DETECT) ? "on" : "off",
+	    (misc & MISC_SNK_SRC_MODE) ? "src" : "snk");
 }
 
 void
