@@ -69,7 +69,7 @@ volume = "A71ENTRY"
 size_mib = 128
 loader = "firmware"
 title = "Galaxy A71 iPadOS 17"
-kernel_args = ["serial=3", "a71-earlylog=1", "smp=1", "armcpu-spi-ipi=1", "lite=1", "disable-watchdogd=1"]
+kernel_args = ["serial=3", "a71-earlylog=1", "smp=1", "armcpu-spi-ipi=1", "lite=1", "disable-watchdogd=1", "battery=1"]
 # No boot countdown: the menu waits for a key press (Menu.c treats a
 # negative timeout with input present as "wait forever") instead of
 # auto-booting the default entry after a few seconds.
