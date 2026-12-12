@@ -41,7 +41,7 @@
  *   register the card with; the 400 kHz clock is only ever raised less,
  *   never to a data rate, until then.
  *
- * emmc=1/2   the SDCC1 host's eMMC, identification only and read-only: the
+ * emmc=1/2/3 the SDCC1 host's eMMC, identification only and read-only: the
  *            GCC SDCC1 clocks on at the 400 kHz identification rate, host
  *            reset, power on, then CMD0/CMD1 (sector mode)/CMD2/CMD3
  *            (RCA 1)/CMD9/CMD7(/CMD16) as mmc_attach_mmc()/mmc_init_card()
@@ -59,6 +59,13 @@
  *            the winning figure; it is NOT wired to the MSC gadget (that
  *            stays the microSD card's: eMMC-as-MSC would expose the
  *            boot-critical userdata/system areas to a host).
+ *            At emmc=3, after the sector-0 proof, a protective 0xee MBR
+ *            entry leads into the same GPT say sdmmc=5 uses, over the
+ *            eMMC reader: LBA 1's header (EFI PART, header CRC) and the
+ *            entries table streamed sector by sector (up to eight
+ *            present entries said; the entries CRC is checked when the
+ *            whole table fits the 64 KiB cap, else said unchecked).
+ *            Read-only, as everywhere here.
  *   ponytail: HS200/HS400 speeds, bus width and tuning wait for a consumer
  *   above identification (the eMMC's fast modes are 1.8 V work). No writes
  *   to the eMMC ever: CMD24 is used only on the SDCC2 card, by sdmmc=6.
@@ -89,8 +96,9 @@
  * version registers (sdhci.h).
  *
  * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
- * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1/2 (the eMMC's
- * identification, =2 adding the EXT_CSD read) asks for it, and every
+ * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1/2/3 (the
+ * eMMC's identification, =2 adding the EXT_CSD read, =3 the GPT parse)
+ * asks for it, and every
  * failure is said and left there:
  * the boot carries on.
  * At sdmmc=2 a failed command halts the sequence and says so; nothing is
@@ -752,30 +760,51 @@ sd_le64(const uint8_t *p)
 	return (uint64_t)sd_le32(p) | ((uint64_t)sd_le32(p + 4) << 32);
 }
 
-/* sdmmc=5: say LBA 1 as a GPT header and the first entries sector's
- * first four present entries. Offsets are the UEFI GPT ones, as the
+/* a GPT parse over a one-sector reader: the SD card's API (sdmmc=5) and
+ * the eMMC's PIO helper (emmc=3) both land one sector in the caller's
+ * buffer, so the parse core is shared and only the reader, the say-tag,
+ * how much of the entries table is walked and the entries-CRC cap differ.
+ * tag is the say prefix ("sdmmc" / "emmc"); span walks the entries table
+ * sector by sector (the SD legacy reads the one sector it holds and says
+ * the rest unchecked, tokens unchanged); max_sectors (0 = the reader
+ * bounds-checks itself, as the SD API does) refuses an entries table
+ * past the disk before any read. Offsets are the UEFI GPT ones, as the
  * UFS driver's own GPT check reads them (drivers/board/ufs.c:1725-1745:
  * entries LBA at +72, count at +80, entry size at +84, header size at
  * +12, CRC field at +16 zeroed before crc32(0, h, header_size) -- the
- * same computation here, over the one 512-byte sector this driver
- * holds; ufs's 92..4096 guard becomes 92..512). The entries CRC is
- * checked only when the whole table (count * entry size, from the
- * untrusted header) fits that same one sector -- the usual 128 x 128
- * table does not, and is said unchecked rather than half-summed.
- * buf (the caller's sector buffer) is reused for LBA 1 and then the
- * entries sector; sector 0's MBR has already been said by the caller.
- * False only when a read failed (the API already halted and said).
- * ponytail: one entries sector and four entries -- enough to prove the
- * parse; a table walk belongs with a partition layer. */
+ * same computation here, over the one 512-byte sector held; ufs's
+ * 92..4096 guard becomes 92..512). The entries CRC sums the whole table
+ * when it fits the caller's cap (one sector on the SD legacy; 64 KiB,
+ * streamed per sector with crc32 chained -- libkern's crc32 is zlib's,
+ * chained by seed -- on the eMMC), and is said unchecked rather than
+ * half-summed past it. Entries are printed present-only (a zero type
+ * GUID is an unused slot): the first max_print entries examined on the
+ * legacy path, the first max_print present on the spanning path, whose
+ * scan is capped at the same 128 sectors the CRC cap admits.
+ * ponytail: an entry straddling a sector boundary is said and skipped
+ * (entry sizes dividing 512, the stock 128, never straddle); a table
+ * walk to a partition layer waits for a consumer. False only when a
+ * read failed (the reader already said why, on the SD side). */
+typedef bool (*sd_sector_read_fn)(void *ctx, uint64_t lba, uint8_t *buf);
+
 static bool
-sdhc_gpt_say(uint8_t *buf)
+sd_api_sector_read(void *ctx, uint64_t lba, uint8_t *buf)
+{
+	(void)ctx;
+	return hakios_sdhci_read_sectors(lba, 1, buf) == 0;
+}
+
+static bool
+sdhc_gpt_say_core(uint8_t *buf, sd_sector_read_fn rd, void *ctx,
+		  const char *tag, unsigned max_print, bool span,
+		  uint64_t crc_cap, uint32_t max_sectors)
 {
 	static const char part_sig[] = "EFI PART";
-	uint64_t entries_lba, my_lba;
+	uint64_t entries_lba, my_lba, table_bytes, table_sectors;
 	uint32_t revision, header_size, n_entries, entry_size, want_crc, entries_crc;
 	unsigned i;
 
-	if (hakios_sdhci_read_sectors(1, 1, buf) != 0) {
+	if (!rd(ctx, 1, buf)) {
 		return false;
 	}
 	for (i = 0; i < 8; i++) {
@@ -784,7 +813,7 @@ sdhc_gpt_say(uint8_t *buf)
 		}
 	}
 	if (i != 8) {
-		say("sdmmc: gpt: no EFI PART signature at LBA 1: not a GPT header\n");
+		say("%s: gpt: no EFI PART signature at LBA 1: not a GPT header\n", tag);
 		return true;
 	}
 	revision = sd_le32(buf + 8);
@@ -795,58 +824,145 @@ sdhc_gpt_say(uint8_t *buf)
 	n_entries = sd_le32(buf + 80);
 	entry_size = sd_le32(buf + 84);
 	entries_crc = sd_le32(buf + 88);
-	say("sdmmc: gpt: EFI PART rev %#x header-size %u my-lba %llu\n",
-	    revision, header_size, my_lba);
-	say("sdmmc: gpt: entries-lba %llu total-entries %u entry-size %u\n",
-	    entries_lba, n_entries, entry_size);
+	say("%s: gpt: EFI PART rev %#x header-size %u my-lba %llu\n",
+	    tag, revision, header_size, my_lba);
+	say("%s: gpt: entries-lba %llu total-entries %u entry-size %u\n",
+	    tag, entries_lba, n_entries, entry_size);
 	buf[16] = buf[17] = buf[18] = buf[19] = 0;	/* the CRC field sums as zero (ufs.c) */
 	if (header_size >= 92 && header_size <= SD_BLOCK_LEN) {
 		uint32_t got = crc32(0, buf, header_size);
 
-		say("sdmmc: gpt header crc %s (%#x)\n", got == want_crc ? "right" : "WRONG", got);
+		say("%s: gpt header crc %s (%#x)\n", tag,
+		    got == want_crc ? "right" : "WRONG", got);
 	} else {
-		say("sdmmc: gpt header crc unchecked (header size %u outside one sector)\n",
-		    header_size);
+		say("%s: gpt header crc unchecked (header size %u outside one sector)\n",
+		    tag, header_size);
 	}
 	if (entry_size < 56) {
-		say("sdmmc: gpt: entry size %u smaller than an entry's fixed fields: entries not parsed\n",
-		    entry_size);
+		say("%s: gpt: entry size %u smaller than an entry's fixed fields: entries not parsed\n",
+		    tag, entry_size);
 		return true;
 	}
-	if (hakios_sdhci_read_sectors(entries_lba, 1, buf) != 0) {
-		return false;
+	table_bytes = (uint64_t)n_entries * entry_size;
+	table_sectors = (table_bytes + SD_BLOCK_LEN - 1) / SD_BLOCK_LEN;
+	if (max_sectors != 0 &&
+	    (entries_lba >= max_sectors ||
+	     entries_lba + table_sectors > max_sectors)) {
+		say("%s: gpt: entries at %llu (%llu bytes) past the %u sectors: not read\n",
+		    tag, entries_lba, table_bytes, max_sectors);
+		return true;
 	}
-	if ((uint64_t)n_entries * entry_size <= SD_BLOCK_LEN) {
-		uint32_t got = crc32(0, buf, (size_t)((uint64_t)n_entries * entry_size));
+	if (table_bytes <= crc_cap) {
+		uint32_t got = 0;
+		uint64_t left = table_bytes, lba = entries_lba;
 
-		say("sdmmc: gpt entries crc %s (%#x, %llu bytes in one sector)\n",
-		    got == entries_crc ? "right" : "WRONG", got,
-		    (uint64_t)n_entries * entry_size);
-	} else {
-		say("sdmmc: gpt entries crc unchecked (table %llu bytes > one sector)\n",
-		    (uint64_t)n_entries * entry_size);
-	}
-	for (i = 0; i < 4 && i < n_entries; i++) {
-		const uint8_t *e = buf + (uint64_t)i * entry_size;
-		bool present = false;
+		while (left != 0) {
+			size_t chunk = left > SD_BLOCK_LEN ? SD_BLOCK_LEN : (size_t)left;
 
-		if ((uint64_t)i * entry_size + 56 > SD_BLOCK_LEN) {
-			say("sdmmc: gpt: entry %u starts past the one sector read\n", i + 1);
-			break;
+			if (!rd(ctx, lba++, buf)) {
+				return false;
+			}
+			got = crc32(got, buf, chunk);
+			left -= chunk;
 		}
-		for (unsigned b = 0; b < 16; b++) {
-			if (e[b] != 0) {
-				present = true;
+		if (span) {
+			say("%s: gpt entries crc %s (%#x, %llu bytes)\n",
+			    tag, got == entries_crc ? "right" : "WRONG", got, table_bytes);
+		} else {
+			say("%s: gpt entries crc %s (%#x, %llu bytes in one sector)\n",
+			    tag, got == entries_crc ? "right" : "WRONG", got, table_bytes);
+		}
+	} else {
+		say("%s: gpt entries crc unchecked (table %llu bytes > %s)\n",
+		    tag, table_bytes,
+		    span ? "64 KiB cap" : "one sector");
+	}
+	if (!span) {
+		if (!rd(ctx, entries_lba, buf)) {
+			return false;
+		}
+		for (i = 0; i < max_print && i < n_entries; i++) {
+			const uint8_t *e = buf + (uint64_t)i * entry_size;
+			bool present = false;
+
+			if ((uint64_t)i * entry_size + 56 > SD_BLOCK_LEN) {
+				say("%s: gpt: entry %u starts past the one sector read\n", tag, i + 1);
 				break;
 			}
+			for (unsigned b = 0; b < 16; b++) {
+				if (e[b] != 0) {
+					present = true;
+					break;
+				}
+			}
+			if (!present) {
+				continue;	/* an unused slot: a zero type GUID */
+			}
+			say("%s: gpt part %u first %llu last %llu (type guid %02x%02x%02x%02x...)\n",
+			    tag, i + 1, sd_le64(e + 32), sd_le64(e + 40), e[0], e[1], e[2], e[3]);
 		}
-		if (!present) {
-			continue;	/* an unused slot: a zero type GUID */
+		return true;
+	}
+	{
+		unsigned printed = 0;
+		uint64_t scan_sectors = table_sectors < 128 ? table_sectors : 128;
+		uint64_t sec;
+
+		for (sec = 0; sec < scan_sectors && printed < max_print; sec++) {
+			uint64_t first = sec * SD_BLOCK_LEN / entry_size;
+
+			if (!rd(ctx, entries_lba + sec, buf)) {
+				return false;
+			}
+			for (uint64_t i = first; i < n_entries; i++) {
+				uint64_t off = i * entry_size;
+				const uint8_t *e;
+				bool present = false;
+
+				if (off / SD_BLOCK_LEN != sec) {
+					break;
+				}
+				e = buf + (off - sec * SD_BLOCK_LEN);
+				if (off - sec * SD_BLOCK_LEN + 56 > SD_BLOCK_LEN) {
+					say("%s: gpt: entry %llu straddles a sector boundary: skipped\n",
+					    tag, (unsigned long long)(i + 1));
+					continue;
+				}
+				for (unsigned b = 0; b < 16; b++) {
+					if (e[b] != 0) {
+						present = true;
+						break;
+					}
+				}
+				if (!present) {
+					continue;
+				}
+				say("%s: gpt part %llu first %llu last %llu (type guid %02x%02x%02x%02x...)\n",
+				    tag, (unsigned long long)(i + 1),
+				    sd_le64(e + 32), sd_le64(e + 40), e[0], e[1], e[2], e[3]);
+				if (++printed >= max_print) {
+					break;
+				}
+			}
 		}
-		say("sdmmc: gpt part %u first %llu last %llu (type guid %02x%02x%02x%02x...)\n",
-		    i + 1, sd_le64(e + 32), sd_le64(e + 40), e[0], e[1], e[2], e[3]);
+		if (printed == 0) {
+			say("%s: gpt: no present entries in the first %llu sector(s) read\n",
+			    tag, (unsigned long long)scan_sectors);
+		} else if (printed >= max_print && scan_sectors < table_sectors) {
+			say("%s: gpt: %u present entries said (table continues past the scan cap)\n",
+			    tag, max_print);
+		}
 	}
 	return true;
+}
+
+/* sdmmc=5: the core over the SD read API, one entries sector, four
+ * entries examined -- tokens as they were before the core was shared. */
+static bool
+sdhc_gpt_say(uint8_t *buf)
+{
+	return sdhc_gpt_say_core(buf, sd_api_sector_read, NULL, "sdmmc", 4,
+				 false, SD_BLOCK_LEN, 0);
 }
 
 /* the one block a sdmmc=3 read lands in: file-scope, as bt_host.c's buffers
@@ -1196,13 +1312,29 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
  * returns the winner.
  * Block length is set only for a byte-addressed part, as on the SD side.
  * No card detect: the part is non-removable (live.dts qcom,nonremovable).
+ * gpt (emmc=3) adds the protective-MBR-led GPT say after the sector-0
+ * proof, over emmc_sector_read() (sdhc_read_sector() on SDCC1, RCA 1)
+ * bounded by the winning capacity in emmc_sectors.
  * ext_csd (emmc=2) adds the CMD8 read between select and the sector-0
  * proof; emmc=1 leaves the CSD figure as the accessor's answer.
  * The read API's state is left untouched: sd_state stays the microSD
  * card's, by design -- pointing an MSC at the boot-critical eMMC is a
  * decision for whoever writes that gadget. */
+struct emmc_read_ctx {
+	vm_offset_t sdhc;
+	bool sector_mode;
+};
+
+static bool
+emmc_sector_read(void *ctx, uint64_t lba, uint8_t *buf)
+{
+	struct emmc_read_ctx *c = ctx;
+
+	return sdhc_read_sector(c->sdhc, lba, c->sector_mode, buf);
+}
+
 static void
-sdhci_emmc_init(const struct hakios_board *board, bool ext_csd)
+sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt)
 {
 	vm_offset_t gcc, sdhc;
 	uint32_t size, resp[4], ocr_arg, rocr = 0, sectors = 0, csd_struct, capacity, blkbits;
@@ -1372,6 +1504,28 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd)
 		say("emmc: block0 signature %#x: %s\n", sig,
 		    sig == 0x55aau ? "MBR present (GPT protective expected on eMMC)" : "no MBR signature");
 	}
+	if (gpt) {
+		bool protective = false;
+
+		for (unsigned n = 0; n < 4; n++) {
+			if (sd_block0[446 + 16 * n + 4] == 0xee) {
+				protective = true;
+			}
+		}
+		if (!protective) {
+			say("emmc: gpt: no protective 0xee entry: the MBR above is the whole parse\n");
+		} else {
+			struct emmc_read_ctx rc = { sdhc, sector_mode };
+
+			if (!sdhc_gpt_say_core(sd_block0, emmc_sector_read, &rc,
+					       "emmc", 8, true, 64 * 1024,
+					       emmc_sectors)) {
+				sdhc_halt(sdhc, "emmc GPT read failed",
+					  rd(sdhc + SDHCI_INT_STATUS));
+				return;
+			}
+		}
+	}
 	say("emmc: identification done: sector 0 read once by PIO; power off, no writes issued\n");
 	sdhc_power(sdhc, false);
 }
@@ -1385,16 +1539,17 @@ hakios_sdhci_init(void)
 	vm_offset_t gcc, sdhc;
 	uint32_t size, version;
 
-	/* emmc=1/2 first: it describes a different host (SDCC1, the eMMC) and
+	/* emmc=1/2/3 first: it describes a different host (SDCC1, the eMMC) and
 	 * leaves the sdmmc state alone, so the two never share a run. =2 adds
-	 * the EXT_CSD read (and with it the SEC_COUNT capacity). */
+	 * the EXT_CSD read (and with it the SEC_COUNT capacity), =3 the GPT
+	 * parse over the eMMC reader. */
 	if (PE_parse_boot_argn("emmc", &asked_emmc, sizeof(asked_emmc)) && asked_emmc != 0) {
 		board = hakios_board();
 		if (board == NULL || board->sdhci.sdhc1 == 0) {
 			say("emmc: disabled: the SoC file does not say where the SDCC1 host is (sdhci { } sdhc1)\n");
 			return;
 		}
-		sdhci_emmc_init(board, asked_emmc >= 2);
+		sdhci_emmc_init(board, asked_emmc >= 2, asked_emmc >= 3);
 		return;
 	}
 	if (!PE_parse_boot_argn("sdmmc", &asked, sizeof(asked)) || asked == 0) {
