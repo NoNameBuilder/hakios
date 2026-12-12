@@ -1536,9 +1536,9 @@ read_chip_id(void)
  * profile gives them; the node has no pwdn GPIO), read the ID register, say
  * the raw word, and stop -- power_down() at the call site undoes it.
  * custom1 (the PM6150's l13 at 1800 mV in the DTBO node) is voted through
- * regulator.c's face (front_custom1, below); its RPMh address is quoted in
- * the TWRP cmd-db dump but not yet in this board's fallback list, so the
- * vote may refuse with a token and the read may legitimately go unanswered. No ID value for the
+ * regulator.c's face (front_custom1, below); its RPMh address (0x42100, quoted in
+ * the TWRP cmd-db dump) is in the board's fallback list (soc.dtsi slot17), so the
+ * vote resolves the address there while cmd-db is 0. No ID value for the
  * IMX616 is sourced on disk, so no match is claimed: 0x0016 is the Sony
  * pattern of the mainline drivers on disk (imx214, imx258, imx319, imx355,
  * imx412), with 0x0000 (imx208, imx219) read second as the pattern alt.
@@ -1848,8 +1848,8 @@ rpmh_resource(const char *name, uint16_t *levels, unsigned max, unsigned *count)
 /* The front sensor's custom1 rail: PM6150 L13 ("ldoa13", 1800 mV in the DTBO node, live.dts:12662ff),
  * voted through regulator.c's face (hakios_regulator_on: millivolts verbatim to VRM_VOLTAGE, the touch
  * drivers' vote). Its RPMh address is quoted in the TWRP cmd-db dump (0x42100; tmp/cmddb_dump_twrp.txt:98)
- * but the A71 fallback list does not carry it yet and cmd-db is 0, so the vote refuses with a token
- * until the address-only fallback pair lands in soc.dtsi rpmh { } (the ldoc7 shape). */
+ * and carried as the address-only fallback slot17 in soc.dtsi rpmh { } (the ldoc7 shape), which the
+ * fallback scan resolves while cmd-db is 0; the refusal token remains for an unresolved address. */
 static void
 front_custom1(bool on)
 {
