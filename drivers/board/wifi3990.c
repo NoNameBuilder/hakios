@@ -3242,9 +3242,9 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 		htc_ctx.fw_vht_cap != 0 && htc_ctx.ap_vhtop[0] != 0) {
 		unsigned cf0 = chan_freq_mhz(htc_ctx.ap_vhtop[1], band5);
 		unsigned cf1 = chan_freq_mhz(htc_ctx.ap_vhtop[2], band5);
+		unsigned supp = (get32(htc_ctx.ap_vht) >> 2) & 3;
 
 		if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 1) {
-			unsigned supp = (get32(htc_ctx.ap_vht) >> 2) & 3;
 			unsigned ccf1 = supp == 1 || supp == 2 ?
 				htc_ctx.ap_vhtop[2] : 0;
 
@@ -3274,12 +3274,12 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 			*bcf1 = cf0;
 			*bcf2 = 0;
 		} else if (cf0 != 0 && cf1 != 0 && htc_ctx.ap_vhtop[0] == 3 &&
-			(htc_ctx.fw_vht_cap & 0x00000008) != 0) {
-			width = 4;	/* 80+80: supp field 0x8 (ccf1 switch 0x20) */
+			(supp == 1 || supp == 2)) {
+			width = 4;	/* 80+80: AP supp 1/2 -> ccf1=seg1 */
 			*bcf1 = cf0;
 			*bcf2 = cf1;
 		} else if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 3) {
-			width = 3;	/* ccf1=0 case (supp field 0) */
+			width = 3;	/* AP supp 0/3: ccf1=0 (HT fallback unmodeled) */
 			*bcf1 = cf0;
 			*bcf2 = 0;
 		}
