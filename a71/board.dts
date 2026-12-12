@@ -210,8 +210,8 @@
 	// tmp/work/stock-dtb.dts cam_cci0 gpios + cci0/cci1_active pinctrl). The sensors'
 	// PMIC is the S2MPB03 on a bit-banged bus (tlmm 46/47): no reset pin, hence
 	// pmic-reset = 0 ("s2mN MVmV" is kind 3, board/s2mpb03.c). Feature "camera-sm7325"
-	// is still NOT listed: smmu camera-stream is unsourced (soc.dtsi), so the camera
-	// gate stays closed until it is; these sections validate and generate meanwhile.
+	// is listed (soc.dtsi smmu camera-stream landed); the probes below still refuse
+	// where a slave address or rail is unsourced.
 	camera {
 		pmic-pins = <46 47>;
 		pmic-reset = <0>;
@@ -253,6 +253,27 @@
 			vio = "s2m3 1800mV";
 			vana = "s2m6 2900mV";
 			vdig = "s2m1 1050mV";
+		};
+
+		// Rear4 macro (DTBO cam-sensor@4; stock cam_sysfs_init.c rear4 = SLSI_GC5035,
+		// ID 0x3540 in stock cam_sensor_util.h): CCI 0 master 1 (the front sensor's
+		// bus, pins <19 20>), csiphy 2 (csiphy-sd-index), MCLK3 on tlmm 15 (camcc
+		// clock 0x54, 24 MHz). The DTBO node carries NO slave-addr (unlike the
+		// front's 0x34), so the driver's probe refuses until a sensormodule harvest
+		// sources it. reset is pm6150l_gpio11 (DTBO rear4sw), not a SoC pin: 0 here,
+		// and the driver never drives it. No supply is encoded: vio is pm6150_l13
+		// 1800mV (RPMh, no kind) and vana/vdig are switches on pm6150l_gpios 12/10
+		// (voltages not in the node; kind 2 switches SoC pins only) -- both absent
+		// explicitly, as rear's vio/vdig above.
+		sensor@2 {
+			name = "rear4";
+			chip = "GC5035";
+			cci = <0 1>;
+			pins = <19 20>;
+			reset = <0>;
+			mclk = <3>;
+			mclk-pin = <15>;
+			csiphy = <2>;
 		};
 	};
 };
