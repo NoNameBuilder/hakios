@@ -35,5 +35,7 @@
 # Processes: exec, code signing, entitlements, sysctls and system calls of newer Darwin user space.
 0006-bsd-process.patch          bsd/kern/ bsd/dev/arm/ bsd/sys/spawn_internal.h bsd/sys/event_private.h bsd/sys/eventvar.h
 
+# Volume attributes: strip file-only common bits the volume table cannot return.
+0009-vfs-attrlist-voltab.patch  bsd/vfs/vfs_attrlist.c
 # File systems: the root in memory, APFS and ramfs registered, paths and attributes Darwin asks for.
 0007-vfs.patch                  bsd/vfs/ bsd/miscfs/ bsd/dev/memdev.c bsd/sys/disk_private.h

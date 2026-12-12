@@ -1,0 +1,24 @@
+diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -1078,6 +1078,20 @@ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
+ 		}
+ 	}
+ #endif
++	/*
++	 * hakios: vol common tab lacks file-only cmn bits (FULLPATH/
++	 * GEN_COUNT/DOCUMENT_ID/ADDEDTIME/DATA_PROTECT_FLAGS) that
++	 * VFS_DFLT_ATTR_CMN advertises as valid on the volume. A
++	 * RETURNED_ATTRS vol caller copying that mask must not fail
++	 * the whole query with EINVAL: with RETURNED_ATTRS (not
++	 * PACK_INVAL) unreturned bits are omitted from the actual
++	 * mask, so strip them here before vol setup. No-RETURNED
++	 * and PACK_INVAL requests keep stock EINVAL behaviour.
++	 */
++	if (return_valid && !pack_invalid) {
++		alp->commonattr &= ~(ATTR_CMN_GEN_COUNT | ATTR_CMN_DOCUMENT_ID |
++		    ATTR_CMN_FULLPATH | ATTR_CMN_ADDEDTIME | ATTR_CMN_DATA_PROTECT_FLAGS);
++	}
+ 
+ 	/*
+ 	 * Set up the vfs_attr structure and call the filesystem.
