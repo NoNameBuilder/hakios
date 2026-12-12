@@ -145,12 +145,12 @@
 	// WCD937x through the LPASS, not the AP's pins -- LPI gpio24, func2, active low (stock DTBO
 	// wcd937x_rst_gpio -> lpi_wcd937x_reset_active; mainline sm7150-samsung-a71.dts reset-gpios
 	// <&lpass_tlmm 24 GPIO_ACTIVE_LOW>). TX pins (LPI gpio18/19/20), slew and the soc lpi bases
-	// are not profiled yet, so mic=N still stops in mic.c after the clocks. Micbias rails
-	// (1800/2800/1800 stock) stay mic.c's wcd937x constants: the micbias-mv override is one
-	// value for every rail and would flatten rail 2.
+	// are not profiled yet, so mic=N still stops in mic.c after the clocks. Micbias rails are profiled per rail (micbias-mv below;
+	// stock 1800/2800/1800).
 	mic {
 		codec-lpi-reset = <24>;        // the codec's reset, on LPASS pin 24 (not a TLMM pin)
 		tx-slave-id = <0x01170223>;    // wcd937x TX slave id low word (DTBO wcd937x_tx_slave reg; sm6150-audio-overlay.dtsi:55)
+		micbias-mv = <1800 2800 1800>;    // micbias1/2/3 rail voltages (DTBO qcom,cdc-micbias1..3-mv 0x708/0xaf0/0x708)
 	};
 
 	// The Wi-Fi radio (WCN3990, SNOC: docs/hardware-baseline.md, WLAN): qcom,icnss@18800000,
