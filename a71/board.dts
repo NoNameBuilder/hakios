@@ -137,6 +137,15 @@
 		shutdown = <51 52>;          // the two amplifiers' shutdown pins, in order
 	};
 
+	// The microphones' codec reset, substrate only (feature "mic-wcd938x" NOT listed, so mic.c
+	// still refuses at its feature check): the reset reaches the WCD937x through the LPASS, not
+	// the AP's pins -- LPI gpio24, func2, active low (stock DTBO wcd937x_rst_gpio ->
+	// lpi_wcd937x_reset_active; mainline sm7150-samsung-a71.dts reset-gpios <&lpass_tlmm 24
+	// GPIO_ACTIVE_LOW>). Pins/slew/lpi/micbias plumbing in mic.c is still missing.
+	mic {
+		codec-lpi-reset = <24>;        // the codec's reset, on LPASS pin 24 (not a TLMM pin)
+	};
+
 	// The Wi-Fi radio (WCN3990, SNOC: docs/hardware-baseline.md, WLAN): qcom,icnss@18800000,
 	// SNOC reg 0x18800000 (membase; live.dts:4979), IOMMU SID 0x240 with qcom,smmu-s1-bypass
 	// (live.dts:4981,4983), MSA placeholder qcom,wlan-msa-memory = <0x100000> (live.dts:4984)

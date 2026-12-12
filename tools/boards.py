@@ -177,7 +177,7 @@ BOARD_SCHEMA = {
             'gmu_name': (str, False), 'sqe_name': (str, False), 'gmu_legacy': (bool, False),
             'speeds_khz': ([int], True), 'speed_levels': ([int], True), 'default_speed': (int, True),
             'alt_model': (str, False), 'alt_bins': ([int], False)},
-    'mic': {'codec_reset': (int, True)},
+    'mic': {'codec_reset': (int, False), 'codec_lpi_reset': (int, False)},
     'camera': {'pmic_pins': ([int], True), 'pmic_reset': (int, True), 'sensors': ([CAMERA_SENSOR], True), 'test_sensor': (str, False),
                'darwin_sensor': (str, False), 'darwin_front': (str, False)},
     'screen': {'statusbar_leading_shift': (int, True), 'flip_region': (int, False)},
@@ -898,8 +898,10 @@ def load(problems=None):
                 problems.add(f'{rel} [gpu]', 'chip_id 0x06010800 (Adreno 618) is not supported: this driver knows only the Adreno 642 family')
             if ('alt_model' in gpu) != ('alt_bins' in gpu) or not 1 <= len(gpu.get('alt_bins', [0])) <= 2:
                 problems.add(f'{rel} [gpu]', 'alt_model goes with alt_bins, one or two speed bins')
-        if 'mic' in data and not 0 <= data['mic']['codec_reset'] <= 255:
+        if 'mic' in data and 'codec_reset' in data['mic'] and not 0 <= data['mic']['codec_reset'] <= 255:
             problems.add(f'{rel} [mic]', 'codec_reset is a pin of the SoC, 0 to 255')
+        if 'mic' in data and 'codec_lpi_reset' in data['mic'] and not 0 <= data['mic']['codec_lpi_reset'] <= 31:
+            problems.add(f'{rel} [mic]', 'codec_lpi_reset is a pin of the LPASS, 0 to 31')
         radio = data.get('wifi')
         if radio is not None:
             if radio['radio_model'] not in (0, 1, 2):
@@ -1208,7 +1210,9 @@ def table_text(socs, boards):
                        f'.address = {imu["address"]:#04x}, .full_scale = {imu["full_scale"]}, '
                        f'.axis = {{ {", ".join(map(str, axis))} }}, .sign = {{ {", ".join(map(str, sign))} }} }},')
         if board.get('mic'):
-            out.append(f'\t\t.mic = {{ .wired = 1, .codec_reset = {board["mic"]["codec_reset"]} }},')
+            mic = board['mic']
+            extra = f', .codec_lpi_reset = {mic["codec_lpi_reset"]}' if 'codec_lpi_reset' in mic else ''
+            out.append(f'\t\t.mic = {{ .wired = 1, .codec_reset = {mic.get("codec_reset", 0)}{extra} }},')
         own = board.get('storage')
         if own:
             out.append(f'\t\t.storage = {{ .first_lba = {own["first_lba"]}ULL, .blocks = {own["last_lba"] - own["first_lba"] + 1}ULL, '
