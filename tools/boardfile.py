@@ -49,8 +49,9 @@ class FileError(Exception):
 class Value:
     """A property as written: strings, numbers (cells), a 64-bit number, or a flag."""
 
-    def __init__(self, kind, items, line):
+    def __init__(self, kind, items, line, groups=None):
         self.kind, self.items, self.line = kind, items, line   # kind: 'strings', 'cells', 'bits64', 'flag'
+        self.groups = groups      # cells as written: one list per <...> group (a nested-list key's rows)
 
     def plain(self):
         """What it is without a schema: one item alone, several as a list, a flag as True."""
@@ -153,13 +154,15 @@ def read_tree(text):
             node['props'][name] = value(line, name)
 
     def value(line, name):
-        strings, cells, bits = [], [], []
+        strings, cells, bits, groups = [], [], [], []
         while True:
             token = take()
             if token[0] == 'string':
                 strings.append(unquote(token[1]))
             elif token[0] == 'cells':
-                cells.extend(numbers(token[1], token[2]))
+                found = numbers(token[1], token[2])
+                cells.extend(found)
+                groups.append(found)
             elif token[0] == 'bits':
                 expect('word', '64', '64 (/bits/ 64 <...>: an address of 64 bits)')
                 bits.extend(numbers(expect('cells', what='<...>')[1], token[2]))
@@ -174,7 +177,7 @@ def read_tree(text):
             raise FileError(line, f'{name}: strings and numbers in one property')
         if strings:
             return Value('strings', strings, line)
-        return Value('bits64', bits, line) if bits else Value('cells', cells, line)
+        return Value('bits64', bits, line) if bits else Value('cells', cells, line, groups)
 
     token = take()
     if token[0] == 'header':
@@ -207,6 +210,8 @@ def typed(value, kind):
     other one value alone. What is not of the key's type comes out as written, for the check to say so."""
     if value.kind == 'flag':
         return True
+    if isinstance(kind, list) and kind and isinstance(kind[0], list):
+        return [list(group) for group in value.groups] if value.groups is not None else value.plain()
     if isinstance(kind, list) and not isinstance(kind[0], dict):
         return list(value.items)
     return value.plain()
