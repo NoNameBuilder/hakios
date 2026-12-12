@@ -3444,6 +3444,51 @@ smps_cand(void)
 	return field == 0 ? 1 : field == 1 ? 2 : 0;
 }
 
+/* TXBF candidate, computed-only (no send). Recalc cross-product
+ * (ath10k mac.c:2868 recalc_txbf, called mac.c:3143 after SMPS):
+ * fw beamformee-capable x AP beamformer-capable -> BFEE bits;
+ * fw beamformer-capable x AP beamformee-capable -> BFER bits.
+ * BF cap bits (ieee80211.h:2410): SU_BFER 0x800, SU_BFEE 0x1000,
+ * MU_BFER 0x80000, MU_BFEE 0x100000, in fw_vht_cap (service-ready)
+ * and AP IE191 ap_vht[0..3]. Scheme: mainline TLV ops return
+ * WMI_TXBF_CONF_AFTER_ASSOC unconditionally
+ * (ath10k_wmi_tlv_txbf_conf_scheme, wmi-tlv.c:1788; enum value 2,
+ * wmi.h:7317) -- token scheme constant is that enum value, a hw
+ * property. Send itself would be vdev-set-param id 45
+ * (WMI_TLV_VDEV_PARAM_TXBF counted in wmi-tlv.h:472 enum from
+ * 0x1; table wmi-tlv.c:4508) with value bits wmi.h:5584 -- both
+ * quoted, neither sent (device-owed). Legacy/non-VHT AP -> 0:
+ * mainline value stays 0 and no send occurs. */
+static unsigned
+txbf_cand(void)
+{
+	uint32_t fw = htc_ctx.fw_vht_cap;
+	uint32_t ap;
+	unsigned value = 0;
+
+	if (htc_ctx.ap_vht_len != 12) {
+		return 0;
+	}
+	ap = get32(htc_ctx.ap_vht);
+	if ((fw & (0x00001000 | 0x00100000)) != 0) {
+		if ((ap & 0x00000800) != 0) {
+			value |= 1;	/* SU_TX_BFEE */
+		}
+		if ((ap & 0x00080000) != 0) {
+			value |= 2;	/* MU_TX_BFEE */
+		}
+	}
+	if ((fw & (0x00000800 | 0x00080000)) != 0) {
+		if ((ap & 0x00001000) != 0) {
+			value |= 4;	/* SU_TX_BFER */
+		}
+		if ((ap & 0x00100000) != 0) {
+			value |= 8;	/* MU_TX_BFER */
+		}
+	}
+	return value != 0;
+}
+
 /* Peer assoc + vdev up (ath10k_bss_assoc, mac.c: wmi_peer_assoc, then
  * wmi_vdev_up(aid, bssid); the SMPS/txbf/peer-stats steps between them are
  * HT/VHT/stats only and skipped). Peer assoc cmd 0x6005 tag101 (74 B
@@ -3511,6 +3556,7 @@ wmi_peer_assoc_up(void)
 	say("wifi3990: peer assoc submitted aid %u rates %u\n",
 	    htc_ctx.assoc_aid, htc_ctx.assoc_rates_len);
 	say("wifi: smps cand %u\n", smps_cand());
+	say("wifi: txbf cand %u scheme %u\n", txbf_cand(), 2);
 
 	bzero(vdev_buf, sizeof(vdev_buf));
 	p = vdev_buf;
