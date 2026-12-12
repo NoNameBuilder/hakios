@@ -86,6 +86,7 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_CMD_CLEAR_EVENT_STACK    0x62
 #define SEC_TS_CMD_SET_TOUCHFUNCTION    0x30    /* two bytes: the touch-function bitmask (sec_ts.h) */
 #define SEC_TS_BIT_SETFUNC_GLOVE          0x08    /* (1 << 3, sec_ts.h) */
+#define SEC_TS_BIT_SETFUNC_PROXIMITY      0x80    /* (1 << 7, sec_ts.h) */
 #define SEC_TS_STATUS_BOOT_MODE         0x10
 #define SEC_TS_STATUS_APP_MODE          0x20
 #define SEC_TS_TOUCH_SYSTEM_MODE_FLASH  4       /* ts-status byte 1: TOUCH is 2 (sec_ts.h's enum) */
@@ -1087,8 +1088,9 @@ identify(unsigned tries)
 			uint8_t functions[2] = { 0, 0 };
 
 			if (regs_read(SEC_TS_CMD_SET_TOUCHFUNCTION, functions, sizeof(functions))) {
-				say("sec_ts: touch: functions %02x%02x, glove bit %u\n", functions[0], functions[1],
-					(functions[0] & SEC_TS_BIT_SETFUNC_GLOVE) != 0);
+				say("sec_ts: touch: functions %02x%02x, glove bit %u, prox bit %u\n", functions[0], functions[1],
+					(functions[0] & SEC_TS_BIT_SETFUNC_GLOVE) != 0,
+					(functions[0] & SEC_TS_BIT_SETFUNC_PROXIMITY) != 0);
 			} else {
 				say("sec_ts: touch: functions could not be read\n");
 			}
