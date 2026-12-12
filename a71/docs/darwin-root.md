@@ -326,12 +326,18 @@ the visit that turns it on. Nothing here has run on the phone.
 
 Generate the template on the host (no binary or template is committed; the generator clones
 apfsprogs at the `tools/apfs/check-image.sh` pin into a scratch dir, builds only `mkapfs`,
-runs `mkvarapfs.py` for 2097147 blocks, header+FNV-validates the output as init does, prints
-sha256 and NXSB fields, and cleans up):
+runs `mkvarapfs.py`, header+FNV-validates the output as init does, prints sha256 and NXSB
+fields, and cleans up). The block count is derived, not hardcoded: darwin's blocks
+(`last-lba - first-lba + 1` = 31218654 - 2475264 + 1 = 28743391, board.dts `storage { }`,
+as `tools/boards.py` emits `.blocks`) minus `UFS_VAR_FIRST` 3145728 = 25597663 blocks
+(`--blocks N` overrides). The old hardcoded 2097147 was sized for a 20 GiB darwin
+partition; against today's board file it would have left most of the slice unused
+(init only refuses a template *larger* than the device, `init.c:1143`):
 
     hakios/tools/apfs/gen-var-template.sh /tmp/var-apfs.tmpl
-    # header ok: blocks 2097147 runs 3 ... fnv ok
-    # NXSB: block_size 4096 block_count 2097147 features 0x0 ro_compat 0x0 incompatible 0x2
+    # gen-var-template: blocks derived: 31218654 - 2475264 + 1 - 3145728 = 25597663
+    # header ok: blocks 25597663 runs 3 ... fnv ok
+    # NXSB: block_size 4096 block_count 25597663 features 0x0 ro_compat 0x0 incompatible 0x2
     # (sha256 varies per run: mkapfs writes a fresh container UUID)
 
 Pack it and arm the tokens (both gates from section 4's flash-root path:
@@ -366,6 +372,32 @@ the packing scripts (`init.c:1106,1205`) -- cannot touch the System root; worst 
 slice is re-templated empty and var_store's archive is restored into it. To abandon the
 slice entirely, drop `var_apfs=1` (and `ufs_write=1`) from the cmdline: `/private/var` is
 ramfs again and the slice is untouched.
+
+Exact first-boot sequence, token to print (audited against the code, varboot round):
+`ufs=2 root_apfs=ufs_darwin var_apfs=1 ufs_write=1` →
+1. kernel: `PE_parse_boot_argn("ufs_write", …) == 1` (`ufs.c:2046`) accepts darwin only if
+   loader-offered part matches board identity incl. blocks (`ufs.c:2072-2077`), prints
+   `/dev/rufs_darwin takes writes, whole blocks from 2042368 on` (`ufs.c:2086`), publishes
+   `/dev/ufs_darwin_var` + `/dev/rufs_darwin_var` (`ufs.c:2159-2163`), prints
+   `/dev/ufs_darwin_var: the data volume, darwin's blocks 3145728..28743390 (… MB)`
+   (`ufs.c:2173`).
+2. stage0 `mount_writable` → `mount_var_apfs` (`init.c:1227,1200-1205`): token absent or
+   neither `1` nor `format` → ramfs, byte-identical to today; `var_apfs_format(force)`
+   opens `/dev/rufs_darwin_var` O_RDWR (`init.c:1121`; missing → `… (ufs_write=1?)`,
+   ramfs fallback).
+3. fresh slice: template `/hakios/etc/var-apfs.tmpl` (`in_image`, `init.c:1135`) checked
+   header (`init.c:1136`) → device fit (`init.c:1141-1143`, via `DKIOCGETBLOCKCOUNT` =
+   slice blocks, `ufs.c:913-914`) → FNV (`init.c:1149-1155`) → every run in-bounds
+   (`init.c:1158-1165`) — all before the first `pwrite` (`init.c:1177`); block 0 read back
+   `NXSB` (`init.c:1185`), print at `init.c:1186`. Existing `NXSB` + `var_apfs=1` skips the
+   template entirely (`init.c:1131`); `var_apfs=format` is the only overwrite.
+4. `mount("apfs", "/private/var", 0, "/dev/ufs_darwin_var,rw")` (`init.c:1208`): the `,rw`
+   option is what makes it read-write (`apfs_vfsops.c:1322-1323` → `apfs_rw_mount`,
+   `:1351`); failure prints `… (memory filesystem instead)` (`init.c:1209`) and continues
+   on ramfs. Success: var.skel dirs (EEXIST-tolerant, `init.c:1253`), files skipped where
+   already on the volume (`init.c:1264`), then `restore_var` moves the store archive in
+   once and marks `/private/var/.hakios-var-moved` (`init.c:1586-1593`); later boots see
+   the marker and keep the volume as left (`init.c:1548`).
 
 Known cosmetic residue: stock launchd's internal `mount_apfs` job still stalls matching
 `AppleAPFSVolume` (section 4); stage0's native mount above bypasses it for Data. A candidate
