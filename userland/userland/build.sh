@@ -660,12 +660,14 @@ if [ -d ../fw-gpu ]; then
 	cp ../fw-gpu/* root/fw/
 fi
 # ... and the image of the Wi-Fi DSP, from /vendor/firmware_mnt/image of the same Android into ../fw-wifi
-# (bsd/dev/board/wifi.c; 7.6 MB), with what the radio's firmware is sent once it runs: the phone's
+# (bsd/dev/board/wifi.c; 7.6 MB; on the A71's WCN3990 the image is wlanmdsp.mbn, 3.6 MB, from
+# the same directory), with what the radio's firmware is sent once it runs: the phone's
 # board data and regulatory database (bd*, regdb*, in image/ or a directory of the chip's there), of
 # which the kernel takes those the board's wifi { } names (board-data, regdb)
-if [ -f ../fw-wifi/wpss.mdt ] || [ -f ../fw-wifi/bdwlan.bin ]; then
+if [ -f ../fw-wifi/wpss.mdt ] || [ -f ../fw-wifi/wlanmdsp.mbn ] || [ -f ../fw-wifi/bdwlan.bin ]; then
 	mkdir -p root/fw
 	[ -f ../fw-wifi/wpss.mdt ] && install -m 0644 ../fw-wifi/wpss.mdt ../fw-wifi/wpss.b0[2-9] root/fw/
+	[ -f ../fw-wifi/wlanmdsp.mbn ] && install -m 0644 ../fw-wifi/wlanmdsp.mbn root/fw/
 	for f in ../fw-wifi/bd* ../fw-wifi/regdb* ../fw-wifi/*/bd* ../fw-wifi/*/regdb*; do
 		if [ -f "$f" ]; then install -m 0644 "$f" root/fw/; fi
 	done
