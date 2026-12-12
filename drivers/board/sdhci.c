@@ -41,7 +41,7 @@
  *   register the card with; the 400 kHz clock is only ever raised less,
  *   never to a data rate, until then.
  *
- * emmc=1/2/3 the SDCC1 host's eMMC, identification only and read-only: the
+ * emmc=1/2/3/4 the SDCC1 host's eMMC, identification only and read-only: the
  *            GCC SDCC1 clocks on at the 400 kHz identification rate, host
  *            reset, power on, then CMD0/CMD1 (sector mode)/CMD2/CMD3
  *            (RCA 1)/CMD9/CMD7(/CMD16) as mmc_attach_mmc()/mmc_init_card()
@@ -65,7 +65,14 @@
  *            entries table streamed sector by sector (up to eight
  *            present entries said; the entries CRC is checked when the
  *            whole table fits the 64 KiB cap, else said unchecked).
- *            Read-only, as everywhere here.
+ *            At emmc=4 the boot1 partition is then visited read-only:
+ *            CMD6 SWITCH writes PARTITION_CONFIG's access bits to boot1
+ *            (the byte's boot_ack/enable bits preserved; mainline's
+ *            block.c part switch), its sector 0 is read and said raw,
+ *            and the access is switched back to the user area (the
+ *            restore mmc_init_card() does at mmc.c) with a re-read of
+ *            user sector 0 as proof. A failed switch still tries the
+ *            restore. Read-only, as everywhere here.
  *   ponytail: HS200/HS400 speeds, bus width and tuning wait for a consumer
  *   above identification (the eMMC's fast modes are 1.8 V work). No writes
  *   to the eMMC ever: CMD24 is used only on the SDCC2 card, by sdmmc=6.
@@ -97,7 +104,8 @@
  *
  * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
  * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1/2/3 (the
- * eMMC's identification, =2 adding the EXT_CSD read, =3 the GPT parse)
+ * eMMC's identification, =2 adding the EXT_CSD read, =3 the GPT parse,
+ * =4 the boot1 read)
  * asks for it, and every
  * failure is said and left there:
  * the boot carries on.
@@ -178,6 +186,7 @@ static vm_offset_t tlmm;
 #define SDHCI_CMD_RESP_NONE	0x00u
 #define SDHCI_CMD_RESP_LONG	0x01u
 #define SDHCI_CMD_RESP_SHORT	0x02u
+#define SDHCI_CMD_RESP_SHORT_BUSY	0x03u	/* short response, DAT0 busy after (R1b: CMD6) */
 #define SDHCI_CMD_CRC		0x08u
 #define SDHCI_CMD_INDEX		0x10u
 #define SDHCI_MAKE_CMD(c, f)	((((c) & 0xffu) << 8) | ((f) & 0xffu))
@@ -198,6 +207,16 @@ static vm_offset_t tlmm;
 #define EXT_CSD_REV		192	/* RO (mmc.h:283) */
 #define EXT_CSD_CARD_TYPE	196	/* RO (mmc.h:285) */
 #define EXT_CSD_SEC_CNT	212	/* RO, 4 bytes little-endian (mmc.h:293) */
+#define EXT_CSD_PART_CONFIG	179	/* R/W (mmc.h:277) */
+#define EXT_CSD_PART_SWITCH_TIME	199	/* RO, 10 ms units (mmc.h:288) */
+#define EXT_CSD_BOOT_MULT	226	/* RO, boot partition size in 128 KiB units (mmc.h:299) */
+#define EXT_CSD_PART_CONFIG_ACC_MASK	0x7u	/* bits [2:0]: access partition (mmc.h:337) */
+#define EXT_CSD_PART_CONFIG_ACC_USER	0x0u	/* the user area (mmc.h:338 class) */
+#define EXT_CSD_PART_CONFIG_ACC_BOOT0	0x1u	/* boot partition 1 (mmc.h:338) */
+#define MMC_CMD6_SWITCH		6	/* MMC_SWITCH, R1b (mmc.h:37) */
+#define MMC_CMD13_SEND_STATUS	13	/* MMC_SEND_STATUS, R1 */
+#define MMC_SWITCH_MODE_WRITE_BYTE	0x03u	/* set the byte to value (mmc.h:432) */
+#define MMC_R1_SWITCH_ERROR	(1u << 7)	/* R1_SWITCH_ERROR (mmc.h:156) */
 #define SD_CMD17_READ_SINGLE	17	/* MMC_READ_SINGLE_BLOCK, R1 (mmc.h:53) */
 #define SD_CMD24_WRITE_SINGLE	24	/* MMC_WRITE_BLOCK, R1 (mmc.h:63) */
 #define SDHCI_BLOCK_SIZE_COUNT	0x04	/* BLOCK_SIZE (low) | BLOCK_COUNT (high) (sdhci.h:30,33) */
@@ -1283,9 +1302,10 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 			  rd(sdhc + SDHCI_INT_STATUS));
 		return;
 	}
+	user_sig = sd_block0[510] | ((uint32_t)sd_block0[511] << 8);
 	{
 		const uint32_t *words = (const uint32_t *)sd_block0;
-		uint32_t sig = sd_block0[510] | ((uint32_t)sd_block0[511] << 8);
+		uint32_t sig = user_sig;
 
 		say("sdmmc: block0 first 32 bytes: %#08x %#08x %#08x %#08x %#08x %#08x %#08x %#08x\n",
 		    words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]);
@@ -1314,7 +1334,10 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
  * No card detect: the part is non-removable (live.dts qcom,nonremovable).
  * gpt (emmc=3) adds the protective-MBR-led GPT say after the sector-0
  * proof, over emmc_sector_read() (sdhc_read_sector() on SDCC1, RCA 1)
- * bounded by the winning capacity in emmc_sectors.
+ * bounded by the winning capacity in emmc_sectors. boot (emmc=4) adds
+ * the read-only boot1 excursion last, with the user-area restore and
+ * its sector-0 signature proof; sd_ext_csd[] is retained from the
+ * EXT_CSD read for PARTITION_CONFIG / BOOT_MULT / switch time.
  * ext_csd (emmc=2) adds the CMD8 read between select and the sector-0
  * proof; emmc=1 leaves the CSD figure as the accessor's answer.
  * The read API's state is left untouched: sd_state stays the microSD
@@ -1333,11 +1356,59 @@ emmc_sector_read(void *ctx, uint64_t lba, uint8_t *buf)
 	return sdhc_read_sector(c->sdhc, lba, c->sector_mode, buf);
 }
 
+/* CMD6 SWITCH of EXT_CSD_PARTITION_CONFIG to a whole new byte, then
+ * CMD13 for the switch-error bit: __mmc_switch()'s argument packing
+ * (mmc_ops.c: WRITE_BYTE<<24 | index<<16 | value<<8 | cmd-set 0) and
+ * mmc_switch_status()'s R1_SWITCH_ERROR check (mmc_ops.c), with the
+ * busy poll the host cannot do replaced by the part-switch time wait
+ * (10 * PART_SWITCH_TIME ms, floored at mainline's 300 ms minimum,
+ * mmc.c) -- the same fallback __mmc_switch() takes when no card-busy
+ * poll exists. False (already said) on any failure; the caller decides
+ * whether to try the restore anyway. */
+static bool
+sdhc_emmc_switch(vm_offset_t sdhc, uint8_t part_config, unsigned part_ms,
+		 const char *what)
+{
+	uint32_t resp[4];
+	uint32_t arg = (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
+		       ((uint32_t)EXT_CSD_PART_CONFIG << 16) |
+		       ((uint32_t)part_config << 8);
+
+	if (!sdhc_cmd(sdhc, MMC_CMD6_SWITCH, arg,
+		      SDHCI_CMD_RESP_SHORT_BUSY | SDHCI_CMD_CRC | SDHCI_CMD_INDEX,
+		      0, resp)) {
+		say("emmc: switch to %s: CMD6 failed
+", what);
+		return false;
+	}
+	if (resp[0] & MMC_R1_SWITCH_ERROR) {
+		say("emmc: switch to %s: R1 switch-error bit set (%#x)
+", what, resp[0]);
+		return false;
+	}
+	delay((uint32_t)part_ms * 1000u);
+	if (!sdhc_cmd(sdhc, MMC_CMD13_SEND_STATUS, MMC_RCA_EMMC << 16,
+		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX,
+		      0, resp)) {
+		say("emmc: switch to %s: CMD13 status failed
+", what);
+		return false;
+	}
+	if (resp[0] & MMC_R1_SWITCH_ERROR) {
+		say("emmc: switch to %s: CMD13 switch-error bit set (%#x)
+", what, resp[0]);
+		return false;
+	}
+	return true;
+}
+
 static void
-sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt)
+sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
+		bool boot)
 {
 	vm_offset_t gcc, sdhc;
 	uint32_t size, resp[4], ocr_arg, rocr = 0, sectors = 0, csd_struct, capacity, blkbits;
+	uint32_t user_sig = 0;
 	bool sector_mode = false;
 
 	if (board->clocks.gcc == 0 || board->sdhci.gcc_sdcc1_ahb_cbcr == 0 ||
@@ -1526,6 +1597,70 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt)
 			}
 		}
 	}
+	/* emmc=4: visit boot1 read-only, last, after every user-area read
+	 * above (a botched restore then costs no mis-read user data). The
+	 * byte switched is the retained EXT_CSD copy's PARTITION_CONFIG
+	 * with only the access bits [2:0] replaced -- boot_ack and the
+	 * boot-partition enables above them ride through untouched, as
+	 * mmc_blk_part_switch() forms it (block.c). The restore to user
+	 * access is attempted whatever happened above it, as
+	 * mmc_init_card() ensures the user default (mmc.c). */
+	if (boot) {
+		uint32_t boot_mult = sd_ext_csd[EXT_CSD_BOOT_MULT];
+		uint8_t cfg_orig = sd_ext_csd[EXT_CSD_PART_CONFIG];
+		unsigned part_ms = 10u * sd_ext_csd[EXT_CSD_PART_SWITCH_TIME];
+		bool switched = false;
+
+		if (part_ms < 300) {
+			part_ms = 300;	/* MMC_MIN_PART_SWITCH_TIME (mmc.c) */
+		}
+		say("emmc: boot partition size %u KiB each (%u x 128 KiB, EXT_CSD_BOOT_MULT)\n",
+		    boot_mult * 128u, boot_mult);
+		if (boot_mult == 0) {
+			say("emmc: no boot partition described (mult 0): not switched\n");
+		} else {
+			uint8_t boot_cfg = (uint8_t)((cfg_orig & ~EXT_CSD_PART_CONFIG_ACC_MASK) |
+						      EXT_CSD_PART_CONFIG_ACC_BOOT0);
+
+			switched = sdhc_emmc_switch(sdhc, boot_cfg, part_ms, "boot1");
+			if (switched) {
+				if (sdhc_read_sector(sdhc, 0, sector_mode, sd_block0)) {
+					const uint32_t *words = (const uint32_t *)sd_block0;
+					uint32_t sig = sd_block0[510] |
+						       ((uint32_t)sd_block0[511] << 8);
+
+					say("emmc: boot1 block0 first 32 bytes: %#08x %#08x %#08x %#08x %#08x %#08x %#08x %#08x\n",
+					    words[0], words[1], words[2], words[3],
+					    words[4], words[5], words[6], words[7]);
+					say("emmc: boot1 block0 signature %#x: raw bytes said only, not parsed\n",
+					    sig);
+				} else {
+					say("emmc: boot1 sector 0 read failed\n");
+				}
+			}
+			{
+				uint8_t user_cfg = (uint8_t)(cfg_orig & ~EXT_CSD_PART_CONFIG_ACC_MASK);
+
+				if (!sdhc_emmc_switch(sdhc, user_cfg, part_ms, "user area")) {
+					sdhc_halt(sdhc, "emmc: RESTORE to the user area failed: access may still be boot1",
+						  rd(sdhc + SDHCI_INT_STATUS));
+					return;
+				}
+			}
+			/* the restore proof: user sector 0 again, sig against
+			 * the one captured before the excursion (sd_block0 was
+			 * reused by then; sd_ext_csd's copy is spent). */
+			if (sdhc_read_sector(sdhc, 0, sector_mode, sd_ext_csd)) {
+				uint32_t sig = sd_ext_csd[510] |
+					       ((uint32_t)sd_ext_csd[511] << 8);
+
+				say("emmc: user area restored: sector0 signature %#x %s\n",
+				    sig, sig == user_sig ? "matches" : "MISMATCH");
+			} else {
+				say("emmc: user area restored but sector 0 re-read failed\n");
+			}
+		}
+	}
 	say("emmc: identification done: sector 0 read once by PIO; power off, no writes issued\n");
 	sdhc_power(sdhc, false);
 }
@@ -1542,14 +1677,14 @@ hakios_sdhci_init(void)
 	/* emmc=1/2/3 first: it describes a different host (SDCC1, the eMMC) and
 	 * leaves the sdmmc state alone, so the two never share a run. =2 adds
 	 * the EXT_CSD read (and with it the SEC_COUNT capacity), =3 the GPT
-	 * parse over the eMMC reader. */
+	 * parse over the eMMC reader, =4 the boot1 visit + restore. */
 	if (PE_parse_boot_argn("emmc", &asked_emmc, sizeof(asked_emmc)) && asked_emmc != 0) {
 		board = hakios_board();
 		if (board == NULL || board->sdhci.sdhc1 == 0) {
 			say("emmc: disabled: the SoC file does not say where the SDCC1 host is (sdhci { } sdhc1)\n");
 			return;
 		}
-		sdhci_emmc_init(board, asked_emmc >= 2, asked_emmc >= 3);
+		sdhci_emmc_init(board, asked_emmc >= 2, asked_emmc >= 3, asked_emmc >= 4);
 		return;
 	}
 	if (!PE_parse_boot_argn("sdmmc", &asked, sizeof(asked)) || asked == 0) {
