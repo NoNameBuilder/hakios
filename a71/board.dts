@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "vibrator-pm6150", "bluetooth-wcn-uart", "speaker-wsa88xx", "camera-sm7325", "mic-wcd938x";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "vibrator-pm6150", "bluetooth-wcn-uart", "speaker-wsa88xx", "camera-sm7325", "mic-wcd938x", "gpu-a660";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -171,14 +171,38 @@
 		board-data = "bdwlan.bin";        // its board data (proprietary-files.txt:18)
 	};
 
-	// gpu { } (feature "gpu-a660") is NOT added here yet: it needs every mandatory key
-	// (speeds/fuses/...), still unknown for this phone. When it lands, the zap lines are:
-	// 		zap-header-name = "a615_zap.mdt";
-	// 		zap-segment-name = "a615_zap.b02";
-	// 		zap-memory = <0x97715000>;      // stock gpu_region@97715000
-	// 		zap-memory-size = <0x2000>;
-	// 		gmu-legacy;			// GEN1: flat <=0x8000 GMU fw to ITCM; name tried a618_gmu.bin, then a630_gmu.bin
-	// 		sqe-name = "a630_sqe.fw";	// unanimous in stock/mainline trees
+	// The GPU (feature "gpu-a660", GEN1 with the legacy GMU form).
+	// Speeds: stock bin 0 has eight freqs (180/267/355/430/565/650/800/825 MHz, live.dts
+	// gpu-pwrlevels-0), the schema caps at five; the five below keep stock's initial (180,
+	// initial-pwrlevel 7), ca-target (355, ca-target-pwrlevel 5) and top (825), filled by
+	// widest-gap. Levels are the gx corners of gpucc-sdmmagpie.c rate_max minus the RPMh
+	// +1 offset (qcom,rpmh-regulator.h:17,24-33): 180 MIN_SVS 48, 267 LOW_SVS 64, 355 SVS 128,
+	// 430 SVS_L1 192, 565 NOM 256, 650 NOM_L1 320, 800 TURBO 384, 825 TURBO_L1 416.
+	// gfx.lvl's cmd-db list has no 48, so rail_vote rounds 180 MHz up to 64 (safe side).
+	// gaming-fuse is left out on purpose: stock sdmmagpie has no gpu-gaming-bin cell and
+	// stock reads gaming only for a610; the driver only logs it. Schema allows the
+	// omission for this chip (boards.py gpu validator).
+	gpu {
+		model = "Adreno 618";             // BoardConfigCommon.mk qcom-adreno618 (docs/hardware-baseline.md:170)
+		chip-id = <0x06010800>;           // qcom,chipid (live.dts:17081; sdmmagpie-gpu.dtsi:64)
+		firmware = "fw-gpu-a71";          // the small image's directory (name is ours to choose, as "fw-audio-a71")
+		gmem-kb = <512>;                  // Linux catalog SZ_512K (a6xx_catalog.c:742)
+		primitive-fifo = <0x00180000>;    // Linux catalog prim_fifo_threshold (a6xx_catalog.c:751)
+		hang-cycles = <0x1fffff>;         // Linux a6xx_gpu.c:1053 (the else branch: a618; a619 :1048 and a610 :1050 differ)
+		speed-fuse = <0x41a2>;            // qcom,gpu-speed-bin <0x41a0 0x1fe00000 21> (live.dts:17110, sdmmagpie-gpu.dtsi:135); bin field starts at byte 2, bits 5.. (mainline sdm630.dtsi reg <0x41a2 0x2> bits <5 8>)
+		highest-bank-bit = <14>;          // qcom,highest-bank-bit 0x0e (live.dts:17086)
+		gcc-debug-gpucc = <0x144>;        // debugcc-sdmmagpie.c: prim_mux_sel of every gpu_cc_* entry (:644-672)
+		zap-header-name = "a615_zap.mdt";   // ELF header, 3 segs, 6860 B (fwpull; driver zap_header gates)
+		zap-segment-name = "a615_zap.b02";  // the LOAD segment, 1968 B (fwpull; <= 0x1000 gate)
+		zap-memory = <0x97715000>;        // gpu_region@97715000 (live.dts:17832-17835)
+		zap-memory-size = <0x2000>;       // that region's size
+		gmu-legacy;                       // GEN1: flat <=0x8000 GMU fw to ITCM; a618_gmu.bin tried, then a630_gmu.bin
+		sqe-name = "a630_sqe.fw";         // Linux catalog (a6xx_catalog.c:739)
+		zap-must-authenticate;            // bring-up choice: fail-stop if TrustZone confirms no zap shader of ours
+		speeds-khz = <180000 355000 565000 650000 825000>;
+		speed-levels = <48 128 256 320 416>;
+		default-speed = <2>;              // 355 MHz: stock ca-target-pwrlevel's freq
+	};
 
 	// The display panel (S6E3FA9, ss_dsi_panel_S6E3FA9_AMB667UM06.c). Its supplies in order vddio,
 	// lab, ibb, vdda: vddio and vdda by their RPMh names, lab and ibb "" (the PMIC's LCDB feeds them;

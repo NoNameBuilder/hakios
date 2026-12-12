@@ -192,6 +192,18 @@
 		fallback-levels = <>, <>, <>, <>, <>, <>, <>, <>, <>, <0 16 64 128 192 256 384>, <0 16 192 320 384>, <0 16 64 128 192 256 320 384 416>, <0 16 64 128 256 384>, <0 16 128 256 384>, <>;   // per name, in order (empty: address only); lvl rows from TWRP dump tmp/cmddb_dump_twrp.txt (cx.lvl 0x30000, mx.lvl 0x30010, gfx.lvl 0x30050, lcx.lvl 0x30030, lmx.lvl 0x30040)
 	};
 
+	// The GPU's blocks (feature "gpu-a660"; values from the live tree, tmp/live.dts).
+	adreno {
+		gpu = <0x05000000>;             // qcom,kgsl-3d0 reg "kgsl_3d0_reg_memory" (live.dts:17072-17077)
+		gmu = <0x0506a000>;             // qcom,gmu reg "kgsl_gmu_reg" (live.dts:17545-17549)
+		gpucc = <0x05090000>;           // qcom,gpucc reg "cc_base", 0x9000 big (live.dts:632-634)
+		cx-misc = <0x0509e000>;         // qcom,kgsl-3d0 reg "cx_misc" (live.dts:17077)
+		rscc = <0x0508d000>;            // legacy GMU: gmu + 0x23000 (Linux a6xx_gmu.c:1799, the non-a650/a7xx branch)
+		smmu = <0x05040000>;            // qcom,kgsl-iommu reg (live.dts:17518-17520)
+		pdc = <0x0b290000>;             // qcom,gmu reg "kgsl_gmu_pdc_cfg" (live.dts:17548)
+		qfprom = <0x00780000>;          // qcom,kgsl-3d0 reg "qfprom_memory" (live.dts:17077)
+	};
+
 	// The way to the other processors, for the feature "adsp": A71 values from its live tree
 	// (tmp/adspbringup report SS5); ipcc base as the modem driver hardcodes it (mpss.c:662,
 	// same SoC) -- A71 DTs on disk name no ipcc node, visit harvest to confirm.
