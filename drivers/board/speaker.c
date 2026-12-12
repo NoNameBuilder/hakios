@@ -71,12 +71,18 @@
  * drivers/pinctrl/qcom/pinctrl-yupik.c of the same kernel and the phone's own device tree.
  */
 #include <kern/clock.h>
+#include <kern/locks.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
+#include <libkern/OSAtomic.h>
 #include <mach/mach_types.h>
+#include <miscfs/devfs/devfs.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
 #include <sys/board/audio.h>
+#include <sys/conf.h>
+#include <sys/errno.h>
+#include <sys/uio.h>
 
 #include "kernel.h"
 #include "board.h"
@@ -90,6 +96,7 @@ static bool leaving;                    /* on a panic's way out: nothing sleeps,
 HAKIOS_DEFINE_SAY(!leaving)
 
 #include "mmio.h"
+#include "cache.h"
 #include "time.h"
 
 #define wait_ms(ms)             hakios_wait_ms((ms), leaving)   /* (spun on the way out) */
@@ -1730,6 +1737,350 @@ wsa_pcm_session(void)
 	return ok;
 }
 
+/* sound=4: the live PCM session behind /dev/hakios-speaker. The probe above (sound=3) opens,
+ * runs and closes a session with no samples; here the same session (2, stream 1) is kept up:
+ * periods are mapped for the DSP from the one memory the DSP can see (hakios_audio_dsp_memory(),
+ * board/sound.c -- the slice behind sound.c's periods, the same slice board/mic.c maps for its
+ * reads: ponytail: session 2 and that slice are also the microphones'; sound=4 and a mic=4
+ * recording cannot both run, their opens refuse or drop -- unshare the slice when both must),
+ * ASM write packets are board/sound.c's period_write() verbatim in shape (address, map handle,
+ * bytes, period), and the DSP's write-done events are sound.c events()'s, taken through the
+ * events-second slot (board/mic.c's) while this session is up. No ADM route and no AFE port is
+ * started, as in the probe: samples reach the DSP's session; whether they reach the WSA DMA RX
+ * port is that still-missing route's business, not this node's.
+ *
+ * /dev/hakios-speaker (board/mic.c's node, board/torch.c's one-word read): write() takes whole
+ * s16le stereo frames at 48 kHz (the format set below), copies them into 20 ms periods and sends
+ * each full period as one ASM write, never blocking (board/audio.c's doctrine for its writer:
+ * what the DSP has not given back yet is dropped and counted, and a write the DSP loses is
+ * counted too; no sample is ever written into a period the DSP is still reading). There is one
+ * writer (board/mic.c's ring has one reader, the same way). The last close sends the part-filled
+ * period out padded with silence and stops the session: the thread parked below then closes the
+ * stream, unmaps, stands the amplifiers down and puts every pin back (the sound=3 teardown).
+ * ponytail: one live session per boot -- reopening the node after the last close gets ENXIO
+ * until the run restarts; add a thread restart when a userland cycles the node. */
+
+#define WSA_ASM_CMD_SHARED_MEM_MAP_REGIONS      0x00010d92u
+#define WSA_ASM_CMDRSP_SHARED_MEM_MAP_REGIONS   0x00010d93u
+#define WSA_ASM_CMD_SHARED_MEM_UNMAP_REGIONS    0x00010d94u
+#define WSA_ASM_DATA_CMD_WRITE_V2               0x00010dabu
+#define WSA_ASM_DATA_EVENT_WRITE_DONE_V2        0x00010d99u
+#define WSA_ASM_SESSION_EVENT_RX_UNDERFLOW      0x00010c17u
+#define WSA_ASM_SHMEM_4K_POOL                   3
+#define WSA_PCM_WRITE_TOKEN                     0x80000000u     /* | the period: what a write's "done" carries back */
+#define WSA_PCM_PERIODS                         8
+#define WSA_PCM_PERIOD_FRAMES                   960             /* 20 ms */
+#define WSA_PCM_PERIOD_BYTES                    (WSA_PCM_PERIOD_FRAMES * 4)
+
+static LCK_GRP_DECLARE(wsa_pcm_lock_group, "hakios-speaker");
+static LCK_MTX_DECLARE(wsa_pcm_lock, &wsa_pcm_lock_group);  /* the node, its periods and counters */
+
+static uintptr_t wsa_pcm_memory;
+static uint64_t wsa_pcm_address;          /* as the DSP is to know it */
+static uint32_t wsa_pcm_handle;
+static bool wsa_pcm_taken, wsa_pcm_mapped, wsa_pcm_stream_open;
+static bool wsa_pcm_live;                 /* a live session is up and the thread is parked on it */
+static volatile bool wsa_pcm_stop;        /* the last close: the parked thread takes everything down */
+static unsigned wsa_pcm_opens, wsa_pcm_period, wsa_pcm_fill;  /* fill: frames in the current period */
+static volatile uint32_t wsa_pcm_inflight, wsa_pcm_returned; /* periods sent / given back, a bit each */
+static uint64_t wsa_pcm_frames, wsa_pcm_dropped;              /* frames taken in / dropped (busy or lost) */
+static volatile uint32_t wsa_pcm_done, wsa_pcm_errors, wsa_pcm_underflows;
+
+/* The DSP's events: the "done" of every write, and underflows (board/sound.c events(), its words). */
+static bool
+wsa_pcm_events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload, uint32_t length)
+{
+	if (service != WSA_APR_SVC_ASM) {
+		return false;
+	}
+	if (opcode == WSA_ASM_DATA_EVENT_WRITE_DONE_V2 && (token & WSA_PCM_WRITE_TOKEN)) {
+		if (length >= 16 && payload[3] != 0) {
+			OSIncrementAtomic((volatile SInt32 *)&wsa_pcm_errors);
+		}
+		OSIncrementAtomic((volatile SInt32 *)&wsa_pcm_done);
+		OSBitOrAtomic(1u << (token & 31), &wsa_pcm_returned);
+		return true;
+	}
+	if (opcode == WSA_APR_BASIC_RSP_RESULT && (token & WSA_PCM_WRITE_TOKEN)) {
+		/* (a write the DSP refused outright: it answers it as a command) */
+		OSIncrementAtomic((volatile SInt32 *)&wsa_pcm_errors);
+		OSIncrementAtomic((volatile SInt32 *)&wsa_pcm_done);
+		OSBitOrAtomic(1u << (token & 31), &wsa_pcm_returned);
+		return true;
+	}
+	if (opcode == WSA_ASM_SESSION_EVENT_RX_UNDERFLOW) {
+		OSIncrementAtomic((volatile SInt32 *)&wsa_pcm_underflows);
+		return true;
+	}
+	return false;
+}
+
+/* One period out, ASM_DATA_CMD_WRITE_V2, board/sound.c period_write()'s packet. With wsa_pcm_lock held;
+ * the period is known free (its bit cleared by the caller when the DSP gave it back). */
+static void
+wsa_pcm_flush_locked(uint32_t frames)
+{
+	uint32_t period = wsa_pcm_period;
+	int16_t *samples = (int16_t *)(wsa_pcm_memory + 4096 * period);
+	uint32_t write[8] = { (uint32_t)(wsa_pcm_address + 4096 * period), (uint32_t)((wsa_pcm_address + 4096 * period) >> 32),
+						  wsa_pcm_handle, WSA_PCM_PERIOD_BYTES, period, 0, 0, 0 };
+
+	/* the DSP reads memory, not our caches */
+	hakios_cache_clean((uintptr_t)samples, (uintptr_t)samples + WSA_PCM_PERIOD_BYTES);
+	if (!hakios_adsp_apr(WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_PCM_WRITE_TOKEN | period, WSA_ASM_DATA_CMD_WRITE_V2, write,
+		sizeof(write), 0, NULL)) {
+		wsa_pcm_errors++;
+		wsa_pcm_dropped += frames;
+		say("speaker-wsa: the write of period %u could not be sent (dropped frames so far: %llu)\n", period,
+			(unsigned long long)wsa_pcm_dropped);
+	} else {
+		OSBitOrAtomic(1u << period, &wsa_pcm_inflight);
+		OSBitAndAtomic(~(1u << period), &wsa_pcm_returned);
+	}
+	wsa_pcm_period = (period + 1) % WSA_PCM_PERIODS;
+	wsa_pcm_fill = 0;
+}
+
+/* Is this period the DSP's to read still? With wsa_pcm_lock held; a given-back bit frees it. */
+static bool
+wsa_pcm_period_busy(unsigned period)
+{
+	if (wsa_pcm_returned & (1u << period)) {
+		OSBitAndAtomic(~(1u << period), &wsa_pcm_returned);
+		OSBitAndAtomic(~(1u << period), &wsa_pcm_inflight);
+	}
+	return (wsa_pcm_inflight & (1u << period)) != 0;
+}
+
+static int
+wsa_pcm_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	int16_t discard[64 * 2];
+	int error = 0;
+
+	lck_mtx_lock(&wsa_pcm_lock);
+	if (!wsa_pcm_stream_open) {
+		lck_mtx_unlock(&wsa_pcm_lock);
+		return ENXIO;           /* (the live session is down: nothing takes the frames) */
+	}
+	while (uio_resid(uio) >= WSA_PCM_CHANNELS * (WSA_PCM_BITS / 8) && error == 0) {
+		uint32_t frames = (uint32_t)uio_resid(uio) / (WSA_PCM_CHANNELS * (WSA_PCM_BITS / 8)), chunk;
+		int16_t *samples;
+
+		if (wsa_pcm_fill == 0 && wsa_pcm_period_busy(wsa_pcm_period)) {
+			/* the DSP is still reading this period: drop whole periods' worth, never overwrite it */
+			chunk = frames < WSA_PCM_PERIOD_FRAMES ? frames : WSA_PCM_PERIOD_FRAMES;
+			error = uiomove((caddr_t)discard, (int)(chunk * 4 > sizeof(discard) ? sizeof(discard) : chunk * 4), uio);
+			if (error == 0 && chunk * 4 > sizeof(discard)) {
+				/* discard in the rest of this chunk too (the accounting is the chunk's, once) */
+				uint32_t left = chunk * 4 - (uint32_t)sizeof(discard);
+				while (left > 0 && error == 0) {
+					uint32_t n = left < sizeof(discard) ? left : (uint32_t)sizeof(discard);
+					error = uiomove((caddr_t)discard, (int)n, uio);
+					left -= n;
+				}
+			}
+			if (error == 0) {
+				wsa_pcm_dropped += chunk;
+			}
+			continue;
+		}
+		chunk = WSA_PCM_PERIOD_FRAMES - wsa_pcm_fill;
+		if (chunk > frames) {
+			chunk = frames;
+		}
+		samples = (int16_t *)(wsa_pcm_memory + 4096 * wsa_pcm_period) + wsa_pcm_fill * WSA_PCM_CHANNELS;
+		error = uiomove((caddr_t)samples, (int)(chunk * 4), uio);
+		if (error == 0) {
+			wsa_pcm_frames += chunk;
+			wsa_pcm_fill += chunk;
+			if (wsa_pcm_fill == WSA_PCM_PERIOD_FRAMES) {
+				wsa_pcm_flush_locked(WSA_PCM_PERIOD_FRAMES);
+			}
+		}
+	}
+	lck_mtx_unlock(&wsa_pcm_lock);
+	return error;
+}
+
+/* what is playing, and how much has been taken in: two words once (board/torch.c's one-word read) */
+static int
+wsa_pcm_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint32_t state[2];
+	int error;
+
+	lck_mtx_lock(&wsa_pcm_lock);
+	state[0] = (wsa_pcm_stream_open && wsa_pcm_opens > 0) ? 1 : 0;
+	state[1] = (uint32_t)wsa_pcm_frames;
+	lck_mtx_unlock(&wsa_pcm_lock);
+	if (uio_offset(uio) != 0) {
+		return 0;               /* (the state once a read: the end after it, so that a reader to the end ends) */
+	}
+	error = uiomove((caddr_t)state, (int)MIN(sizeof(state), (size_t)uio_resid(uio)), uio);
+	return error;
+}
+
+static int
+wsa_pcm_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	lck_mtx_lock(&wsa_pcm_lock);
+	if (wsa_pcm_stop) {
+		lck_mtx_unlock(&wsa_pcm_lock);
+		return ENXIO;           /* (the one live session is down: no reopen until the run restarts) */
+	}
+	wsa_pcm_opens++;
+	lck_mtx_unlock(&wsa_pcm_lock);
+	return 0;
+}
+
+/* (on the last close: the part-filled period out, silence behind it, and the thread told to stop) */
+static int
+wsa_pcm_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	lck_mtx_lock(&wsa_pcm_lock);
+	if (wsa_pcm_stream_open && wsa_pcm_fill > 0) {
+		int16_t *samples = (int16_t *)(wsa_pcm_memory + 4096 * wsa_pcm_period) + wsa_pcm_fill * WSA_PCM_CHANNELS;
+
+		memset(samples, 0, (WSA_PCM_PERIOD_FRAMES - wsa_pcm_fill) * 4);
+		wsa_pcm_flush_locked(wsa_pcm_fill);
+	}
+	if (wsa_pcm_opens > 0) {
+		wsa_pcm_opens--;
+	}
+	if (wsa_pcm_opens == 0) {
+		wsa_pcm_stop = true;
+	}
+	lck_mtx_unlock(&wsa_pcm_lock);
+	return 0;
+}
+
+static const struct cdevsw wsa_pcm_cdevsw = {
+	.d_open = wsa_pcm_dev_open, .d_close = wsa_pcm_dev_close, .d_read = wsa_pcm_dev_read, .d_write = wsa_pcm_dev_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+static bool
+wsa_pcm_node_make(void)
+{
+	int major = cdevsw_add(-1, &wsa_pcm_cdevsw);
+
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-speaker") == NULL) {
+		say("speaker-wsa: /dev/hakios-speaker cannot be made\n");
+		return false;
+	}
+	say("speaker-wsa: /dev/hakios-speaker is up: writes of 16-bit stereo frames at 48 kHz play until the last close\n");
+	return true;
+}
+
+/* The live session, taken down (board/mic.c path-off's order: stream, unmap, events, memory). */
+static void
+wsa_pcm_session_close(void)
+{
+	uint32_t handle = wsa_pcm_handle;
+
+	if (wsa_pcm_stream_open) {
+		(void)wsa_command("the stream, closed", WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_CLOSE, NULL, 0, 0,
+			NULL);
+		wsa_pcm_stream_open = false;
+	}
+	if (wsa_pcm_mapped) {
+		(void)wsa_command("our periods, unmapped", WSA_APR_SVC_ASM, 0, WSA_ASM_CMD_SHARED_MEM_UNMAP_REGIONS, &handle,
+			sizeof(handle), 0, NULL);
+		wsa_pcm_mapped = false;
+	}
+	hakios_adsp_apr_events_second(NULL);
+	if (wsa_pcm_taken) {
+		hakios_audio_dsp_memory_put();
+		wsa_pcm_taken = false;
+	}
+	wsa_pcm_live = false;
+	say("speaker-wsa: the live PCM session is closed (%llu frames taken in, %llu dropped, %u periods given back, %u "
+		"with an error, %u underflows)\n", (unsigned long long)wsa_pcm_frames, (unsigned long long)wsa_pcm_dropped,
+		wsa_pcm_done, wsa_pcm_errors, wsa_pcm_underflows);
+}
+
+/* sound=4's session: the probe's, kept up. False -- and nothing left open but what the DSP may have
+ * opened unanswered-for, closed all the same -- when the DSP is not up (the probe's REFUSED, and no
+ * node: node creation is the caller's next step only on true here). */
+static bool
+wsa_pcm_session_live(void)
+{
+	struct hakios_apr_answer answer;
+	struct {
+		uint16_t pool, regions;
+		uint32_t property;
+		uint32_t low, high, size;
+	} __attribute__((packed)) map;
+	struct {
+		uint32_t flags;
+		uint16_t sink, bits;
+		uint32_t topology, format;
+	} __attribute__((packed)) write = { 0, 0, WSA_PCM_BITS, WSA_ASM_TOPOLOGY_NONE,
+										WSA_ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2 };
+	struct {
+		uint32_t size;
+		uint16_t channels, bits;
+		uint32_t rate;
+		uint16_t is_signed, reserved;
+		uint8_t map[8];
+	} __attribute__((packed)) format = { 20, WSA_PCM_CHANNELS, WSA_PCM_BITS, WSA_PCM_RATE, 1, 0, { 1, 2 } };
+	uint32_t run[3] = { 0, 0, 0 };
+	uint32_t bytes = 0;
+	bool opened = false, ok = false;
+
+	if (!wsa_command("the DSP core service: are its audio services up", WSA_APR_SVC_ADSP_CORE, 0,
+		WSA_AVCS_CMD_ADSP_EVENT_GET_STATE, NULL, 0, WSA_AVCS_CMDRSP_ADSP_EVENT_GET_STATE, &answer) ||
+		answer.words[0] != 1) {
+		say("speaker-wsa: REFUSED, no live PCM session and no /dev/hakios-speaker: the audio DSP is not started or not "
+			"saying up (the apr_audio_svc channel closed, or its core service's state is not 1); blocker: the DSP itself\n");
+		return false;
+	}
+	if (!hakios_audio_dsp_memory(&wsa_pcm_memory, &wsa_pcm_address, &bytes) || bytes < WSA_PCM_PERIODS * 4096) {
+		say("speaker-wsa: REFUSED, no live PCM session: no memory the DSP can see\n");
+		return false;
+	}
+	wsa_pcm_taken = true;
+	map.pool = WSA_ASM_SHMEM_4K_POOL;
+	map.regions = 1;
+	map.property = 0;
+	map.low = (uint32_t)wsa_pcm_address;
+	map.high = (uint32_t)(wsa_pcm_address >> 32);
+	map.size = WSA_PCM_PERIODS * 4096;
+	hakios_adsp_apr_events_second(wsa_pcm_events);
+	ok = wsa_command("our periods for the speaker, mapped for the DSP", WSA_APR_SVC_ASM, 0,
+		WSA_ASM_CMD_SHARED_MEM_MAP_REGIONS, &map, sizeof(map), WSA_ASM_CMDRSP_SHARED_MEM_MAP_REGIONS, &answer);
+	if (ok) {
+		wsa_pcm_mapped = true;
+		wsa_pcm_handle = answer.words[0];
+		say("speaker-wsa: our %u pages at %#llx are the DSP's handle %#x\n", WSA_PCM_PERIODS, (unsigned long long)wsa_pcm_address,
+			wsa_pcm_handle);
+		ok = wsa_command("a PCM stream opened for writing: 16-bit linear PCM, no processing", WSA_APR_SVC_ASM,
+			WSA_STREAM_PORT, WSA_ASM_STREAM_CMD_OPEN_WRITE_V3, &write, sizeof(write), 0, NULL);
+		opened = ok || wsa_unanswered;
+		if (opened) {
+			/* (an open the DSP did not answer for may have happened all the same: the close below) */
+			wsa_pcm_stream_open = true;
+		}
+	}
+	if (ok) {
+		ok = wsa_command("the stream's format: 2 channels of 16 bits at 48 kHz, left and right", WSA_APR_SVC_ASM,
+			WSA_STREAM_PORT, WSA_ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2, &format, sizeof(format), 0, NULL);
+	}
+	if (ok) {
+		ok = wsa_command("the session, run", WSA_APR_SVC_ASM, WSA_STREAM_PORT, WSA_ASM_SESSION_CMD_RUN_V2, run,
+			sizeof(run), 0, NULL);
+	}
+	if (!ok) {
+		wsa_pcm_session_close();
+		return false;
+	}
+	wsa_pcm_live = true;
+	say("speaker-wsa: the live PCM session is up (opened, formatted, run): /dev/hakios-speaker next\n");
+	return true;
+}
+
 /* the wsa881x slaves by their enumerator IDs, as the downstream tree's reg values: the low word
  * (SLAVE_DEV_ID_1) carries part-high, the manufacturer and a per-slave last byte; the byte above
  * it (SLAVE_DEV_ID_2's low byte) is the part's low byte (0x10 for both parts). Mainline wsa881x.c
@@ -2122,7 +2473,7 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 		if (!done) {
 			say("speaker-wsa: the macro clocks are not voted (the DSP unanswered or refused): the amplifiers are not programmed\n");
 		} else {
-			if (wsa_level == 3 && !wsa_rx_clocks_on()) {
+			if (wsa_level >= 3 && !wsa_rx_clocks_on()) {
 				third_ok = false;   /* (RX skipped or refused: sound=2 below still runs; sound=3 stops short) */
 			}
 			done = wsa_master_on() && wsa_enumerate() != 0;
@@ -2135,8 +2486,24 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 				}
 			}
 		}
-		if (done && wsa_level == 3 && third_ok && !wsa_pcm_session()) {
-			third_ok = false;   /* (the session refused or incomplete: standby below still runs) */
+		if (done && wsa_level >= 3 && third_ok) {
+			bool session_ok = (wsa_level == 3) ? wsa_pcm_session() : wsa_pcm_session_live();
+
+			if (!session_ok) {
+				third_ok = false;   /* (the session refused or incomplete: standby below still runs) */
+			} else if (wsa_level == 4 && !wsa_pcm_node_make()) {
+				wsa_pcm_session_close();
+				third_ok = false;
+			}
+		}
+		if (wsa_pcm_live) {
+			/* (sound=4: everything stays up -- clocks, master, programmed amplifiers, the
+			 * live session -- until the node's last close; the session close is the probe's
+			 * close, done from here, then standby and the rest below as at sound=3.) */
+			while (!wsa_pcm_stop && !leaving) {
+				sleep_ms(20);
+			}
+			wsa_pcm_session_close();
 		}
 		if (wsa_amp_count != 0 && (done || wsa_broken)) {
 			for (unsigned i = 0; i < wsa_amp_count; i++) {
@@ -2148,7 +2515,7 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 		wsa_clocks_off();
 		wsa_pins_restore();
 	}
-	if (wsa_level == 3 && !third_ok) {
+	if (wsa_level >= 3 && !third_ok) {
 		say("speaker-wsa: STOPPED SHORT at the playback groundwork (RX clocks/PCM session): see above; every pin restored as found\n");
 	} else {
 		say("speaker-wsa: %s\n", done || wsa_level < 2 ? "done" : "STOPPED SHORT: see above; every pin restored as found");
@@ -2182,7 +2549,8 @@ hakios_speaker_wsa_init(void)
 		wsa_level = 0;
 		return;
 	}
-	wsa_level = wsa_level > 3 ? 3 : wsa_level;  /* (sound=3: RX clocks + PCM session groundwork, below; nothing higher here yet) */
+	wsa_level = wsa_level > 4 ? 4 : wsa_level;  /* (sound=3: RX clocks + PCM session groundwork; sound=4: the live session
+	 * and /dev/hakios-speaker, below) */
 	if (kernel_thread_start(wsa_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	} else {
