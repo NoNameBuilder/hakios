@@ -2565,7 +2565,14 @@ apfs_rw_sync(mount_t mp, __unused int waitfor, __unused vfs_context_t ctx)
 void
 apfs_rw_sync_all(void)
 {
+	uint64_t start = mach_absolute_time();
 	for (;;) {
+		uint64_t elapsed_ns;
+		absolutetime_to_nanoseconds(mach_absolute_time() - start, &elapsed_ns);
+		if (elapsed_ns >= 10ull * NSEC_PER_SEC) {
+			printf("apfs-rw: sync_all stopped at its deadline (10 s): what is still dirty stays as the last commit left it\n");
+			return;
+		}
 		struct apfs_rwmount *rm;
 		bool any = false;
 

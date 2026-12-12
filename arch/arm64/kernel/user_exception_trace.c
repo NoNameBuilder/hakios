@@ -310,8 +310,13 @@ ustacks_task(task_t task, struct proc *proc)
 	    proc_name_address(proc), proc_pid(proc), count, slide, (unsigned long)secs, (unsigned)usecs / 1000, nanos / 1000);
 	ustacks_say(line);
 
+	uint64_t deadline;
+	clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
 	old_map = vm_map_switch_to(map);
 	for (unsigned i = 0; i < count; i++) {
+		if (mach_absolute_time() >= deadline) {
+			break;
+		}
 		uint64_t frame[2], fp = snap[i].fp;
 
 		/* (a thread that runs shows where it last came into the kernel, not where it is) */

@@ -1173,6 +1173,9 @@ hk_stack_snapshot(void)
 		loader_log_line("stacks: another snapshot is still being taken: this one is left out\n");
 		return;
 	}
+	uint64_t deadline;
+	bool overdue = false;
+	clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
 	PE_parse_boot_arg_str("stacks", wanted, sizeof(wanted));
 	lck_mtx_lock(&tasks_threads_lock);
 	queue_iterate(&tasks, task, task_t, tasks) {
@@ -1199,6 +1202,9 @@ hk_stack_snapshot(void)
 	lck_mtx_unlock(&tasks_threads_lock);
 
 	for (unsigned t = 0; t < nfound; t++) {
+		if (overdue) {
+			break;
+		}
 		static struct { uint64_t id, pc, lr, fp; } regs[HK_THREADS];
 		unsigned nregs = 0;
 		thread_t thread;
@@ -1232,6 +1238,10 @@ hk_stack_snapshot(void)
 			if (vm_map_read_user(task->map, task->all_image_info_addr, head, sizeof(head)) == KERN_SUCCESS &&
 			    vm_map_read_user(task->map, task->all_image_info_addr + 8, &array, sizeof(array)) == KERN_SUCCESS) {
 				for (uint32_t i = 0; i < head[1] && i < 1024; i++) {
+					if (mach_absolute_time() >= deadline) {
+						overdue = true;
+						break;
+					}
 					uint64_t info[3];
 					char path[96] = "";
 
@@ -1249,6 +1259,10 @@ hk_stack_snapshot(void)
 			}
 		}
 		for (unsigned r = 0; r < nregs; r++) {
+			if (mach_absolute_time() >= deadline) {
+				overdue = true;
+				break;
+			}
 			uint64_t fp = regs[r].fp, frame[2];
 			char chain[120];
 			size_t used = 0;
@@ -1269,6 +1283,9 @@ hk_stack_snapshot(void)
 			loader_log_line(line);
 		}
 		task_deallocate(task);
+	}
+	if (overdue) {
+		loader_log_line("stacks: snapshot stopped at its deadline\n");
 	}
 	os_atomic_store(&busy, 0, release);
 }
