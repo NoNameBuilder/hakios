@@ -766,10 +766,11 @@ ce_init_pipes(void)
 static const char *
 htif_send(unsigned pipe_id, const void *buf, unsigned length)
 {
-	static const struct { unsigned pipe, nentries, shadow_off, maxlen; } src[3] = {
+	struct htif_src_tab { unsigned pipe, nentries, shadow_off, maxlen; };
+	static const struct htif_src_tab src[3] = {
 		{ 0, 16, 0x32000, 2048 }, { 3, 32, 0x3200c, 2048 }, { 4, 2048, 0x32010, 256 },
 	};
-	const struct { unsigned pipe, nentries, shadow_off, maxlen; } *s = NULL;
+	const struct htif_src_tab *s = NULL;
 	uint8_t *ring;
 	uint32_t *desc;
 	unsigned mask, idx, next;
@@ -1902,7 +1903,7 @@ htt_setup(void)
 		for (i = 0; i < 2048; i++) {
 			put64((uint8_t *)ring + i * 8, htt_rxbufs_phys + i * 2048);
 		}
-		FlushPoC_DcacheRegion(bufs, 2048 * 2048);
+		FlushPoC_DcacheRegion((vm_offset_t)bufs, 2048 * 2048);
 		FlushPoC_DcacheRegion(ring, 2048 * 8);
 	}
 	page = 0;
@@ -2499,7 +2500,7 @@ wifi_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	st.freq = htc_ctx.ap_freq;
 	st.if_rx = htc_ctx.if_rx;
 	st.if_tx = htc_ctx.if_tx;
-	return uiomove((caddr_t)&st, (int)MIN(sizeof(st), (size_t)uio_resid(uio)), uio);
+	return uiomove((caddr_t)&st, (int)(sizeof(st) < (size_t)uio_resid(uio) ? sizeof(st) : (size_t)uio_resid(uio)), uio);
 }
 
 static int
