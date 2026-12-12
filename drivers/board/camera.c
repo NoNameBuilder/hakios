@@ -3094,6 +3094,7 @@ camss_probe(void)
 	say("camera: CSID-lite version %#x\n", rd(csid + CSID_HW_VERSION));
 	say("camera: CSIPHY%u version %#x status %#x\n", hw->csiphy, version,
 	    rd(csiphy + CSIPHY_CMN_STATUSn(0)));
+	say("camera: IFE-lite version %#x bus %#x\n", rd(ife + IFE_HW_VERSION), rd(ife + BUS_HW_VERSION));
 	uint8_t lanes = 0;
 	uint32_t lane_enable = 0x80;       /* clock lane (3ph :46 BIT(7)) */
 
