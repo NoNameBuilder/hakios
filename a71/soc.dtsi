@@ -134,10 +134,11 @@
 	};
 
 	// The way to the other processors, for the feature "adsp": A71 values from its live tree
-	// (tmp/adspbringup report SS5), except ipcc, which no A71 tree on disk names.
+	// (tmp/adspbringup report SS5); ipcc base as the modem driver hardcodes it (mpss.c:662,
+	// same SoC) -- A71 DTs on disk name no ipcc node, visit harvest to confirm.
 	ipc {
 		aoss = <0x0c300000>;        // qmp_aop@c300000, reg (live.dts:3439-3442)
-		ipcc = <0>;                 // TODO harvest: qcom,ipcc reg for SM7150 (template 0x00408000 unverified for A71); 0 keeps adsp.c refusing
+		ipcc = <0x00408000>;        // qcom,ipcc reg (mpss.c:662 hardcode; template soc.dtsi:145); driver needs base only, clients in adsp.c
 		smem = <0x86000000>;        // memory-region of the qcom,smem node (live.dts:17757-17759); == XBL SMEM
 		smem-size = <0x00200000>;   // (live.dts:17757-17759)
 		smem-lock = <0x01f43000>;   // smem hwlocks <&tcsr_mutex 3>: 0x1f40000 + 3*0x1000 (live.dts:3066-3075)
