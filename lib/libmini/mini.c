@@ -405,6 +405,19 @@ strchr(const char *s, int c)
 	}
 }
 
+char *strrchr(const char *s, int c)
+{
+	const char *last = (void *)0;
+	for (;; s++) {
+		if (*s == (char)c) {
+			last = s;
+		}
+		if (!*s) {
+			return (char *)last;
+		}
+	}
+}
+
 void *
 memcpy(void *dst, const void *src, size_t n)
 {
