@@ -159,6 +159,11 @@ static const struct chip {
 	 * the probe below refuses (the DTBO rear node carries no slave address). */
 	{ "S5KGW1", "camera-s5kgw1.tab", REGS_SMIA, 0, 0, false, 0, 0 },
 	{ "IMX682", "camera-imx682.tab", REGS_SMIA, 0, 0, false, 0, 0 },
+	/* A71 rear4 macro (DTBO cam-sensor@4; stock cam_sysfs_init.c rear4 branch,
+	 * ID 0x3540 in stock cam_sensor_util.h). Probe-only: no module file on disk, so
+	 * bayer/regs/gain are unsourced placeholders (0); the probe below refuses (the
+	 * DTBO node carries no slave address, its rails/reset are PM6150/PM6150L). */
+	{ "GC5035", "camera-gc5035.tab", REGS_SMIA, 0, 0, false, 0, 0 },
 };
 /* a sensor as the rest of this file works on it: the board's wiring, its chip's ways, its clocks' registers */
 struct sensor_hw {
@@ -1622,6 +1627,74 @@ probe_rear_main(void)
 		say("camera: rear probe: %s at slave %#x reg %#x: %s%s\n", rear_probe_ids[i].chip, rear_probe_ids[i].slave,
 		    rear_probe_ids[i].id_reg, answered ? "reads " : "no answer",
 		    answered && ((id[0] << 8 | id[1]) & 0xffff) == rear_probe_ids[i].id ? ": MATCH" : "");
+	}
+	/* (no stream-on, no register tables: power_down() at the call site) */
+}
+
+/*
+ * The A71 rear4 (macro) probe (cam=2, cam_sensor=rear4, on a GC5035 board that
+ * has no module file): the DTBO cam-sensor@4 wiring runs on CCI 0 master 1 (the
+ * front sensor's bus), MCLK3 (tlmm 15, camcc clock 0x54, 24 MHz), CSIPHY 2. Its
+ * rails are not the framework's to switch: vio is pm6150_l13 (RPMh, no supply
+ * kind) and vana/vdig are switches on PM6150L GPIOs 12/10 (the profiles carry
+ * no supply for them); its reset is PM6150L GPIO 11, likewise not a SoC
+ * pin this file can drive, so the profile's reset is 0 and nothing here drives
+ * it (reset_driven stays false, so find_pins()/power_down() never write the 0).
+ * ponytail: the slave address is UNKNOWN (0) and refused until a sensormodule
+ * harvest sources it (the DTBO node carries none, unlike the front's); the ID
+ * value 0x3540 is stock cam_sensor_util.h's, the ID registers are GalaxyCore
+ * family patterns (mainline gc2145: 0x00f0, gc05a2: 0x03f0), not per-chip proof.
+ */
+static const struct {
+	uint8_t         slave;          /* (unsourced: DTBO cam-sensor@4 has no slave-addr) */
+	uint16_t        id_reg[2];      /* (gc2145, gc05a2 patterns) */
+	uint32_t        id;             /* (stock cam_sensor_util.h SENSOR_ID_GC5035) */
+} rear4_probe_id = { 0, { 0x00f0, 0x03f0 }, 0x3540 };
+
+static bool
+probe_rear4_chip(void)
+{
+	return strcmp(hw->chip, "GC5035") == 0;
+}
+
+static void
+probe_rear4_main(void)
+{
+	const struct hakios_camera_supply *order[3] = { &hw->vio, &hw->vdig, &hw->vana };
+
+	say("camera: rear4 probe: vio (pm6150_l13 1800mV) not switched: no supply kind for it\n");
+	say("camera: rear4 probe: vana/vdig (pm6150l gpio12/gpio10 switches) not switched: no supply kind for PMIC GPIOs\n");
+	say("camera: rear4 probe: reset (pm6150l gpio11) not driven: not a SoC pin\n");
+	if (rear4_probe_id.slave == 0) {
+		say("camera: rear4 probe: slave address unsourced (no module file): not probed\n");
+		return;
+	}
+	for (unsigned i = 0; i < 3; i++) {
+		if (order[i]->kind != HAKIOS_SUPPLY_NONE && !supply_on(order[i])) {
+			say("camera: rear4 probe: a supply did not come on\n");
+			return;
+		}
+	}
+	if (!gdsc_on() || !mclk_on(24000)) {
+		return;
+	}
+	sensor_delay(2000);	/* (no reset to release: its pin is not reachable here, above) */
+	for (unsigned r = 0; r < 2; r++) {
+		uint8_t where[2] = { (uint8_t)(rear4_probe_id.id_reg[r] >> 8), (uint8_t)rear4_probe_id.id_reg[r] }, id[2] = { 0, 0 };
+		bool answered = false;
+
+		for (unsigned go = 0; go < 20 && !answered; go++) {
+			answered = i2c_transfer(&cci_bus, rear4_probe_id.slave, where, 2, id, 2);
+			if (!answered) {
+				wait_ms(2);
+			}
+		}
+		if (answered) {
+			say("camera: rear4 id 0x%04x%s\n", (id[0] << 8 | id[1]) & 0xffff,
+			    ((id[0] << 8 | id[1]) & 0xffff) == rear4_probe_id.id ? " (GC5035)" : "");
+		} else {
+			say("camera: rear4 probe: no answer at slave %#x reg %#x\n", rear4_probe_id.slave, rear4_probe_id.id_reg[r]);
+		}
 	}
 	/* (no stream-on, no register tables: power_down() at the call site) */
 }
@@ -4693,6 +4766,8 @@ camera_thread(__unused void *parameter, __unused wait_result_t result)
 			probe_front_main();	/* (front sensor with no module file: ID probe only) */
 		} else if (probe_rear_chip()) {
 			probe_rear_main();	/* (dual-source rear main with no module file: ID probe only) */
+		} else if (probe_rear4_chip()) {
+			probe_rear4_main();	/* (rear4 macro with no module file: ID probe only) */
 		}
 		power_down();
 		look();

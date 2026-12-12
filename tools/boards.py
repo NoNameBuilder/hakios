@@ -144,8 +144,8 @@ SUPPLY = re.compile(r's2m([1-7]) (\d{3,4})mV|ldo([1-7]) (\d{3,4})mV|gpio(\d{1,3}
 # the supply a lens motor may need switched on: an RPMh regulator by its name in the command database, at a voltage
 FOCUS_SUPPLY = re.compile(r'([a-z]{3,4}[a-z]?[0-9]{1,2}) (\d{3,4})mV')
 # the sensor chips the camera driver knows (board/camera.c, chips[]: their registers, colour order and gains)
-CAMERA_CHIPS = ('OV02B10', 'S5KHM2SD', 'OV16A1Q', 'S5K4H7', 'IMX616', 'S5KGW1', 'IMX682')
-# (IMX616/S5KGW1/IMX682: the A71's sensors, probe-only in board/camera.c -- no module files yet; S5KGW1 or IMX682 per unit, dual-source)
+CAMERA_CHIPS = ('OV02B10', 'S5KHM2SD', 'OV16A1Q', 'S5K4H7', 'IMX616', 'S5KGW1', 'IMX682', 'GC5035')
+# (IMX616/S5KGW1/IMX682/GC5035: the A71's sensors, probe-only in board/camera.c -- no module files yet; S5KGW1 or IMX682 per unit, dual-source)
 CAMERA_SENSOR = {'name': (str, True), 'chip': (CAMERA_CHIPS, True), 'cci': ([int], True), 'pins': ([int], True),
                  'reset': (int, True), 'mclk': (int, True), 'mclk_pin': (int, True), 'csiphy': (int, True),
                  'vana': (SUPPLY, False), 'vdig': (SUPPLY, False), 'vio': (SUPPLY, False),
