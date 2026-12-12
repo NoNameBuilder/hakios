@@ -148,7 +148,7 @@ shader(unsigned type, const char *text)
  * From these it can be told what a slow frame is slow at: the pieces written to memory and read
  * from it, or the pixels drawn.
  */
-static void
+static int
 fill(int width, int height)
 {
 	static const float all[] = { -1, -1, 1, -1, -1, 1, 1, 1 }, some[] = { -0.1f, -0.1f, 0.1f, -0.1f, -0.1f, 0.1f, 0.1f, 0.1f };
@@ -172,7 +172,8 @@ fill(int width, int height)
 	int textured, colour, good = 0;
 
 	if (pixels == NULL) {
-		return;
+		printf("gl_test: fill: no memory for the picture\n");
+		return 1;
 	}
 	for (size_t i = 0; i < (size_t)width * (size_t)height; i++) {
 		pixels[i] = 0x80404040u + ((uint32_t)i * 2654435761u >> 28);
@@ -203,7 +204,7 @@ fill(int width, int height)
 	glGetProgramiv(program, GL_LINK_STATUS, &good);
 	if (!good || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
 		printf("gl_test: fill: no program or no framebuffer\n");
-		return;
+		return 1;
 	}
 	glUseProgram(program);
 	textured = glGetUniformLocation(program, "textured");
@@ -243,6 +244,7 @@ fill(int width, int height)
 		printf("gl_test: fill: %-46s %5llu us (the longest %llu)\n", kinds[k].what, least, most);
 	}
 	printf("gl_test: fill: error %#x\n", glGetError());
+	return 0;
 }
 
 int
@@ -275,8 +277,7 @@ main(int argc, char **argv)
 	printf("gl_test: %s; %s; %s\n", (const char *)glGetString(GL_VENDOR), (const char *)glGetString(GL_RENDERER),
 	    (const char *)glGetString(GL_VERSION));
 	if (argc > 1 && strcmp(argv[1], "fill") == 0) {
-		fill(argc > 3 ? atoi(argv[2]) : 1125, argc > 3 ? atoi(argv[3]) : 2436);
-		return 0;
+		return fill(argc > 3 ? atoi(argv[2]) : 1125, argc > 3 ? atoi(argv[3]) : 2436);
 	}
 
 	began = now_ms();
