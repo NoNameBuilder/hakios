@@ -191,7 +191,7 @@
 	gpu {
 		model = "Adreno 618";             // BoardConfigCommon.mk qcom-adreno618 (docs/hardware-baseline.md:170)
 		chip-id = <0x06010800>;           // qcom,chipid (live.dts:17081; sdmmagpie-gpu.dtsi:64)
-		firmware = "fw-gpu-a71";          // the small image's directory (name is ours to choose, as "fw-audio-a71")
+		firmware = "fw";                  // build.sh installs fw-gpu/* into fw/ (as adsp's fw above; userland/build.sh:660)
 		gmem-kb = <512>;                  // Linux catalog SZ_512K (a6xx_catalog.c:742)
 		primitive-fifo = <0x00180000>;    // Linux catalog prim_fifo_threshold (a6xx_catalog.c:751)
 		hang-cycles = <0x1fffff>;         // Linux a6xx_gpu.c:1053 (the else branch: a618; a619 :1048 and a610 :1050 differ)
