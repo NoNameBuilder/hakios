@@ -2962,8 +2962,25 @@ wifi_ifnet_attach(void)
 
 /* WMI start scan (ath10k_wmi_tlv_op_gen_start_scan behind cmd 0x3001 =
  * WMI_TLV_START_SCAN_CMDID): common fields from ath10k_wmi_start_scan_init,
- * 0 channels (firmware default set), 1 broadcast bssid, no ssids/ie. */
-static uint8_t scan_buf[256];
+ * explicit channel freqs (below), 1 broadcast bssid, no ssids/ie.
+ * Channels: mainline ath10k_hw_scan copies the request's channel freqs
+ * (mac.c); ours are the ath10k wiphy tables ath10k_2ghz_channels +
+ * ath10k_5ghz_channels (mac.c CHAN2G/CHAN5G freqs) -- 14 + 27 = 41,
+ * under the 64-entry cap ath10k_wmi_start_scan_verify enforces. The
+ * earlier empty list deferred coverage to a firmware default set that
+ * nothing here programs (mainline programs its scan list explicitly,
+ * ath10k_update_channel_list -- that cmd stays unlanded: its per-channel
+ * reg powers have no sourced values here, see report). */
+static const uint16_t scan_channel_freqs[] = {
+	2412, 2417, 2422, 2427, 2432, 2437, 2442,
+	2447, 2452, 2457, 2462, 2467, 2472, 2484,
+	5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320,
+	5500, 5520, 5540, 5560, 5580, 5600, 5620, 5640,
+	5660, 5680, 5700, 5720, 5745, 5765, 5785, 5805,
+	5825, 5845, 5865,
+};
+#define SCAN_CHANNELS ((unsigned)(sizeof(scan_channel_freqs) / sizeof(scan_channel_freqs[0])))
+static uint8_t scan_buf[512];
 
 static const char *
 wmi_scan(void)
@@ -2992,7 +3009,7 @@ wmi_scan(void)
 	put32(p + 52, 5);		/* probe delay */
 	put32(p + 56, 0x10 ^ 0x20);	/* flags: CHAN_STAT, FILTER_PROBE_REQ inverted (gen) */
 	put32(p + 60, 0);		/* burst duration */
-	put32(p + 64, 0);		/* num channels */
+	put32(p + 64, SCAN_CHANNELS);	/* num channels */
 	put32(p + 68, 1);		/* num bssids */
 	put32(p + 72, 0);		/* num ssids */
 	put32(p + 76, 0);		/* ie len */
@@ -3002,9 +3019,13 @@ wmi_scan(void)
 		p[90 + i] = 0xff;	/* mac mask */
 	}
 	p += 96;
-	put16(p, 16);		/* ARRAY_UINT32: channels (none) */
-	put16(p + 2, 0);
+	put16(p, 16);		/* ARRAY_UINT32: channels */
+	put16(p + 2, (unsigned)(SCAN_CHANNELS * 4));
 	p += 4;
+	for (i = 0; i < SCAN_CHANNELS; i++) {
+		put32(p, scan_channel_freqs[i]);
+		p += 4;
+	}
 	put16(p, 19);		/* ARRAY_FIXED_STRUCT: ssids (none) */
 	put16(p + 2, 0);
 	p += 4;
