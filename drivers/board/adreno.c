@@ -100,6 +100,9 @@
 #include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
+#include <miscfs/devfs/devfs.h>	/* devfs_make_node(): /dev/hakios-adreno (board/torch.c) */
+#include <sys/conf.h>		/* cdevsw, cdevsw_add, makedev */
+#include <sys/uio.h>		/* uiomove, uio_offset, uio_resid */
 #include <sys/stat.h>
 #include <sys/systm.h>
 #include <vm/vm_kern.h>
@@ -4627,6 +4630,95 @@ blocks_of_board(void)
 	return true;
 }
 
+/* /dev/hakios-adreno: the kept GPU's state, read once. The naming
+ * and the one-shot read are board/torch.c's (its one-word level) and
+ * board/speaker.c's node; a write only drains and counts -- asking
+ * for a speed is the power sequence's business, not a node's, and
+ * nothing here touches a register. Created only on the keep path
+ * below (steps done, core running): a probe that failed makes no
+ * node, exactly as it starts no service. */
+struct hakios_gpu_state {
+	uint32_t chip_id;	/* gpu_profile->chip_id (0x06010800 here) */
+	uint32_t cur_khz;	/* core_khz: the speed asked of the GMU */
+	uint32_t default_level;	/* gpu_profile->default_speed */
+	uint32_t speeds;	/* gpu_profile->speed_count, off slot included */
+	uint32_t zap_loaded;	/* zap_is_loaded */
+	uint32_t gmu_runs;	/* gmu_runs */
+	uint32_t writes;	/* no-op writes drained so far */
+};
+
+static uint32_t gpu_node_writes;
+
+static int
+god_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	struct hakios_gpu_state state = {
+		.chip_id = gpu_profile != NULL ? gpu_profile->chip_id : 0,
+		.cur_khz = core_khz,
+		.default_level = gpu_profile != NULL ?
+			gpu_profile->default_speed : 0,
+		.speeds = gpu_profile != NULL ? gpu_profile->speed_count : 0,
+		.zap_loaded = zap_is_loaded ? 1 : 0,
+		.gmu_runs = gmu_runs ? 1 : 0,
+		.writes = gpu_node_writes,
+	};
+
+	if (uio_offset(uio) != 0) {
+		return 0;	/* (the state once a read: torch_read's shape) */
+	}
+	return uiomove((caddr_t)&state, (int)MIN(sizeof(state), (size_t)uio_resid(uio)), uio);
+}
+
+static int
+god_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	/* drain and count: a speed request belongs to the GMU power
+	 * sequence, never to a write here */
+	char scratch[64];
+	int error;
+
+	while (uio_resid(uio) >= (user_ssize_t)sizeof(scratch)) {
+		if ((error = uiomove(scratch, sizeof(scratch), uio)) != 0) {
+			return error;
+		}
+	}
+	if (uio_resid(uio) > 0 && (error = uiomove(scratch, (int)uio_resid(uio), uio)) != 0) {
+		return error;
+	}
+	gpu_node_writes++;
+	return 0;
+}
+
+static int
+god_open(__unused dev_t dev, __unused int flags, __unused int type,
+	 __unused struct proc *p)
+{
+	return 0;
+}
+
+static const struct cdevsw god_cdevsw = {
+	.d_open = god_open, .d_close = god_open, .d_read = god_read,
+	.d_write = god_write, .d_ioctl = eno_ioctl, .d_stop = eno_stop,
+	.d_reset = eno_reset, .d_select = eno_select, .d_mmap = eno_mmap,
+	.d_strategy = eno_strat, .d_type = 0
+};
+
+static void
+gpu_node_up(void)
+{
+	int major = cdevsw_add(-1, &god_cdevsw);
+
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR,
+					 UID_ROOT, GID_WHEEL, 0666,
+					 "hakios-adreno") == NULL) {
+		printf("adreno: /dev/hakios-adreno cannot be made "
+		       "(the GPU itself is up)\n");
+		return;
+	}
+	printf("adreno: /dev/hakios-adreno is up: one-shot state read, "
+	       "writes drained and counted\n");
+}
+
 void
 hakios_adreno_init(void)
 {
@@ -4747,6 +4839,7 @@ hakios_adreno_init(void)
 				    gpu_va >= 2 ? ", with that much again left unmapped after every buffer" : "",
 				    gpu_va);
 			}
+			gpu_node_up();
 			HakiosGPUStart();
 			return;
 		}
