@@ -94,6 +94,9 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_MAX_EVENTS               31
 #define SEC_TS_COORDINATE_EVENT         0
 #define SEC_TS_STATUS_EVENT               1
+#define SEC_TS_GESTURE_EVENT              2
+#define SEC_TS_GESTURE_CODE_DOUBLE_TAP    1       /* (sec_ts.h SEC_TS_GESTURE_CODE_*) */
+#define SEC_TS_GESTURE_CODE_SINGLE_TAP    4
 #define SEC_TS_STYPE_ERR                  1       /* (sec_ts.h TYPE_STATUS_EVENT_ERR; INFO is 2) */
 #define SEC_TS_STYPE_INFO                 2
 #define SEC_TS_ACK_BOOT_COMPLETE          0x00    /* status_id (sec_ts.h SEC_TS_ACK_*) */
@@ -825,7 +828,7 @@ command(uint8_t reg)
 static struct { bool down; uint32_t x, y, kind; } contact[10];
 static uint32_t panel_x, panel_y;       /* the largest coordinates: the board's, until panel info replaces them */
 static uint32_t contacts;               /* how many fingers the chip reports */
-static struct { uint32_t looks, reports, events, positions, failures, reads_failed, firsts, kinds, fields; } seen;
+static struct { uint32_t looks, reports, events, positions, failures, reads_failed, firsts, kinds, fields, wakes; } seen;
 
 static void
 release_all(void)
@@ -940,6 +943,30 @@ status(const uint8_t *event)
 	}
 }
 
+/* A wakeup/gesture report (eid 2, sec_ts_gesture_status): tokened only -- the vendor turns
+ * it into keys (KEY_WAKEUP for double-tap-to-wakeup, sec_ts.c there), never a contact, so
+ * nothing is posted here as a touch. Coordinates are the vendor's raw packing (data1 and
+ * data3's high nibble for x, data2 and data3's low nibble for y), unscaled. */
+static void
+wakeup_report(const uint8_t *event)
+{
+	uint32_t stype = (event[0] >> 2) & 0xf;
+	uint32_t gesture = event[1];
+
+	if (seen.wakes >= 8) {
+		return;
+	}
+	seen.wakes++;
+	if (stype == SEC_TS_GESTURE_CODE_DOUBLE_TAP || stype == SEC_TS_GESTURE_CODE_SINGLE_TAP) {
+		uint32_t x = ((uint32_t)event[2] << 4) | (event[4] >> 4);
+		uint32_t y = ((uint32_t)event[3] << 4) | (event[4] & 0xf);
+
+		say("sec_ts: touch: wakeup report type %u gesture %u x %u y %u\n", stype, gesture, x, y);
+	} else {
+		say("sec_ts: touch: wakeup report type %u gesture %u\n", stype, gesture);
+	}
+}
+
 /*
  * The event stack: one event read (16 bytes), and while the first one's last byte says more are
  * waiting, the next ones. An event whose two low bits are both set is not a report and clears the
@@ -980,6 +1007,8 @@ read_events(void)
 			coordinate(event);
 		} else if ((event[0] & 0x3) == SEC_TS_STATUS_EVENT) {
 			status(event);
+		} else if ((event[0] & 0x3) == SEC_TS_GESTURE_EVENT) {
+			wakeup_report(event);
 		}
 		seen.events++;
 		if (count++ >= left) {
