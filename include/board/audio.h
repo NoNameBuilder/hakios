@@ -149,6 +149,13 @@ void hakios_audio_dsp_memory_speaker_put(void);
 void hakios_adsp_apr_events_second(hakios_apr_events_t handler);
 /* a third handler (the WSA speaker's, board/speaker.c), so a recording and a playback can both be up */
 void hakios_adsp_apr_events_third(hakios_apr_events_t handler);
+/* the LPASS core votes and macro clocks (board/adsp.c), counted across the drivers: board/mic.c
+ * and board/speaker.c vote blocks 3/4 and CLOCK_SET the same core/NPL ids, so the first taker sends
+ * and the last gives back (one side of a duplex stopping does not stop the other's clocks).
+ * _vote's unanswered, if asked, says the DSP did not answer (the handle is then unknown). */
+bool hakios_adsp_lpass_vote(const char *what, uint32_t block, const char *client, bool *unanswered);
+void hakios_adsp_lpass_devote(const char *what, uint32_t block);
+bool hakios_adsp_afe_clock(const char *what, uint32_t id, uint32_t hz, bool on);
 /* boot-arg rec_sound_mic=1: the recording (rec_sound=N) has what the microphone hears (given with hakios_audio_record_fed()),
  * unless rec_sound_fed=1 is given too: that one comes first */
 bool hakios_audio_recording_mic(void);

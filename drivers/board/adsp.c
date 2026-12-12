@@ -2705,6 +2705,182 @@ hakios_adsp_apr_events_third(hakios_apr_events_t handler)
     apr_events_third = handler;
 }
 
+/* ---- the LPASS core votes and macro clocks, shared by board/mic.c and board/speaker.c -------------
+ * Both drivers vote the LPASS_HW_MACRO/DCODEC blocks (3 and 4) and CLOCK_SET the same core and NPL
+ * ids (the profile's afe-clk-tx-core/npl, 0x30c/0x30d by default; board/speaker.c's RX clocks,
+ * 0x30e/0x30f, are its own but counted here too). The first taker sends the vote or clock-set and
+ * the last gives it back, so with a recording and the WSA playback up at once, one side stopping
+ * does not turn off the other's clocks. A single-session run sends and gives back exactly what it
+ * sent before. (Mainline gets this from its clock framework's refcounting over the AFE clocks,
+ * q6afe-dai.c's clk_bulk_prepare_enable; these APR commands are ours to send, so the count is.)
+ * The count lock is held across each send so the count and the send go together; the answer
+ * comes back on the link's thread, which never takes it. */
+#define LPASS_SVC_AFE                   4
+#define LPASS_AFE_SVC_CMD_SET_PARAM     0x000100f3u
+#define LPASS_AFE_MODULE_CLOCK_SET      0x0001028fu
+#define LPASS_AFE_PARAM_ID_CLOCK_SET    0x00010290u
+#define LPASS_AFE_VOTE_REQUEST          0x000100f4u
+#define LPASS_AFE_VOTE_RSP              0x000100f5u
+#define LPASS_AFE_DEVOTE_REQUEST        0x000100f6u
+#define LPASS_BASIC_RSP_RESULT          0x000110e8u
+#define LPASS_VOTE_BLOCKS               5
+#define LPASS_CLOCKS                    8
+
+static LCK_MTX_DECLARE(lpass_lock, &adsp_lock_group);    /* the vote and clock counts below */
+static uint32_t lpass_vote_handle[LPASS_VOTE_BLOCKS], lpass_vote_users[LPASS_VOTE_BLOCKS];
+static struct lpass_clock_user {
+	uint32_t id, users;
+} lpass_clock_users[LPASS_CLOCKS];
+
+bool
+hakios_adsp_lpass_vote(const char *what, uint32_t block, const char *client, bool *unanswered)
+{
+	struct {
+		uint32_t block;
+		char client[8];
+	} __attribute__((packed)) request = { block, { 0 } };
+	struct hakios_apr_answer answer;
+	bool ok = false;
+
+	*unanswered = false;
+	if (block >= LPASS_VOTE_BLOCKS) {
+		return false;
+	}
+	lck_mtx_lock(&lpass_lock);
+	if (lpass_vote_users[block] > 0) {
+		lpass_vote_users[block]++;
+		printf("adsp: %s: already held (%u takers), not voted again\n", what, lpass_vote_users[block]);
+		ok = true;
+	} else {
+		strlcpy(request.client, client, sizeof(request.client));
+		if (!hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_VOTE_REQUEST, &request, sizeof(request), 1000, &answer)) {
+			*unanswered = true;
+			printf("adsp: %s (opcode %#x): NO ANSWER\n", what, LPASS_AFE_VOTE_REQUEST);
+		} else if (answer.opcode == LPASS_BASIC_RSP_RESULT && answer.words[0] == LPASS_AFE_VOTE_REQUEST) {
+			if (answer.words[1] != 0) {
+				printf("adsp: %s: REFUSED: %s\n", what, hakios_apr_status_name(answer.words[1]));
+			}
+		} else if (answer.opcode == LPASS_AFE_VOTE_RSP) {
+			lpass_vote_handle[block] = answer.words[0];
+			lpass_vote_users[block] = 1;
+			printf("adsp: %s: given, handle %u\n", what, lpass_vote_handle[block]);
+			ok = true;
+		} else {
+			printf("adsp: %s: an answer not expected: opcode %#x, %u bytes: %#x %#x\n", what, answer.opcode, answer.length,
+				answer.words[0], answer.words[1]);
+		}
+	}
+	lck_mtx_unlock(&lpass_lock);
+	return ok;
+}
+
+void
+hakios_adsp_lpass_devote(const char *what, uint32_t block)
+{
+	uint32_t request[2] = { block, 0 };
+
+	if (block >= LPASS_VOTE_BLOCKS) {
+		return;
+	}
+	lck_mtx_lock(&lpass_lock);
+	if (lpass_vote_users[block] > 1) {
+		lpass_vote_users[block]--;
+		printf("adsp: %s: still held (%u takers), not given back\n", what, lpass_vote_users[block]);
+		lck_mtx_unlock(&lpass_lock);
+		return;
+	}
+	if (lpass_vote_users[block] == 1) {
+		request[1] = lpass_vote_handle[block];
+		lpass_vote_users[block] = 0;
+		(void)hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_DEVOTE_REQUEST, request, sizeof(request), 1000, NULL);
+	}
+	lck_mtx_unlock(&lpass_lock);
+}
+
+bool
+hakios_adsp_afe_clock(const char *what, uint32_t id, uint32_t hz, bool on)
+{
+	struct {
+		uint32_t module, param;
+		uint16_t size, reserved;
+	} __attribute__((packed)) param = { LPASS_AFE_MODULE_CLOCK_SET, LPASS_AFE_PARAM_ID_CLOCK_SET, 0, 0 };
+	struct {
+		uint32_t version, id, hz;
+		uint16_t attribute, root;
+		uint32_t enable;
+	} __attribute__((packed)) clock = { 1, id, hz, 1, 0, on };
+	struct hakios_apr_answer answer;
+	uint8_t packet[16 + sizeof(param) + sizeof(clock)];
+	uint32_t *head = (uint32_t *)packet;
+	struct lpass_clock_user *slot = NULL;
+	bool ok = false;
+
+	bzero(packet, sizeof(packet));
+	head[0] = (uint32_t)sizeof(param) + sizeof(clock);       /* payload size; address 0 and handle 0: in band */
+	param.size = sizeof(clock);
+	memcpy(packet + 16, &param, sizeof(param));
+	memcpy(packet + 16 + sizeof(param), &clock, sizeof(clock));
+	lck_mtx_lock(&lpass_lock);
+	for (unsigned i = 0; i < LPASS_CLOCKS; i++) {
+		if (lpass_clock_users[i].id == id) {
+			slot = &lpass_clock_users[i];
+			break;
+		}
+	}
+	if (on && slot != NULL && slot->users > 0) {
+		slot->users++;
+		printf("adsp: %s: already on (%u takers), not clock-set again\n", what, slot->users);
+		ok = true;
+		slot = NULL;   /* (nothing was sent: the recount below is the send branches' only) */
+	} else if (!on && slot != NULL && slot->users > 1) {
+		slot->users--;
+		printf("adsp: %s: still on (%u takers), not clock-set off\n", what, slot->users);
+		ok = true;
+		slot = NULL;   /* (nothing was sent: the recount below is the send branches' only) */
+	} else if (on && slot == NULL) {
+		for (unsigned i = 0; i < LPASS_CLOCKS; i++) {
+			if (lpass_clock_users[i].id == 0) {
+				slot = &lpass_clock_users[i];
+				slot->id = id;
+				break;
+			}
+		}
+		if (slot == NULL) {
+			printf("adsp: %s: no room in the clock count table (id %#x)\n", what, id);
+		} else if (!hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_SVC_CMD_SET_PARAM, packet, sizeof(packet), 1000,
+			&answer)) {
+			printf("adsp: %s (opcode %#x): NO ANSWER\n", what, LPASS_AFE_SVC_CMD_SET_PARAM);
+		} else if (answer.opcode == LPASS_BASIC_RSP_RESULT && answer.words[0] == LPASS_AFE_SVC_CMD_SET_PARAM) {
+			ok = answer.words[1] == 0;
+			if (!ok) {
+				printf("adsp: %s: REFUSED: %s\n", what, hakios_apr_status_name(answer.words[1]));
+			}
+		} else {
+			printf("adsp: %s: an answer not expected: opcode %#x, %u bytes: %#x %#x\n", what, answer.opcode,
+				answer.length, answer.words[0], answer.words[1]);
+		}
+		if (ok && slot != NULL) {
+			slot->users = on ? 1 : 0;
+		}
+	} else if (!hakios_adsp_apr(LPASS_SVC_AFE, 0, 0, LPASS_AFE_SVC_CMD_SET_PARAM, packet, sizeof(packet), 1000,
+		&answer)) {
+		printf("adsp: %s (opcode %#x): NO ANSWER\n", what, LPASS_AFE_SVC_CMD_SET_PARAM);
+	} else if (answer.opcode == LPASS_BASIC_RSP_RESULT && answer.words[0] == LPASS_AFE_SVC_CMD_SET_PARAM) {
+		ok = answer.words[1] == 0;
+		if (!ok) {
+			printf("adsp: %s: REFUSED: %s\n", what, hakios_apr_status_name(answer.words[1]));
+		}
+	} else {
+		printf("adsp: %s: an answer not expected: opcode %#x, %u bytes: %#x %#x\n", what, answer.opcode,
+			answer.length, answer.words[0], answer.words[1]);
+	}
+	if (ok && slot != NULL) {
+		slot->users = on ? 1 : 0;
+	}
+	lck_mtx_unlock(&lpass_lock);
+	return ok;
+}
+
 /* A command to one of the DSP's services, and its answer waited for: true, and the answer in apr_answer, if it came. */
 static bool
 apr_ask(uint8_t service, uint32_t opcode, const void *payload, uint32_t length, uint32_t ms)

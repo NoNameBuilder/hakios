@@ -1461,8 +1461,7 @@ wsa_swr_write(uint8_t device, uint16_t reg, uint8_t value)
 #define WSA_CLOCK_COUPLE_NO             1
 
 static bool wsa_unanswered, wsa_dsp_held;
-static uint32_t wsa_vote_handle[5];
-static bool wsa_voted[5], wsa_core_clock, wsa_npl_clock;
+static bool wsa_core_clock, wsa_npl_clock;
 
 static bool
 wsa_command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const void *payload, uint32_t length,
@@ -1499,82 +1498,39 @@ struct wsa_afe_param {
 	uint16_t size, reserved;
 } __attribute__((packed));
 
-struct wsa_afe_clock_set {
-	uint32_t version, id, hz;
-	uint16_t attribute, root;
-	uint32_t enable;
-} __attribute__((packed));
-
-static bool
-wsa_afe_service_param(const char *what, uint32_t module, uint32_t param, const void *data, uint16_t size)
-{
-	uint8_t packet[16 + sizeof(struct wsa_afe_param) + 64];
-	uint32_t *head = (uint32_t *)packet;
-	struct wsa_afe_param *p = (struct wsa_afe_param *)(packet + 16);
-
-	if (size > 64) {
-		return false;
-	}
-	bzero(packet, sizeof(packet));
-	head[0] = (uint32_t)sizeof(*p) + size;          /* payload size; address 0 and handle 0: in band */
-	p->module = module;
-	p->param = param;
-	p->size = size;
-	memcpy(packet + 16 + sizeof(*p), data, size);
-	return wsa_command(what, WSA_APR_SVC_AFE, 0, WSA_AFE_SVC_CMD_SET_PARAM, packet, 16 + (uint32_t)sizeof(*p) + size, 0, NULL);
-}
-
 static bool
 wsa_afe_clock(const char *what, uint32_t id, bool on)
 {
-	struct wsa_afe_clock_set clock = { 1, id, WSA_CLOCK_HZ, WSA_CLOCK_COUPLE_NO, 0, on };
-
-	return wsa_afe_service_param(what, WSA_AFE_MODULE_CLOCK_SET, WSA_AFE_PARAM_ID_CLOCK_SET, &clock, sizeof(clock));
+	return hakios_adsp_afe_clock(what, id, WSA_CLOCK_HZ, on);
 }
+
 
 static bool
 wsa_vote(uint32_t block, const char *client)
 {
-	struct {
-		uint32_t block;
-		char client[8];
-	} __attribute__((packed)) request = { block, { 0 } };
-	struct hakios_apr_answer answer;
 	char what[80];
+	bool unanswered_vote = false, ok;
 
-	if (block >= sizeof(wsa_vote_handle) / sizeof(wsa_vote_handle[0])) {
-		return false;
-	}
-	strlcpy(request.client, client, sizeof(request.client));
 	snprintf(what, sizeof(what), "the LPASS's vote for block %u (\"%s\")", block, client);
-	if (!wsa_command(what, WSA_APR_SVC_AFE, 0, WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &request, sizeof(request),
-	    WSA_AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &answer)) {
-		if (wsa_unanswered) {
-			say("speaker-wsa: %s: NO ANSWER; if the DSP did it, the vote cannot be given back without its handle: "
-			    "the clocks stay as they are and the amplifiers are not programmed\n", what);
-			wsa_dsp_held = true;
-		}
-		return false;
+	ok = hakios_adsp_lpass_vote(what, block, client, &unanswered_vote);
+	wsa_unanswered = unanswered_vote;
+	if (!ok && unanswered_vote) {
+		say("speaker-wsa: %s: NO ANSWER; if the DSP did it, the vote cannot be given back without its handle: "
+			"the clocks stay as they are and the amplifiers are not programmed\n", what);
+		wsa_dsp_held = true;
 	}
-	wsa_vote_handle[block] = answer.words[0];
-	wsa_voted[block] = true;
-	say("speaker-wsa: %s: given, handle %u\n", what, wsa_vote_handle[block]);
-	return true;
+	return ok;
 }
 
 static void
 wsa_devote(uint32_t block)
 {
-	uint32_t request[2] = { block, wsa_vote_handle[block] };
 	char what[64];
 
-	if (block >= sizeof(wsa_voted) / sizeof(wsa_voted[0]) || !wsa_voted[block]) {
-		return;
-	}
 	snprintf(what, sizeof(what), "the LPASS's vote for block %u, given back", block);
-	(void)wsa_command(what, WSA_APR_SVC_AFE, 0, WSA_AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST, request, sizeof(request), 0, NULL);
-	wsa_voted[block] = false;
+	hakios_adsp_lpass_devote(what, block);
 }
+
 
 static bool
 wsa_clocks_on(void)
@@ -2753,7 +2709,7 @@ wsa_thread(__unused void *parameter, __unused wait_result_t result)
 			}
 			wsa_pcm_session_close();
 		}
-		if (wsa_amp_count != 0 && (done || wsa_broken)) {
+		if (wsa_amp_count != 0) {   /* (every enumerated amplifier: wsa_slave_program leaves the PA on, and standby is tried even after a failed write) */
 			for (unsigned i = 0; i < wsa_amp_count; i++) {
 				wsa_slave_standby(wsa_amp_dev[i]);
 			}

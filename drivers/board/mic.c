@@ -280,86 +280,39 @@ struct afe_param {
 	uint16_t size, reserved;
 } __attribute__((packed));
 
-struct afe_clock_set {
-	uint32_t version, id, hz;
-	uint16_t attribute, root;
-	uint32_t enable;
-} __attribute__((packed));
-
-static bool
-afe_service_param(const char *what, uint32_t module, uint32_t param, const void *data, uint16_t size)
-{
-	uint8_t packet[16 + sizeof(struct afe_param) + 64];
-	uint32_t *head = (uint32_t *)packet;
-	struct afe_param *p = (struct afe_param *)(packet + 16);
-
-	if (size > 64) {
-		return false;
-	}
-	bzero(packet, sizeof(packet));
-	head[0] = (uint32_t)sizeof(*p) + size;          /* payload size; address 0 and handle 0: in band */
-	p->module = module;
-	p->param = param;
-	p->size = size;
-	memcpy(packet + 16 + sizeof(*p), data, size);
-	return command(what, APR_SVC_AFE, AFE_SVC_CMD_SET_PARAM, packet, 16 + (uint32_t)sizeof(*p) + size, 0, NULL);
-}
-
 static bool
 afe_clock(const char *what, uint32_t id, bool on)
 {
-	struct afe_clock_set clock = { 1, id, CLOCK_HZ, CLOCK_COUPLE_NO, 0, on };
-
-	return afe_service_param(what, AFE_MODULE_CLOCK_SET, AFE_PARAM_ID_CLOCK_SET, &clock, sizeof(clock));
+	return hakios_adsp_afe_clock(what, id, CLOCK_HZ, on);
 }
 
-static uint32_t vote_handle[5];
-static bool voted[5], core_clock, npl_clock;
+
+static bool core_clock, npl_clock;
 
 static bool
 vote(uint32_t block, const char *client)
 {
-	struct {
-		uint32_t block;
-		char client[8];
-	} __attribute__((packed)) request = { block, { 0 } };
-	struct hakios_apr_answer answer;
 	char what[80];
+	bool unanswered_vote = false, ok;
 
-	if (block >= sizeof(vote_handle) / sizeof(vote_handle[0])) {
-		return false;
-	}
-	strlcpy(request.client, client, sizeof(request.client));
 	snprintf(what, sizeof(what), "the LPASS's vote for block %u (\"%s\")", block, client);
-	if (!command(what, APR_SVC_AFE, AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &request, sizeof(request),
-	    AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &answer)) {
-		if (unanswered) {
-			held(what);
-		}
-		return false;
+	ok = hakios_adsp_lpass_vote(what, block, client, &unanswered_vote);
+	unanswered = unanswered_vote;
+	if (!ok && unanswered_vote) {
+		held(what);
 	}
-	vote_handle[block] = answer.words[0];
-	voted[block] = true;
-	say("mic: %s: given, handle %u\n", what, vote_handle[block]);
-	return true;
+	return ok;
 }
 
 static void
 devote(uint32_t block)
 {
-	uint32_t request[2] = { block, vote_handle[block] };
 	char what[64];
 
-	if (block >= sizeof(voted) / sizeof(voted[0])) {
-		return;
-	}
-	if (!voted[block]) {
-		return;
-	}
 	snprintf(what, sizeof(what), "the LPASS's vote for block %u, given back", block);
-	(void)command(what, APR_SVC_AFE, AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST, request, sizeof(request), 0, NULL);
-	voted[block] = false;
+	hakios_adsp_lpass_devote(what, block);
 }
+
 
 static bool
 clocks_on(void)
