@@ -64,6 +64,10 @@
  *           connection forgotten (mainline ntf handler ends the data
  *           exchange and leaves poll-active for every type), frame still
  *           queued whole -- the drain then ends and ven powers off.
+ *           RF_DISCOVER (61 03) and RF_INTF_ACTIVATED (61 05) notifications
+ *           reaching the drain are token-only parsed the same way (first 8
+ *           each): the discovery loop and nfc_activated own those states,
+ *           the drain only says and queues them whole.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -240,6 +244,7 @@ static bool field_on;                               /* RF_FIELD_INFO_NTF state (
 static unsigned active_tech;                        /* the ACTIVATED tech/mode byte; the field token's tech */
 static bool active_tech_valid;
 static unsigned cnt_field;                          /* FIELD_INFO notifications seen */
+static unsigned cnt_disc_ntf, cnt_actv_ntf;           /* stray DISCOVER / ACTIVATED notifications in the drain */
 static uint8_t nfcc_ifaces[4];                      /* INIT_RSP supported_rf_interfaces (v1); mainline list cap 4 */
 static unsigned nfcc_num_ifaces;                    /* 0 = none captured (2.x path / truncated): map falls back */
 
@@ -787,6 +792,40 @@ nfc_deact_ntf(const uint8_t *frame, int length)
 	return true;
 }
 
+/* Token-only parses for RF_DISCOVER (61 03) and RF_INTF_ACTIVATED (61 05) notifications
+ * reaching the drain, where they were queued silent before. Shapes are the spec
+ * packets (nci_packets.pdl:582-589, :659-673) = mainline structs (nci.h:459-473,
+ * :496-512): discover = id, protocol, tech/mode, params len, params, ntf-type last,
+ * bounds exactly the discovery loop; activated = disc id, intf, protocol, tech,
+ * max packet, credits, params len, params, bounds exactly nfc_activated. Said for
+ * the first 8 each (FIELD_INFO idiom). No state moves: discovery/activation state is
+ * owned by the discovery loop and nfc_activated; callers still queue the frame whole. */
+static bool
+nfc_disc_ntf(const uint8_t *frame, int length)
+{
+	if (length < 8 || (frame[0] & 0xe0) != 0x60 || frame[1] != 0x03 || length != 3 + 4 + (int)frame[6] + 1) {
+		return false;
+	}
+	cnt_disc_ntf++;
+	if (cnt_disc_ntf <= 8) {
+		say("nfc: discover ntf rfstate %u entries %u\n", frame[7 + frame[6]], frame[6]);
+	}
+	return true;
+}
+
+static bool
+nfc_actv_ntf(const uint8_t *frame, int length)
+{
+	if (length < 10 || (frame[0] & 0xe0) != 0x60 || frame[1] != 0x05 || length < 14 + (int)frame[9]) {
+		return false;
+	}
+	cnt_actv_ntf++;
+	if (cnt_actv_ntf <= 8) {
+		say("nfc: activated disc %u iface %u proto %02x\n", frame[3], frame[4], frame[5]);
+	}
+	return true;
+}
+
 /* An RF_INTF_ACTIVATED notification (61 05): the conn id is the header's low nibble (mainline
  * creates the RF conn at the static id 0 on the select response, rsp.c:240; the nibble is read
  * regardless), intf/protocol/tech/max-packet/credits the first payload bytes (nci.h
@@ -801,8 +840,8 @@ nfc_activated(const uint8_t *frame, int length)
 	active_valid = true;
 	active_tech = frame[6];
 	active_tech_valid = true;
-	say("nfc: active conn %u intf %u tech %02x (protocol %02x, max packet %u, credits %u)\n",
-		active_conn, frame[4], frame[6], frame[5], frame[7], frame[8]);
+	say("nfc: activated disc %u conn %u intf %u tech %02x (protocol %02x, max packet %u, credits %u)\n",
+		frame[3], active_conn, frame[4], frame[6], frame[5], frame[7], frame[8]);
 	if (level >= 4) {
 		nfc_params(frame, length);
 	}
@@ -1102,6 +1141,8 @@ nfc_drain(unsigned slave)
 			}
 			nfc_field(frame, got);
 			nfc_deact_ntf(frame, got);
+			nfc_disc_ntf(frame, got);
+			nfc_actv_ntf(frame, got);
 			ring_put(frame, (unsigned)got);
 			batch++;
 			if (ring_head - ring_tail >= NFC_RING_FRAMES) {
