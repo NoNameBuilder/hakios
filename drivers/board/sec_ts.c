@@ -1064,6 +1064,7 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	int32_t looking_only = 0;
 	bool ready;
+	bool first_irq_said = false;	/* the interrupt line's first low, said once (dispown step5) */
 
 	(void)PE_parse_boot_argn("touchscreen", &looking_only, sizeof(looking_only));
 	looking_only = looking_only == -1;
@@ -1116,7 +1117,12 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 		}
 		/* (the line low says a report waits, so the stack is read now; every fallback tick it
 		 * is read anyway, in case a pulse was missed between looks or the line never says) */
-		if (!gpio_get(PIN_INT) || tick % (POLL_FALLBACK_MS / POLL_MS) == 0) {
+		bool line_low = !gpio_get(PIN_INT);	/* active low: vendor 0x2008 = LEVEL_LOW|ONESHOT */
+		if (line_low || tick % (POLL_FALLBACK_MS / POLL_MS) == 0) {
+			if (line_low && !first_irq_said) {
+				first_irq_said = true;
+				say("sec_ts: interrupt line first low (gpio%u, active low): first report waits\n", PIN_INT);
+			}
 			if (!read_events()) {
 				if (seen.failures >= TROUBLE_READS) {
 					say("sec_ts: %u reads in a row failed: the polling ends\n", seen.failures);
