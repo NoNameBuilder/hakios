@@ -482,7 +482,7 @@ private:
 public:
     uint32_t fenceNumber() const { return fence_; }   // its submission's, once committed (0 before; metal_canary)
 private:
-    uint64_t faultsAtCommit_ = 0;                       // the GPU's reset count then: one more by completion = given up, not run
+    uint64_t faultsAtCommit_ = 0;                       // the GPU's reset count then: one more by completion = given up, not run (~0ull: unreadable then)
     std::unique_ptr<Bo> commands_;
     int64_t committedAt_ = 0, completedAt_ = 0;
 };

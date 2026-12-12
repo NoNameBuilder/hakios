@@ -879,21 +879,28 @@ void CommandQueue::waiter(const std::shared_ptr<bool>& orphaned) {
         // the fence word to the last submission's number -- so their waits end as if they had run (hakios_gpu_recover:
         // "submissions up to N are given up as done"). FAULTS counts the resets; one more since the commit says so.
         uint64_t faults = gpu_.faults();
-        bool givenUp = faults > cb->faultsAtCommit_;
+        // ~0ull (Gpu::faults): the count could not be read at one end or the other. Unknown is not "no
+        // reset": a completed-looking wait on an unreadable count is not counted as run below, and a
+        // timeout on one keeps its buffers quarantined (poisoned), as one the GPU may still be running.
+        const bool unknown = faults == ~0ull || cb->faultsAtCommit_ == ~0ull;
+        const bool resetSeen = !unknown && faults > cb->faultsAtCommit_;
+        const bool givenUp = unknown || resetSeen;
         if (e == 0 && givenUp) {
-            cb->error_ = "given up by a reset of the GPU (it hung on this submission or on one before it): not run";
+            cb->error_ = unknown ? "whether a reset of the GPU gave this submission up could not be read: not counted as run"
+                                 : "given up by a reset of the GPU (it hung on this submission or on one before it): not run";
             e = EIO;
         } else if (e == ETIMEDOUT) {
-            cb->error_ = givenUp ? "the GPU did not finish it in 5 s: it hung, and the kernel has reset it (reset " +
-                                       std::to_string(faults) + " of this run)"
-                                 : "the GPU did not finish it in 5 s and is not answering; without gpu_recover=1 the "
-                                   "kernel waits for nothing again in this run";
+            cb->error_ = resetSeen ? "the GPU did not finish it in 5 s: it hung, and the kernel has reset it (reset " +
+                                         std::to_string(faults) + " of this run)"
+                                   : unknown ? "the GPU did not finish it in 5 s, and whether the kernel has reset it could not be read"
+                                             : "the GPU did not finish it in 5 s and is not answering; without gpu_recover=1 the "
+                                               "kernel waits for nothing again in this run";
         } else if (e != 0) {
             cb->error_ = std::string("waiting for it failed: ") + strerror(e);
         }
-        // a timeout with no reset means the GPU is still able to be running this submission: its command BO, slabs and
+        // a timeout with no (known) reset means the GPU is still able to be running this submission: its command BO, slabs and
         // stamp buffers must not be reused or freed under it
-        const bool poisoned = (e == ETIMEDOUT && !givenUp);
+        const bool poisoned = (e == ETIMEDOUT && !resetSeen);
         if (poisoned) {
             // held for the queue's life; its commands_ and buffers are never touched again. Put there before its
             // handlers run and its waiters wake, so that what they ask of the queue then says so (quarantinedCount

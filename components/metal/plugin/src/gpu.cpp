@@ -38,7 +38,9 @@ uint32_t Gpu::chipId() {
 
 uint64_t Gpu::faults() {
     uint64_t v = 0;
-    return param(kParamFaults, &v) == 0 ? v : 0;
+    // ~0ull when the driver would not say, not 0: 0 is a real answer (no reset this run), and a waiter
+    // told 0 on a failed read counts a submission a reset may have given up on as one that ran.
+    return param(kParamFaults, &v) == 0 ? v : ~0ull;
 }
 
 std::unique_ptr<Bo> Gpu::newBo(uint64_t size, uint32_t flags, int* error) {

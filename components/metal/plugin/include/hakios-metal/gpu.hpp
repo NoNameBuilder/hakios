@@ -182,7 +182,7 @@ public:
     int param(uint32_t which, uint64_t* value);
     // the chip id without the speed bin above it: 0x06030500 on the phone, 0 if the driver does not say
     uint32_t chipId();
-    // how many times the kernel has reset a hung GPU in this run (0 when it cannot say)
+    // how many times the kernel has reset a hung GPU in this run (~0ull when it cannot say: not 0 faults)
     uint64_t faults();
 
     // a buffer of SIZE bytes (rounded up to a page), its GPU address and its mapping; nullptr with *error set
