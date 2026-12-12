@@ -129,8 +129,8 @@
 		cmd-db-size = <0>;          // TODO harvest: locator le32 @0x0c3f000c+4, before nonzero
 		rsc = <0x18220000>;         // apps_rsc drv-id 2, reg[0]
 		tcs-offset = <0xd00>;       // reg[1] 0x18220d00 - rsc
-		fallback-names = "rfclka1", "ldoa9", "ldoc1", "ldoc2", "ldoc10", "MC0", "SH0", "ACV";
-		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00 0x50000 0x5003c 0x5000c>;   // paired with fallback-names, in order
+		fallback-names = "rfclka1", "ldoa9", "ldoc1", "ldoc2", "ldoc10", "MC0", "SH0", "ACV", "ldoa10";
+		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00 0x50000 0x5003c 0x5000c 0x41e00>;   // paired with fallback-names, in order
 	};
 
 	// The way to the other processors, for the feature "adsp": A71 values from its live tree
