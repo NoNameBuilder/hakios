@@ -2960,7 +2960,14 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 
 	link_thread_is = current_thread();
 	bzero(&last, sizeof(last));
-	dsp_words(&last);
+	if (dsp_words(&last) && (dsp_state(&last) & DSP_FATAL)) {
+		/*
+		 * (fatal already in this first reading: the loop below reports the DSP's words
+		 * changing, and a crash between the start watch and this thread changes nothing
+		 * more -- keep the zeroed copy, so that report fires once, there)
+		 */
+		bzero(&last, sizeof(last));
+	}
 	while (link_wanted) {
 		sleep_us(1000);
 		doorbells();
