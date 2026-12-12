@@ -171,6 +171,7 @@ struct sensor_hw {
 	const char *    tab;
 	char            bus_name[24];   /* "CCI 1 master 0" */
 	unsigned        sda, scl, reset;
+	unsigned        cci, cci_master;  /* the CCI engine and master the sensor is reached through */
 	uint32_t        mclk_cmd, mclk_cbcr;
 	unsigned        mclk_pin;
 	struct hakios_camera_supply vana, vdig, vio;
@@ -216,6 +217,8 @@ sensors_from_board(void)
 		to->gain_max = chip->gain_max;
 		to->sda = wired->sda;
 		to->scl = wired->scl;
+		to->cci = wired->cci;
+		to->cci_master = wired->cci_master;
 		to->reset = wired->reset;
 		to->mclk_pin = wired->mclk_pin;
 		to->mclk_cmd = board->camera.mclk_rcg[wired->mclk];
@@ -2668,6 +2671,15 @@ smmu_down(void)
 #define CSIPHY_CMN_CTRL7        0x81c
 #define CSIPHY_COMMON_PWRDN_B   0x1
 
+/* the CCI engine (i2c-qcom-cci.c:15 version, :25-29 per-master timing;
+ * the timing words are written at :267-290) */
+#define CCI_HW_VERSION          0x000
+#define CCI_I2C_Mm_SCL_CTL(m)   (0x100 + 0x100 * (m))
+#define CCI_I2C_Mm_SDA_CTL_0(m) (0x104 + 0x100 * (m))
+#define CCI_I2C_Mm_SDA_CTL_1(m) (0x108 + 0x100 * (m))
+#define CCI_I2C_Mm_SDA_CTL_2(m) (0x10c + 0x100 * (m))
+#define CCI_I2C_Mm_MISC_CTL(m)  (0x110 + 0x100 * (m))
+
 #define CSID_HW_VERSION         0x000
 #define CSID_RST_STROBES        0x010
 #define CSID_CSI2_RX_IRQ_STATUS 0x020
@@ -3059,6 +3071,59 @@ camss_probe(void)
 		wr(csiphy + CSIPHY_CMN_CTRL5, 0);
 		wr(csiphy + CSIPHY_CMN_CTRL6, 0);
 	}
+	titan_down();
+}
+
+/*
+ * cam=2, after camss_probe() above, in its own titan_up window: the CCI
+ * MMIO engine's version register and the selected sensor's master's bus
+ * timing, written with mainline's FAST (400 kHz) parameters and read
+ * back. No transfers: the probes above reached the sensor by hand on
+ * the master's pins (i2c_gpio.h); this shows the engine block answers
+ * and takes its timing. The SoC file's cci base is CCI0 only (0: not
+ * said); a sensor on CCI1, or blocks that did not come up, skip with a
+ * token and the probes stand. The timing is mainline i2c-qcom-cci.c's
+ * CCI v2 FAST set (the sm7150's match, :736-747; its table assumes the
+ * 37.5 MHz CCI source the stock tree votes): the 400 kHz target is
+ * generic — mainline's DT asks 1 MHz and stock picks per sensor from
+ * its module file, which nobody has. The CCI sits in TITAN_TOP_GDSC
+ * (sm7150.dtsi:609), so the titan pair clocks it; its branch and source
+ * are left as the firmware set them.
+ */
+static void
+cci_probe(void)
+{
+	static vm_offset_t cci;
+	unsigned m;
+
+	if (CAMERA.cci == 0) {
+		say("camera: cci probe: no CCI base in the SoC file: skipped\n");
+		return;
+	}
+	if (hw->cci != 0) {
+		say("camera: cci probe: CCI%u has no base in the SoC file: skipped\n", hw->cci);
+		return;
+	}
+	m = hw->cci_master;
+	if (m > 1) {
+		say("camera: cci probe: master %u is not a CCI master: skipped\n", m);
+		return;
+	}
+	if (!titan_up()) {
+		say("camera: cci probe: the camera blocks did not come up: skipped\n");
+		titan_down();
+		return;
+	}
+	if (cci == 0) {
+		cci = ml_io_map(CAMERA.cci, 0x1000);
+	}
+	wr(cci + CCI_I2C_Mm_SCL_CTL(m), 38u << 16 | 56u);	/* thigh | tlow */
+	wr(cci + CCI_I2C_Mm_SDA_CTL_0(m), 40u << 16 | 40u);	/* tsu_sto | tsu_sta */
+	wr(cci + CCI_I2C_Mm_SDA_CTL_1(m), 22u << 16 | 35u);	/* thd_dat | thd_sta */
+	wr(cci + CCI_I2C_Mm_SDA_CTL_2(m), 62u);		/* tbuf */
+	wr(cci + CCI_I2C_Mm_MISC_CTL(m), 6u << 4 | 3u);	/* scl_stretch_en 0 << 8 | trdhld 6 << 4 | tsp 3 */
+	say("camera: cci ver %#x sctl %#x dctl %#x\n", rd(cci + CCI_HW_VERSION),
+	    rd(cci + CCI_I2C_Mm_SCL_CTL(m)), rd(cci + CCI_I2C_Mm_SDA_CTL_0(m)));
 	titan_down();
 }
 
@@ -4884,12 +4949,15 @@ camera_thread(__unused void *parameter, __unused wait_result_t result)
 		} else if (probe_front_chip()) {
 			probe_front_main();	/* (front sensor with no module file: ID probe only) */
 			camss_probe();
+			cci_probe();
 		} else if (probe_rear_chip()) {
 			probe_rear_main();	/* (dual-source rear main with no module file: ID probe only) */
 			camss_probe();
+			cci_probe();
 		} else if (probe_rear4_chip()) {
 			probe_rear4_main();	/* (rear4 macro with no module file: ID probe only) */
 			camss_probe();
+			cci_probe();
 		}
 		power_down();
 		look();

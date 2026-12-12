@@ -194,6 +194,7 @@ struct hakios_board {
 		uint32_t camcc;                 /* its clock controller */
 		uint32_t ife, csid;             /* the image front end the sensors' data goes through, and its CSI decoder */
 		uint32_t csiphy;                /* the first CSI receiver; the others follow, 0x2000 apart */
+		uint32_t cci;                   /* the CCI engine, CCI0 (0: the SoC file does not say) */
 		/* where the clock controller has what the driver switches: offsets in camcc, as Linux's
 		 * camcc-CODENAME.c has them (a GDSC's register, a PLL's first, an RCG's command register, a branch's) */
 		uint32_t top_gdsc, pll0, pll2;
