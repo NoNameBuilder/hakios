@@ -187,7 +187,7 @@ BOARD_SCHEMA = {
              'charge_counter_divisor': (int, False)},
     'gpu': {'model': (str, True), 'chip_id': (int, True), 'firmware': (str, True), 'gmem_kb': (int, True),
             'primitive_fifo': (int, True), 'hang_cycles': (int, True), 'uche_cmdq_config': (int, False),
-            'speed_fuse': (int, True), 'gaming_fuse': (int, True), 'highest_bank_bit': (int, True),
+            'speed_fuse': (int, True), 'gaming_fuse': (int, False), 'highest_bank_bit': (int, True),
             'gcc_debug_gpucc': (int, True), 'zap_must_authenticate': (bool, False),
             'zap_header_name': (str, False), 'zap_segment_name': (str, False), 'zap_memory': (int, False), 'zap_memory_size': (int, False),
             'gmu_name': (str, False), 'sqe_name': (str, False), 'gmu_legacy': (bool, False),
@@ -953,6 +953,8 @@ def load(problems=None):
             if gpu['chip_id'] == 0x06010800 and not gpu.get('gmu_legacy'):
                 problems.add(f'{rel} [gpu]', 'chip_id 0x06010800 (Adreno 618) needs gmu-legacy: a GEN1 GMU (flat firmware, '
                              'legacy power/HFI values); without it this driver knows only the Adreno 642 family')
+            if gpu['chip_id'] != 0x06010800 and 'gaming_fuse' not in gpu:
+                problems.add(f'{rel} [gpu]', 'gaming-fuse is missing (only the 618, whose stock tree has no gaming cell, may leave it out)')
             if ('alt_model' in gpu) != ('alt_bins' in gpu) or not 1 <= len(gpu.get('alt_bins', [0])) <= 2:
                 problems.add(f'{rel} [gpu]', 'alt_model goes with alt_bins, one or two speed bins')
         if 'mic' in data and 'codec_reset' in data['mic'] and not 0 <= data['mic']['codec_reset'] <= 255:
@@ -1433,7 +1435,7 @@ def table_text(socs, boards):
                 f'\t\t\t.chip_id = {gpu["chip_id"]:#010x}, .gmem_bytes = {gpu["gmem_kb"]} * 1024,',
                 f'\t\t\t.primitive_fifo = {gpu["primitive_fifo"]:#010x}, .hang_cycles = {gpu["hang_cycles"]:#x}, '
                 f'.uche_cmdq_config = {gpu.get("uche_cmdq_config", 0):#x},',
-                f'\t\t\t.speed_fuse = {gpu["speed_fuse"]:#x}, .gaming_fuse = {gpu["gaming_fuse"]:#x}, '
+                f'\t\t\t.speed_fuse = {gpu["speed_fuse"]:#x}, .gaming_fuse = {gpu.get("gaming_fuse", 0):#x}, '
                 f'.highest_bank_bit = {gpu["highest_bank_bit"]},',
                 f'\t\t\t.gcc_debug_gpucc = {gpu["gcc_debug_gpucc"]:#x}, '
                 f'.zap_must_authenticate = {int(gpu.get("zap_must_authenticate", False))},',
