@@ -31,6 +31,11 @@
  *           reset response carries the 3-byte NCI 1.0 payload, else the reset notification,
  *           and the chip/ROM/firmware tail printed (`nfc: NCI <ver> mfr <x> chip <x> ...'),
  *           then the discovery round above and the node. Any surprise: a token, the raw bytes.
+ *   nfc=3   as =2, plus activation: when a target answers, RF_DISCOVER_SELECT for the first
+ *           one and the RF_INTF_ACTIVATED notification's conn id kept (token `nfc: active
+ *           conn <id> intf <n> tech <t>'); no ending deactivate is sent, userland DATA writes
+ *           are stamped with that conn id, and the last close of /dev/hakios-nfc sends
+ *           RF_DEACTIVATE sleep. =2 sends no SELECT and deactivates at the round's end.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -200,6 +205,10 @@ say_hex(const uint8_t *frame, int length)
 static uint8_t ring[NFC_RING_FRAMES][NFC_FRAME_MAX], ring_len[NFC_RING_FRAMES];
 static volatile unsigned ring_head, ring_tail;      /* frames in [tail, head) */
 static unsigned ring_off, live_slave;               /* the reader's byte in the oldest frame; the answering address */
+static unsigned active_conn, nfc_opens;             /* the activated connection's id (=3); open /dev handles */
+static bool active_valid;
+
+static void nfc_deactivate(unsigned slave, uint8_t type);   /* below, after the look */
 static uint32_t cnt_rx, cnt_dropped, cnt_writes, cnt_rejected, cnt_targets, cnt_status;
 
 static void
@@ -285,13 +294,24 @@ nfc_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 			mt, gid, inject[2], length);
 		return EINVAL;
 	}
+	if (mt == 0 && !active_valid) {
+		cnt_rejected++;
+		say("nfc: DATA write refused: no active connection (=3 activation has not completed, or the last close deactivated it)\n");
+		return EINVAL;
+	}
+	if (mt == 0) {
+		/* The conn id is ours to stamp, not the writer's to guess: bits 7..4 (MT, PBF) stay as
+		 * written, the low nibble becomes the activated connection (nci_send_data packs its
+		 * header the same way, net/nfc/nci/data.c:171). */
+		inject[0] = (uint8_t)((inject[0] & 0xf0) | (active_conn & 0x0f));
+	}
 	if (live_slave == 0 || !write_frame(live_slave, inject, length)) {
 		cnt_rejected++;
 		say("nfc: write not acknowledged at %#x: %02x %02x %02x ...\n", live_slave, inject[0], inject[1], inject[2]);
 		return EIO;
 	}
 	cnt_writes++;
-	if (irq_ready_ms(mt == 1 ? 5000 : 90)) {        /* NCI_RF_DISC_TIMEOUT bounds a command's response (nci_core.h:51) */
+	if (irq_ready_ms(mt == 1 ? 5000 : 3000)) {     /* CMD: NCI_RF_DISC_TIMEOUT (nci_core.h:51); DATA exchange: NCI_DATA_TIMEOUT, net/nfc/nci/core.c:466 */
 		for (reads = 0; reads < 4; reads++) {
 			int got = read_frame(live_slave, frame, sizeof(frame));
 
@@ -310,11 +330,28 @@ nfc_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 static int
 nfc_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
 {
+	nfc_opens++;
+	return 0;
+}
+
+/* The last close ends the activation a =3 run opened: RF_DEACTIVATE sleep, conn id forgotten.
+ * A node nobody opened stays activated (the parked thread holds ven high either way). */
+static int
+nfc_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+{
+	if (nfc_opens > 0) {
+		nfc_opens--;
+	}
+	if (nfc_opens == 0 && active_valid) {
+		say("nfc: last close of /dev/hakios-nfc: RF_DEACTIVATE sleep\n");
+		nfc_deactivate(live_slave, 1);
+		active_valid = false;
+	}
 	return 0;
 }
 
 static const struct cdevsw nfc_cdevsw = {
-	.d_open = nfc_open, .d_close = nfc_open, .d_read = nfc_read, .d_write = nfc_write,
+	.d_open = nfc_open, .d_close = nfc_close, .d_read = nfc_read, .d_write = nfc_write,
 	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
@@ -438,6 +475,116 @@ nci_look(unsigned *slave_out)
 	return true;
 }
 
+/* RF_DEACTIVATE, as a helper because two endings send it: the discovery round's (discovery mode
+ * while still polling empty, sleep mode after a reported target at =2) and the last close of
+ * /dev/hakios-nfc's (sleep, =3). 21 06 01 <type> (nci.h deactivation types; mainline
+ * nci_rf_deactivate_req, core.c:333). The response bound stays the 90 ms irq bound, not
+ * mainline's NCI_RF_DEACTIVATE_TIMEOUT 30000 (nci_core.h:53): a token either way, non-fatal. */
+static void
+nfc_deactivate(unsigned slave, uint8_t type)
+{
+	static uint8_t frame[NFC_FRAME_MAX];
+	uint8_t deactivate_cmd[] = { 0x21, 0x06, 0x01, type };
+	int length;
+
+	say("nfc: RF_DEACTIVATE: %s\n", type == 1 ? "sleep mode" : type == 3 ? "discovery mode" : "idle mode");
+	if (!write_frame(slave, deactivate_cmd, sizeof(deactivate_cmd)) || !irq_ready()) {
+		say("nfc: RF_DEACTIVATE not answered (90 ms bound)\n");
+		return;
+	}
+	length = read_frame(slave, frame, sizeof(frame));
+	if (length >= 4 && (frame[0] & 0xe0) == 0x40 && frame[1] == 0x06) {
+		cnt_status = frame[3];
+		say("nfc: RF_DEACTIVATE rsp status %02x\n", frame[3]);
+		ring_put(frame, (unsigned)length);
+	} else {
+		say("nfc: RF_DEACTIVATE response not understood (len %d)\n", length);
+		if (length > 0) {
+			say_hex(frame, length);
+		}
+	}
+}
+
+/* An RF_INTF_ACTIVATED notification (61 05): the conn id is the header's low nibble (mainline
+ * creates the RF conn at the static id 0 on the select response, rsp.c:240; the nibble is read
+ * regardless), intf/protocol/tech/max-packet/credits the first payload bytes (nci.h
+ * nci_rf_intf_activated_ntf; net/nfc/nci/ntf.c's handler). Queued whole like every frame. */
+static bool
+nfc_activated(const uint8_t *frame, int length)
+{
+	if (length < 10 || (frame[0] & 0xe0) != 0x60 || frame[1] != 0x05 || length < 14 + (int)frame[9]) {
+		return false;
+	}
+	active_conn = frame[0] & 0x0f;
+	active_valid = true;
+	say("nfc: active conn %u intf %u tech %02x (protocol %02x, max packet %u, credits %u)\n",
+		active_conn, frame[4], frame[6], frame[5], frame[7], frame[8]);
+	ring_put(frame, (unsigned)length);
+	return true;
+}
+
+/* Activation is a host command, not automatic: discovery notifications leave the NFCC in
+ * wait-for-host-select (ntf.c nci_rf_discover_ntf_packet), and only RF_DISCOVER_SELECT
+ * (21 04 id/protocol/interface, interface by protocol per nci_rf_discover_select_req,
+ * core.c:307 -- ours passes the protocol the target itself reported) moves it to send the
+ * activation notification, awaited within NCI_RF_DISC_SELECT_TIMEOUT (nci_core.h:52). One
+ * exception read first: an NFCC that activated a lone target on its own has that notification
+ * already queued (ntf.c's "activated automatically" poll case), so a frame waiting in the
+ * 90 ms bound is taken as the activation if it is one, and queued if it is not. */
+static bool
+nfc_activate(unsigned slave, unsigned id, unsigned protocol)
+{
+	static uint8_t frame[NFC_FRAME_MAX];
+	unsigned interface = protocol == 4 ? 2 : protocol == 5 ? 3 : 1;   /* ISO_DEP / NFC_DEP / FRAME */
+	uint8_t select_cmd[] = { 0x21, 0x04, 0x03, (uint8_t)id, (uint8_t)protocol, (uint8_t)interface };
+	int length;
+
+	if (irq_ready_ms(90)) {
+		length = read_frame(slave, frame, sizeof(frame));
+		if (length > 0 && nfc_activated(frame, length)) {
+			say("nfc: the target activated itself, no SELECT sent\n");
+			return true;
+		}
+		if (length > 0) {
+			say("nfc: a frame was already waiting before SELECT; queued, SELECT follows\n");
+			ring_put(frame, (unsigned)length);
+		}
+	}
+	say("nfc: RF_DISCOVER_SELECT id %u protocol %02x interface %u\n", id, protocol, interface);
+	if (!write_frame(slave, select_cmd, sizeof(select_cmd)) || !irq_ready_ms(5000)) {
+		say("nfc: RF_DISCOVER_SELECT not answered within 5000 ms\n");
+		return false;
+	}
+	length = read_frame(slave, frame, sizeof(frame));
+	if (length < 4 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x04) {
+		say("nfc: RF_DISCOVER_SELECT response not understood (len %d)\n", length);
+		if (length > 0) {
+			say_hex(frame, length);
+		}
+		return false;
+	}
+	cnt_status = frame[3];
+	say("nfc: RF_DISCOVER_SELECT rsp status %02x\n", frame[3]);
+	if (frame[3] != 0) {
+		return false;
+	}
+	ring_put(frame, (unsigned)length);
+	if (!irq_ready_ms(5000)) {
+		say("nfc: no RF_INTF_ACTIVATED notification within 5000 ms (NCI_RF_DISC_SELECT_TIMEOUT)\n");
+		return false;
+	}
+	length = read_frame(slave, frame, sizeof(frame));
+	if (length <= 0 || !nfc_activated(frame, length)) {
+		say("nfc: activation notification not understood (len %d)\n", length);
+		if (length > 0) {
+			say_hex(frame, length);
+			ring_put(frame, (unsigned)length);
+		}
+		return false;
+	}
+	return true;
+}
+
 /* One RF discovery round, on the address CORE_RESET/INIT answered at: RF_DISCOVER_MAP with
  * mainline's default table (net/nfc/nci/core.c nci_init_complete_req: ISO_DEP and NFC_DEP, each
  * poll|listen, to their interfaces), then RF_DISCOVER with A/B/F passive poll at frequency 1
@@ -445,9 +592,11 @@ nci_look(unsigned *slave_out)
  * (NCI_RF_DISC_TIMEOUT, nci_core.h:51), and RF_DEACTIVATE to end it -- sleep mode when a target
  * was reported, discovery mode when the loop was still running empty (nci.h's deactivation
  * types; mainline's stop_poll uses idle mode for the same ending). Frame bytes are wire literals
- * of the packed structs (opcode_pack(1, oid) + MT<<5): 21 00 map, 21 03 discover, 21 06 deactivate. */
+ * of the packed structs (opcode_pack(1, oid) + MT<<5): 21 00 map, 21 03 discover, 21 04 select (=3 only),
+ * 21 06 deactivate. `activate` (=3) swaps the ending deactivate for nfc_activate() above
+ * when a target was reported; =2's endings are unchanged. */
 static bool
-nfc_discover(unsigned slave)
+nfc_discover(unsigned slave, bool activate)
 {
 	static const uint8_t map_cmd[] = { 0x21, 0x00, 0x07, 0x02, 0x04, 0x03, 0x02, 0x05, 0x03, 0x03 };
 	static const uint8_t disc_cmd[] = { 0x21, 0x03, 0x07, 0x03, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01 };
@@ -455,6 +604,7 @@ nfc_discover(unsigned slave)
 	uint64_t deadline;
 	unsigned targets = 0;
 	bool complete = false;
+	unsigned first_id = 0, first_proto = 0;
 	int length;
 
 	live_slave = slave;
@@ -521,6 +671,10 @@ nfc_discover(unsigned slave)
 		}
 		targets++;
 		cnt_targets = targets;
+		if (targets == 1) {
+			first_id = frame[3];
+			first_proto = frame[4];
+		}
 		say("nfc: target %u: id %u protocol %02x tech/mode %02x params %u bytes ntf-type %u\n",
 			targets, frame[3], frame[4], frame[5], frame[6], frame[7 + frame[6]]);
 		if (frame[6] > 0) {
@@ -543,26 +697,18 @@ nfc_discover(unsigned slave)
 	} else {
 		say("nfc: RF_DISCOVER: %u target(s)\n", targets);
 	}
-	{
-		uint8_t deactivate_cmd[] = { 0x21, 0x06, 0x01, (uint8_t)(targets ? 1 : 3) };
-
-		say("nfc: RF_DEACTIVATE: %s\n", targets ? "sleep mode" : "discovery mode");
-		if (!write_frame(slave, deactivate_cmd, sizeof(deactivate_cmd)) || !irq_ready()) {
-			say("nfc: RF_DEACTIVATE not answered (90 ms bound)\n");
-		} else {
-			length = read_frame(slave, frame, sizeof(frame));
-			if (length >= 4 && (frame[0] & 0xe0) == 0x40 && frame[1] == 0x06) {
-				cnt_status = frame[3];
-				say("nfc: RF_DEACTIVATE rsp status %02x\n", frame[3]);
-				ring_put(frame, (unsigned)length);
-			} else {
-				say("nfc: RF_DEACTIVATE response not understood (len %d)\n", length);
-				if (length > 0) {
-					say_hex(frame, length);
-				}
-			}
+	if (activate && targets > 0) {
+		/* =3 replaces the ending deactivate with activation: a reported target is SELECTed and
+		 * held active for /dev/hakios-nfc's DATA writes; the last close sleeps it. A select
+		 * the NFCC refuses (rsp status, or no activation notification) ends the round the
+		 * discovery way -- deactivate discovery, chip off -- as =2 always did. */
+		if (nfc_activate(slave, first_id, first_proto)) {
+			return true;
 		}
+		nfc_deactivate(slave, 3);
+		return false;
 	}
+	nfc_deactivate(slave, (uint8_t)(targets ? 1 : 3));
 	return true;
 }
 
@@ -577,13 +723,16 @@ nfc_thread(__unused void *parameter, __unused wait_result_t result)
 		unsigned slave = 0;
 		bool up = nci_look(&slave);
 
-		if (up && nfc_discover(slave) && nfc_node()) {
+		if (up && nfc_discover(slave, level >= 3) && nfc_node()) {
 			/* Parked with ven high: the node is the consumer now (write injects a frame, read
 			 * drains what answered), so the thread stays to keep the chip powered and say()
 			 * live. ponytail: no off path while parked; leaving is never set in this file --
 			 * add one when a level above 2 exists to ask for it. */
 			say("nfc: done looking, discovery done: %u target(s), %u frame(s) queued, ven held high for /dev/hakios-nfc\n",
 				cnt_targets, cnt_rx);
+			if (active_valid) {
+				say("nfc: conn %u held active: DATA writes stamp it, the last close of the node sleeps it\n", active_conn);
+			}
 			while (!leaving) {
 				sleep_ms(100);
 			}
