@@ -508,6 +508,8 @@ sdhc_cmd(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint32_t flags,
 		delay(100);
 	}
 	if (w > 100000) {
+		say("sdmmc: cmd%u: CMD_INHIBIT never cleared (PRESENT_STATE %#x)\n",
+		    opcode, rd(sdhc + SDHCI_PRESENT_STATE));
 		return false;
 	}
 	wr(sdhc + SDHCI_INT_STATUS, SDHCI_INT_NORMAL_MASK | SDHCI_INT_ERROR_MASK);
@@ -516,6 +518,8 @@ sdhc_cmd(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint32_t flags,
 	for (w = 0; w <= 100000; w += 100) {
 		status = rd(sdhc + SDHCI_INT_STATUS);
 		if (status & SDHCI_INT_ERROR_MASK) {
+			say("sdmmc: cmd%u error bits %#x (INT_STATUS %#x)\n",
+			    opcode, status & SDHCI_INT_ERROR_MASK, status);
 			return false;
 		}
 		if (status & SDHCI_INT_RESPONSE) {
@@ -524,6 +528,8 @@ sdhc_cmd(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint32_t flags,
 		delay(100);
 	}
 	if (w > 100000) {
+		say("sdmmc: cmd%u: no response in 100 ms (INT_STATUS %#x)\n",
+		    opcode, status);
 		return false;
 	}
 	resp[0] = resp[1] = resp[2] = resp[3] = 0;
@@ -609,6 +615,8 @@ sdhc_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, u
 		delay(100);
 	}
 	if (w > 100000) {
+		say("sdmmc: cmd%u: DATA_INHIBIT never cleared (PRESENT_STATE %#x)\n",
+		    opcode, rd(sdhc + SDHCI_PRESENT_STATE));
 		return false;
 	}
 	if (!sdhc_cmd(sdhc, opcode, arg,
@@ -722,6 +730,8 @@ sdhc_write_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, const uint8_t *buf)
 		delay(100);
 	}
 	if (w > 100000) {
+		say("sdmmc: cmd24: DATA_INHIBIT never cleared (PRESENT_STATE %#x)\n",
+		    rd(sdhc + SDHCI_PRESENT_STATE));
 		return false;
 	}
 	if (!sdhc_cmd(sdhc, SD_CMD24_WRITE_SINGLE, arg,
