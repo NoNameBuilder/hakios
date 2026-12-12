@@ -2608,6 +2608,13 @@ step_core_power(void)
 	get(&gpu, "rbbm_clock_cntl", RBBM_CLOCK_CNTL);
 	get(&gpu, "cp_rb_base", CP_RB_BASE);
 	printf("adreno: %u: THE 3D CORE HAS POWER AND ANSWERS\n", step);
+	if (gmu_legacy()) {
+		/* read-only: post-boot SPTPRAC state (GX_SPTPRAC_POWER_CONTROL stock a6xx_reg.h:960;
+		 * SPTPRAC_PWR_CLK_STATUS stock a6xx_reg.h:1000, bits a6xx_gmu.xml:87-94) */
+		printf("adreno: %u: sptprac post-boot: control %#x status %#x\n", step,
+			get(&gmu, "gx_sptprac_power_control", GMU_GX_SPTPRAC_POWER_CONTROL),
+			get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS));
+	}
 	return !space_faulted(&gmu_space);
 }
 
