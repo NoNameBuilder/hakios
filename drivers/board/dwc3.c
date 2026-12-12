@@ -56,6 +56,7 @@
 #include "kernel.h"
 #include "board.h"
 #include "log.h"
+#include "sdhci.h"				/* hakios_sdhci_read_sectors(): the MSC backing store */
 
 HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
 
@@ -384,23 +385,19 @@ dwc3_desc_string(const char *s)
  * (0xc00, also the response/CSW scratch); TRB slots 2/3/4 follow EP0's 0/1.
  * One TRB is in flight per endpoint; the poll thread advances the FSM on
  * XferComplete events, exactly as it advances EP0.
- *   ponytail: the backing store. dwc3_msc_read/dwc3_msc_capacity below are
- *   the seam: they return ENODEV today. The sdhci worker's CMD17 PIO read
- *   is static inside sdhci.c's sdhci_card_init (sdmmc=3 path); when it is
- *   exported (a hakios_sd_read_blocks(lba, buf, count) of 512-byte blocks
- *   is the natural shape), these two bodies call it -- READ(10) then reads
- *   block by block through the bounce buffer unchanged. Until then READ
- *   CAPACITY fails rather than inventing a size.
+ *   ponytail: the backing store. dwc3_msc_read below calls the sdhci
+ *   worker's exported sector API (board/sdhci.h, CMD17 PIO per sector,
+ *   sdmmc>=2 identified card or -1); READ(10) reads block by block
+ *   through the bounce buffer unchanged. dwc3_msc_capacity still
+ *   returns -1: no capacity export exists yet, so READ CAPACITY fails
+ *   rather than inventing a size.
  */
 
 /* the backing-store seam (above): -1 = nothing behind the LUN yet */
 static int
 dwc3_msc_read(uint32_t lba, uint32_t count, uint8_t *buf)
 {
-	(void)lba;
-	(void)count;
-	(void)buf;
-	return -1;
+	return hakios_sdhci_read_sectors(lba, count, buf);
 }
 
 static int
