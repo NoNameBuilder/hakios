@@ -2101,11 +2101,14 @@ sdhc_dll_init(vm_offset_t sdhc, bool tassadar, unsigned rung)
 	wr(sdhc + SDCC_DLL_CONFIG, cfg);
 	for (unsigned w = 0; w < 50; w++) {
 		if (rd(sdhc + SDCC_DLL_STATUS) & SDCC_CORE_DLL_LOCK) {
+			say("sdmmc: dll locked (DLL_STATUS %#x)\n",
+			    rd(sdhc + SDCC_DLL_STATUS));
 			return true;
 		}
 		delay(1);
 	}
-	say("emmc: hs200: DLL never locked\n");
+	say("emmc: hs200: DLL never locked (DLL_STATUS %#x)\n",
+	    rd(sdhc + SDCC_DLL_STATUS));
 	return false;
 }
 
@@ -2249,6 +2252,9 @@ sdhci_emmc_hs200(vm_offset_t gcc, const struct hakios_board *board,
 			if (ok) {
 				say("emmc: hs200: tuned phase %u (good mask %#x)\n",
 				    phase, good_mask);
+			} else {
+				say("emmc: hs200: chosen phase %u verify failed\n",
+				    phase);
 			}
 		}
 	}
