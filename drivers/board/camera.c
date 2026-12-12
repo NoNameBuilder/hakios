@@ -2653,6 +2653,13 @@ smmu_down(void)
 #define IFE_PHYS                (hakios_board()->camera.ife)
 #define CSIPHY_PHYS(n)          (hakios_board()->camera.csiphy + 0x2000UL * (n))
 
+/* CSIPHY 3-phase common block (mainline camss-csiphy-3ph-1-0.c: regs->offset
+ * 0x800 at :991, CAMSS_845 since the sm7150 resources say so; CTRL6 at :45,
+ * SHOW_REV_ID bit 1 at :48, STATUSn at :49; version read at :713-723) */
+#define CSIPHY_CMN_CTRL6        0x818   /* 0x800 + 4*6; SHOW_REV_ID */
+#define CSIPHY_CMN_STATUSn(n)   (0x8b0 + 4 * (n))   /* 0x800 + 0xb0 + 4*n */
+#define CSIPHY_SHOW_REV_ID      0x2
+
 #define CSID_HW_VERSION         0x000
 #define CSID_RST_STROBES        0x010
 #define CSID_CSI2_RX_IRQ_STATUS 0x020
@@ -2965,6 +2972,41 @@ titan_down(void)
 	if (rails_voted) {
 		(void)rails(false);     /* (still marked when RPMh did not say done: asked again next time, at the latest at the run's end) */
 	}
+}
+
+/*
+ * cam=2, after a slot probe with no module file: the camera blocks as they
+ * sit under the titan top domain (the SoC file's one GDSC; mainline's
+ * sm7150 camss votes titan top for its lite blocks and CSIPHYs, the IFE 0/1
+ * GDSCs serve blocks this driver never maps). titan_up()/titan_down() are
+ * the cam=3 pair: the blocks powered and clocked, read, then clocked down;
+ * power_down() at the dispatch drops the titan domain itself after this.
+ * Read-only but mainline's SHOW_REV_ID write (camss-csiphy-3ph-1-0.c:713),
+ * without which STATUS bytes 12..15 do not show the revision. Donors with a
+ * module file never reach this (the dispatch calls it only from the
+ * no-file probe branches).
+ */
+static void
+camss_probe(void)
+{
+	uint32_t version;
+
+	if (hakios_board()->camera.csid == 0 || hakios_board()->camera.csiphy == 0) {
+		say("camera: camss probe: no CSID/CSIPHY base in the SoC file: skipped\n");
+		return;
+	}
+	if (!titan_up()) {
+		say("camera: camss probe: the camera blocks did not come up: skipped\n");
+		titan_down();
+		return;
+	}
+	wr(csiphy + CSIPHY_CMN_CTRL6, CSIPHY_SHOW_REV_ID);
+	version = rd(csiphy + CSIPHY_CMN_STATUSn(12)) | rd(csiphy + CSIPHY_CMN_STATUSn(13)) << 8 |
+	    rd(csiphy + CSIPHY_CMN_STATUSn(14)) << 16 | rd(csiphy + CSIPHY_CMN_STATUSn(15)) << 24;
+	say("camera: CSID-lite version %#x\n", rd(csid + CSID_HW_VERSION));
+	say("camera: CSIPHY%u version %#x status %#x\n", hw->csiphy, version,
+	    rd(csiphy + CSIPHY_CMN_STATUSn(0)));
+	titan_down();
 }
 
 /* cam=3: a few frames of the CSID's test pattern through RDI 0 and IFE-lite 0 into memory. */
@@ -4788,10 +4830,13 @@ camera_thread(__unused void *parameter, __unused wait_result_t result)
 			show_ldos();
 		} else if (probe_front_chip()) {
 			probe_front_main();	/* (front sensor with no module file: ID probe only) */
+			camss_probe();
 		} else if (probe_rear_chip()) {
 			probe_rear_main();	/* (dual-source rear main with no module file: ID probe only) */
+			camss_probe();
 		} else if (probe_rear4_chip()) {
 			probe_rear4_main();	/* (rear4 macro with no module file: ID probe only) */
+			camss_probe();
 		}
 		power_down();
 		look();
