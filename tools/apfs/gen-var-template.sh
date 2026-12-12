@@ -4,8 +4,10 @@
 # Generate the empty APFS Data-volume template (HKVAPFS1) that init writes into
 # /dev/rufs_darwin_var on first boot with var_apfs=1 (init/init.c var_apfs_format),
 # and that a71/scripts/mk-ramdisk-userdata.py --var-apfs-template packs into the
-# ramdisk's small image as /etc/var-apfs.tmpl. Default BLOCKS=2097147: darwin from
-# block 3145728 (UFS_VAR_FIRST, drivers/board/ufs.c) to its end.
+# ramdisk's small image as /etc/var-apfs.tmpl. Default BLOCKS is derived, not
+# hardcoded: darwin's blocks (last-lba - first-lba + 1, arch/arm64/boot/dts/a71/
+# board.dts storage{ }, as tools/boards.py:1331 emits .blocks) minus UFS_VAR_FIRST
+# (drivers/board/ufs.c #define). --blocks N overrides the derivation.
 #
 # apfsprogs' mkapfs is not in this repository (tools/apfs/check-image.sh:6-7), so
 # this clones it at the same pinned commit check-image.sh uses
@@ -17,7 +19,7 @@ set -eu
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OUT=${1:?usage: gen-var-template.sh OUT [--blocks N] [--keep-build]}
 shift
-BLOCKS=2097147
+BLOCKS=
 KEEP=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -26,6 +28,20 @@ while [ $# -gt 0 ]; do
         *) echo "gen-var-template: unknown argument $1" >&2; exit 2 ;;
     esac
 done
+if [ -z "$BLOCKS" ]; then
+    ROOT=$(cd "$HERE/../.." && pwd)
+    DTS=$ROOT/arch/arm64/boot/dts/a71/board.dts
+    UFSC=$ROOT/drivers/board/ufs.c
+    FIRST=$(grep -o 'first-lba = <[0-9]*>' "$DTS" | grep -o '[0-9]*')
+    LAST=$(grep -o 'last-lba = <[0-9]*>' "$DTS" | grep -o '[0-9]*')
+    VARFIRST=$(grep -o '#define UFS_VAR_FIRST *[0-9]*' "$UFSC" | grep -o '[0-9]*')
+    if [ -z "$FIRST" ] || [ -z "$LAST" ] || [ -z "$VARFIRST" ]; then
+        echo "gen-var-template: cannot derive blocks from $DTS / $UFSC; pass --blocks N" >&2
+        exit 2
+    fi
+    BLOCKS=$((LAST - FIRST + 1 - VARFIRST))
+    echo "gen-var-template: blocks derived: $LAST - $FIRST + 1 - $VARFIRST = $BLOCKS"
+fi
 PIN=1bd1c1c2140d13d1b6d2e03379316572bee70aa3   # check-image.sh APFSPROGS_COMMIT
 URL=https://github.com/linux-apfs/apfsprogs.git
 BUILD=$(mktemp -d "${TMPDIR:-/tmp/opencode}/gen-var-template.XXXXXX")
