@@ -3702,8 +3702,10 @@ usable_cap_bits(void)
  * branch): AP supp field (AP vht_cap bits2-3) 1/2 -> ccf1=seg1
  * (ext-nss forced 0: ath10k sets no SUPPORTS_VHT_EXT_NSS_BW,
  * 0 hits in ath10k mac.c); diff8+fw160 -> 160 center=cf1,
- * diff>8+fw80_80 -> 80+80 center2=cf1. ponytail: ext-nss cases
- * (CCFS2 from IE61 opmode) unmodeled until hw flag exists.
+ * diff>8+fw80_80 -> 80+80 center2=cf1. ext-nss cases
+ * (CCFS2 from IE61 opmode) unreachable: ext_nss_cap=0
+ * constant for WCN3990 (r7: hw_params has no vht160
+ * fields, tx_highest stays 0, mac.c:4940).
  * Enc3 supp 0/3: ccf1=0 (util.c:2983 default) -> center2=0
  * -> cfg80211_chandef_valid fails (chan.c:389) -> HT chandef
  * retained (mlme.c:284): leaves HT width/bcf1 untouched below.
@@ -3861,8 +3863,12 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
  * ht out = SUP_WIDTH bit candidate; vht out = supp-width field
  * candidate ((fw_vht_cap>>2)&3 when enum>=4, else 0). SGI40
  * candidate = fw HT40_SGI bit when enum>=2 (same mlme clear).
- * Missing inputs remain: channel NO_HT40PLUS/MINUS regdomain
- * flags (add_ht_ie second clear) and chandef-usable downgrades. */
+ * Missing inputs CLOSED (r9/r10): NO_HT40PLUS/MINUS chan
+ * flags (add_ht_ie second clear) are never set by any
+ * ath world regdom rule (flags subset {0,NO_IR,NO_OFDM};
+ * harness asserts the bits absent over rd_rules), and
+ * chandef-usable downgrades are modeled by
+ * usable_downgrade_cand. */
 /* Usable() downgrade prediction, computed-only: mirror of
  * _cfg80211_chandef_usable (chan.c:1133) local-cap + per-subchan
  * flags loop (caller prohibited=DISABLED, mlme.c:918;
@@ -4648,9 +4654,14 @@ htt_assoc_req(void)
 	* the IE AND fw caps nonzero (band phy bit from phy_capability).
 	* Every byte traces to fw_ht_cap/fw_vht_cap/num_rf_chains (parse
 	* round) or a mainline constant; peer-assoc stays legacy this scope
-	* (state machine untouched). ponytail: TX_STBC omitted -- mainline
-	* gates it on cfg_tx_chainmask, which has no sourced value here;
-	* upgrade when a chainmask source lands. */
+	* (state machine untouched). TX_STBC omitted matches the
+	* mainline default: cfg_tx_chainmask has no initialiser
+	* (sole assignments in __ath10k_set_antenna mac.c:5049,
+	* via the set_antenna op mac.c:5084; the reset path
+	* mac.c:5290 rewrites current values), so it is 0 when
+	* caps are built at registration (mac.c:10035) and the
+	* >1 gate (mac.c:4980) is false. Revisit only if a
+	* set-antenna path lands. */
 	if (htc_ctx.ap_ht_len == 26 && (htc_ctx.fw_ht_cap & 0x0001) != 0 &&
 	((htc_ctx.ap_freq >= 5000 && (htc_ctx.phy_capab & 1) != 0) ||
 	(htc_ctx.ap_freq < 5000 && (htc_ctx.phy_capab & 2) != 0)) &&
