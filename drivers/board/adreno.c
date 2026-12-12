@@ -2503,7 +2503,11 @@ step_core_power(void)
 		 * a6xx_gmu.c:889-896,411-425,367-386): the boot-slumber vote first, then manual
 		 * SPTP power-collapse control; the core OOB below keeps the legacy bit positions
 		 * (set 16 / ack 24, a6xx_gmu.c:268-276; new: 30 / 31). */
-		uint32_t boot_vote = perf.gpu[vote[2]].vote;   /* vendor gfx_rail_on (adreno_a6xx_gmu.c:878): gx_votes at the default level, not the top */
+		/* Vote value settled: stock vendor gfx_rail_on (adreno_a6xx_gmu.c:878-884) votes
+		 * gx_votes[num_pwrlevels-default_pwrlevel-1] (the 355 MHz default here); mainline
+		 * a6xx_gmu_gfx_rail_on (a6xx_gmu.c:418-422) votes gx_arc_votes[nr_gpu_freqs-1]
+		 * ("default = highest"). GEN1 runs the stock fw (a618_gmu.bin), so vendor wins. */
+		uint32_t boot_vote = perf.gpu[vote[2]].vote;
 
 		put(&gmu, "boot_slumber_option", GMU_BOOT_SLUMBER_OPTION, 0);
 		put(&gmu, "gx_vote_idx", GMU_GX_VOTE_IDX, boot_vote & 0xff);
@@ -2518,6 +2522,7 @@ step_core_power(void)
 			printf("adreno: %u: the GMU does not take the boot-slumber vote (gmu2host_intr_info %#x)\n", step, granted);
 			return false;
 		}
+		printf("adreno: %u: boot-slumber vote taken (gx %#x mx %#x)\n", step, boot_vote & 0xff, (boot_vote >> 8) & 0xff);
 		put(&gmu, "gx_sptprac_power_control", GMU_GX_SPTPRAC_POWER_CONTROL, 0x778000);
 		for (int i = 0; i < 1000 && (rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0x38) != 0x28; i++) {
 			sleep_us(10);
