@@ -1038,7 +1038,7 @@ codec_init(void)
 {
 	uint8_t efuse = 0;
 	/* the tree's qcom,cdc-micbias1..4-mv: 2750 mV by default, (mv - 1000) / 50 */
-	const uint16_t micbias_mv = hakios_board()->mic.micbias_mv > 1000 ? hakios_board()->mic.micbias_mv : 2750;
+	const uint16_t micbias_mv = hakios_board()->mic.micbias_mv[0] > 1000 ? hakios_board()->mic.micbias_mv[0] : 2750;
 	const uint8_t vout = (micbias_mv - 1000) / 50;
 
 	if (codec_is_937x) {
@@ -1049,8 +1049,10 @@ codec_init(void)
 		uint16_t mv[3] = { 1800, 2800, 1800 };
 		uint8_t e29 = 0, e16 = 0, e17 = 0;
 
-		if (hakios_board()->mic.micbias_mv > 1000) {
-			mv[0] = mv[1] = mv[2] = hakios_board()->mic.micbias_mv;
+		for (unsigned rail = 0; rail < 3; rail++) {
+			if (hakios_board()->mic.micbias_mv[rail] > 1000) {
+				mv[rail] = hakios_board()->mic.micbias_mv[rail];
+			}
 		}
 		if (!codec_put(WCD_INTR_LEVEL_0, 0, 0xff) || !codec_put(WCD_INTR_LEVEL_0 + 1, 0, 0xff) ||
 			!codec_put(WCD_INTR_LEVEL_0 + 2, 0, 0xff) ||
