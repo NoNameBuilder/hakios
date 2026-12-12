@@ -1331,6 +1331,145 @@ rd_alpha2(unsigned raw, char out[3])
 	out[2] = 0;
 }
 
+/* EEPROM regdomain resolution + ath world regdom tables,
+ * generated from ath regd (regd.c:30-215 REG_RULE macros and
+ * the 5 ath_world_regdom_* compositions, linux-6.12.119).
+ * rd_regdmn mirrors the regdmn half of __ath_regd_init
+ * (regd.c:683) over rd_alpha2 inputs; rd_world_sel mirrors
+ * ath_world_regdomain (regd.c:223) with default _64 (the
+ * most restrictive, regd.c:216). rd_chan_flags mirrors
+ * map_regdom_flags (reg.c:1586) + no-rule DISABLED
+ * (reg.c:2054) for the flags usable() reads; local bit
+ * namespace. Rule flags are NL80211_RRF bits
+ * (nl80211.h: NO_OFDM 1<<0, NO_IR 1<<7). Token-only. */
+#define RD_RRF_NO_OFDM	0x0001
+#define RD_RRF_NO_IR		0x0080
+#define RD_CH_DISABLED		0x001
+#define RD_CH_NO_10MHZ		0x002
+#define RD_CH_NO_20MHZ		0x004
+#define RD_CH_NO_80MHZ		0x008
+#define RD_CH_NO_160MHZ	0x010
+#define RD_CH_NO_320MHZ	0x020
+#define RD_CH_NO_OFDM		0x040
+#define RD_CH_NO_HT40MINUS	0x080
+#define RD_CH_NO_HT40PLUS	0x100
+struct rd_rule { uint16_t lo, hi, flags; };
+static const struct rd_rule rd_rules[] = {
+	{2402, 2472, 0x00},
+	{2457, 2482, 0x80},
+	{2474, 2494, 0x81},
+	{5140, 5360, 0x80},
+	{5460, 5860, 0x80},
+	{5715, 5860, 0x80},
+};
+struct rd_world { uint8_t n; uint8_t idx[5]; };
+static const struct rd_world rd_worlds[] = {
+	{5, {0, 1, 2, 3, 4}},
+	{4, {0, 1, 3, 5}},
+	{3, {0, 3, 5}},
+	{3, {0, 3, 4}},
+	{4, {0, 1, 3, 4}},
+};
+/* wiphy channel freqs (ath10k_2ghz/5ghz_channels, mac.c:9532)
+ * registered per phy capability (mac.c:10014/10024). */
+static const uint16_t rd_freq2g[] = {
+	2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472, 2484};
+static const uint16_t rd_freq5g[] = {
+	5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320, 5500,
+	5520, 5540, 5560, 5580, 5600, 5620, 5640, 5660, 5680,
+	5700, 5720, 5745, 5765, 5785, 5805, 5825, 5845, 5865,
+};
+
+static unsigned
+rd_regdmn(unsigned raw)
+{
+	unsigned r = raw & 0xffff & ~0x4000u;
+	unsigned cc = 0;
+	const struct rd_country *c;
+
+	if (r == 0x8000) {
+		r = 0x64;
+	}
+	if ((r & 0x8000) && rd_find_cc(r & ~0x8000u) != NULL) {
+		cc = r & ~0x8000u;
+	}
+	if (cc == 0 && r == 0) {
+		cc = 840;
+	}
+	if (cc == 0) {
+		return r;
+	}
+	c = rd_find_cc(cc);
+	return c ? c->rd : r;
+}
+
+static unsigned
+rd_world_sel(unsigned regdmn)
+{
+	switch (regdmn) {
+	case 0x60:
+	case 0x61:
+	case 0x62:
+		return 0;
+	case 0x63:
+	case 0x65:
+		return 1;
+	case 0x66:
+	case 0x69:
+		return 3;
+	case 0x67:
+	case 0x68:
+	case 0x6a:
+	case 0x6c:
+		return 4;
+	default:
+		return 2;
+	}
+}
+
+static unsigned
+rd_chan_flags(unsigned regdmn, unsigned freq)
+{
+	const struct rd_world *w = &rd_worlds[rd_world_sel(regdmn)];
+	unsigned i, f;
+
+	for (i = 0; i < w->n; i++) {
+		const struct rd_rule *r = &rd_rules[w->idx[i]];
+
+		if (freq < r->lo || freq > r->hi) {
+			continue;
+		}
+		f = 0;
+		if (r->flags & RD_RRF_NO_OFDM) {
+			f |= RD_CH_NO_OFDM;
+		}
+		return f;
+	}
+	return RD_CH_DISABLED;
+}
+
+static bool
+rd_chan_exists(unsigned freq)
+{
+	unsigned i;
+
+	if (htc_ctx.phy_capab & 0x0002) {
+		for (i = 0; i < sizeof(rd_freq2g) / sizeof(rd_freq2g[0]); i++) {
+			if (rd_freq2g[i] == freq) {
+				return true;
+			}
+		}
+	}
+	if (htc_ctx.phy_capab & 0x0001) {
+		for (i = 0; i < sizeof(rd_freq5g) / sizeof(rd_freq5g[0]); i++) {
+			if (rd_freq5g[i] == freq) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 /* the service-ready payload (after the 4-byte WMI cmd header, still TLVs):
  * ath10k_wmi_tlv_op_pull_svc_rdy_ev (wmi-tlv.c) -- tag 32 the svc-ready struct
  * (fw_build, abi, capabilities, num_mem_reqs at offset 72), tag 16 first the
@@ -3722,6 +3861,178 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
  * candidate = fw HT40_SGI bit when enum>=2 (same mlme clear).
  * Missing inputs remain: channel NO_HT40PLUS/MINUS regdomain
  * flags (add_ht_ie second clear) and chandef-usable downgrades. */
+/* Usable() downgrade prediction, computed-only: mirror of
+ * _cfg80211_chandef_usable (chan.c:1133) local-cap + per-subchan
+ * flags loop (caller prohibited=DISABLED, mlme.c:918;
+ * permitting=0; punctured=0) over the width downgrade loop
+ * (mlme.c:918 -> ieee80211_chanreq_downgrade ieee80211_i.h:2647
+ * -> ieee80211_chandef_downgrade util.c:3559; primary via
+ * cfg80211_chandef_primary chan.c:468). valid() already applied
+ * by vdev_chan_cand. Returns the nl80211 width enum predicted
+ * after downgrades (0=20_NOHT 1=20 2=40 3=80 4=80+80 5=160),
+ * or 255 when even 20_NOHT is unusable (-EINVAL, mlme.c:918).
+ * ath radar/world flag post-processing (regd.c) touches only
+ * NO_IR/RADAR bits usable() never prohibits. Token-only. */
+static bool
+usable_mirror(unsigned width, bool noht, unsigned c1, unsigned c2,
+	unsigned control)
+{
+	unsigned cap = usable_cap_bits();
+	unsigned regdmn = rd_regdmn(htc_ctx.eeprom_rd);
+	unsigned prohib = RD_CH_DISABLED;
+	unsigned seg, f;
+	bool p80 = width == 80 && c2 != 0;
+
+	if (width == 20 && !noht) {
+		if (!(cap & 1)) {
+			return false;
+		}
+		prohib |= RD_CH_NO_20MHZ;
+	} else if (width == 20) {
+		prohib |= RD_CH_NO_20MHZ;
+	} else if (width == 40) {
+		unsigned cf;
+
+		if (!(cap & 2)) {
+			return false;
+		}
+		cf = rd_chan_flags(regdmn, control);
+		if (c1 < control && (cf & RD_CH_NO_HT40MINUS)) {
+			return false;
+		}
+		if (c1 > control && (cf & RD_CH_NO_HT40PLUS)) {
+			return false;
+		}
+	} else if (width == 80 && p80) {
+		if (!(cap & 16)) {
+			return false;
+		}
+		prohib |= RD_CH_NO_80MHZ;
+	} else if (width == 80) {
+		if (!(cap & 4)) {
+			return false;
+		}
+		prohib |= RD_CH_NO_80MHZ;
+	} else if (width == 160) {
+		if (!(cap & 8)) {
+			return false;
+		}
+		prohib |= RD_CH_NO_160MHZ;
+	} else {
+		return false;
+	}
+	if (width > 20) {
+		prohib |= RD_CH_NO_OFDM;
+	}
+	for (seg = 0; seg < (c2 != 0 ? 2u : 1u); seg++) {
+		unsigned sc = seg ? c2 : c1;
+		unsigned sw = p80 ? 80 : width;
+
+		for (f = sc - sw / 2 + 10; f <= sc + sw / 2 - 10; f += 20) {
+			if (!rd_chan_exists(f)) {
+				return false;
+			}
+			if (rd_chan_flags(regdmn, f) & prohib) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static unsigned
+usable_primary(unsigned width, unsigned c1, unsigned control,
+	unsigned pri)
+{
+	while (width > pri) {
+		c1 = control > c1 ? c1 + width / 4 : c1 - width / 4;
+		width /= 2;
+	}
+	return c1;
+}
+
+static unsigned
+usable_downgrade_cand(void)
+{
+	unsigned mode = 0, b1 = 0, b2 = 0;
+	unsigned width, c1, c2, control;
+	bool noht = false;
+
+	vdev_chan_cand(&mode, &b1, &b2);
+	c1 = b1;
+	c2 = b2;
+	control = htc_ctx.ap_freq ? htc_ctx.ap_freq : c1;
+	switch (mode) {
+	case 0:
+	case 1:
+		width = 20;
+		noht = true;
+		break;
+	case 4:
+	case 5:
+	case 8:
+		width = 20;
+		break;
+	case 6:
+	case 7:
+	case 9:
+		width = 40;
+		break;
+	case 10:
+	case 14:
+		width = 80;
+		break;
+	case 15:
+		width = 160;
+		break;
+	default:
+		width = 20;
+		noht = true;
+		break;
+	}
+	for (;;) {
+		if (usable_mirror(width, noht, c1, c2, control)) {
+			break;
+		}
+		if (width == 20 && noht) {
+			return 255;
+		}
+		if (width == 160) {
+			c1 = usable_primary(160, c1, control, 80);
+			width = 80;
+		} else if (width == 80 && c2 != 0) {
+			c2 = 0;
+		} else if (width == 80) {
+			c1 = usable_primary(80, c1, control, 40);
+			width = 40;
+		} else if (width == 40) {
+			width = 20;
+			c1 = control;
+		} else {
+			noht = true;
+		}
+	}
+	if (width == 20 && noht) {
+		return 0;
+	}
+	if (width == 20) {
+		return 1;
+	}
+	if (width == 40) {
+		return 2;
+	}
+	if (width == 80 && c2 != 0) {
+		return 4;
+	}
+	if (width == 80) {
+		return 3;
+	}
+	if (width == 160) {
+		return 5;
+	}
+	return 255;
+}
+
 static void
 assoc_bw_cand(unsigned *bw_enum, unsigned *ht_bit, unsigned *vht_field)
 {
@@ -3826,6 +4137,7 @@ wmi_vdev_create_start(void)
 		say("wifi: vdev chan cand mode %u bcf1 %u bcf2 %u\n",
 			cmode, bcf1, bcf2);
 		say("wifi: usable cap %u\n", usable_cap_bits());
+		say("wifi: usable downgrade %u\n", usable_downgrade_cand());
 	}
 	return NULL;
 }
