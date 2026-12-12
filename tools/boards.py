@@ -697,12 +697,12 @@ def load_soc(path, problems):
         names = rpmh.get('fallback_names') if isinstance(rpmh.get('fallback_names'), list) else []
         addrs = rpmh.get('fallback_addrs') if isinstance(rpmh.get('fallback_addrs'), list) else []
         levels = rpmh.get('fallback_levels') if isinstance(rpmh.get('fallback_levels'), list) else None
-        if len(names) != len(addrs) or not names or len(names) > 16 or len(set(names)) != len(names) or \
+        if len(names) != len(addrs) or not names or len(names) > 18 or len(set(names)) != len(names) or \
                 any(not re.fullmatch(r'[A-Za-z0-9.]{1,7}', name) for name in names) or any(not addr for addr in addrs) or \
                 (levels is not None and (len(levels) != len(names) or
                  any(not isinstance(row, list) or len(row) > 16 or any(not 0 <= lv <= 0xffff for lv in row) or
                      any(row[i] >= row[i + 1] for i in range(len(row) - 1)) for row in levels))):
-            problems.add(f'{shown(path)} [rpmh]', 'fallback-names and fallback-addrs go together, paired, one to sixteen: '
+            problems.add(f'{shown(path)} [rpmh]', 'fallback-names and fallback-addrs go together, paired, one to eighteen: '
                          'different command-database resource names ("ldoa9") and the RPMh address each is asked at, '
                          'for while cmd-db itself is 0; fallback-levels, if given, is one list of at most sixteen '
                          'increasing levels per name, in the same order (a rail\'s levels, "gfx.lvl"; an empty list: address only)')

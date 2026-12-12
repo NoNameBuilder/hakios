@@ -255,13 +255,13 @@ struct hakios_board {
 		uint32_t rsc, tcs_offset;       /* the application processor's "drv-2"; where its slot sets begin */
 		/* ponytail: board-data addresses for named resources, asked only while cmd_db == 0 (no blob
 		 * base harvested); a NULL name is an empty slot. Blob first when its base is known. */
-		const char *fallback_name[16];
-		uint32_t fallback_addr[16];
+		const char *fallback_name[18];
+		uint32_t fallback_addr[18];
 		/* per-slot level lists for rail resources (gfx.lvl/cx.lvl/mx.lvl), from the same
 		 * command-database data; 0 count: address only (the regulator fallback above).
-		 * ponytail: 16 slots; raise here and in tools/boards.py together when a board outgrows it. */
-		uint16_t fallback_levels[16][16];
-		uint8_t fallback_level_count[16];
+		 * ponytail: 18 slots; raise here and in tools/boards.py together when a board outgrows it. */
+		uint16_t fallback_levels[18][16];
+		uint8_t fallback_level_count[18];
 	} rpmh;
 
 	/* the keys on the PMICs (board: buttons { }); a peripheral is slave << 8 | the high byte of its registers */
