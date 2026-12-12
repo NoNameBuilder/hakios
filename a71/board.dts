@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "vibrator-pm6150", "bluetooth-wcn-uart", "speaker-wsa88xx", "camera-sm7325", "mic-wcd938x", "gpu-a660";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "vibrator-pm6150", "bluetooth-wcn-uart", "speaker-wsa88xx", "camera-sm7325", "mic-wcd938x", "gpu-a660", "typec-pm6150";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -90,6 +90,10 @@
 		peripheral = <0x153>;		// PM6150 slave1 vibrator LDO @5300 (stock-dtb:4316-4320: qcom,vibrator@5300 under pm6150@1; 1 << 8 | 0x53)
 		voltage-uv = <3300000>;		// qcom,vib-ldo-volt-uv 0x325aa0 (stock-dtb:4319)
 		disable-overdrive;		// qcom,disable-overdrive (stock-dtb:4320): never the 30 ms overdrive bump
+	};
+
+	typec {
+		peripheral = <0x015>;		// PM6150 slave0 typec @1500 (stock-dtb:4147-4151: qcom,typec@1500 under pm6150@0; 0 << 8 | 0x15)
 	};
 
 	screen {
