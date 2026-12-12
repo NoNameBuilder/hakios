@@ -33,8 +33,17 @@ block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const s
 		print("ufs: darwin: no write will be served: %s\n", why);
 		return 0;
 	}
-	if (strncmp(bp->name, name, sizeof(name)) != 0) {
-		print("ufs: darwin partition named %s accepted\n", bp->name);
+	{
+		int same = 1;
+		for (unsigned i = 0; i < sizeof(name); i++) {
+			if (bp->name[i] != name[i]) {
+				same = 0;
+				break;
+			}
+		}
+		if (!same) {
+			print("ufs: darwin partition named %s accepted\n", bp->name);
+		}
 	}
 	print("ufs: darwin (LBA %d..%d of unit 0): its blocks from %d on may be written this run\n",
 	    info->start_lba, info->end_lba, BLOCK_WRITE_FIRST);
