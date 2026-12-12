@@ -408,6 +408,7 @@ static struct block tlmm = { "the pin controller", 0, 0x100000 };       /* where
 #define SWR_PINS                (hakios_board()->lpass.swr_tx_pin_count)
 #define SWR_PIN(i)              ((unsigned)hakios_board()->lpass.swr_tx_pins[i])
 #define SWR_SLEW_BIT(i)         ((unsigned)hakios_board()->lpass.swr_tx_slew[i])
+#define SWR_FUNC(i)             ((unsigned)hakios_board()->lpass.swr_tx_function[i])
 #define SWR_PULL(i)             ((i) == 0 ? 0u : 2u)
 
 /* The codec's reset: which of the SoC's pins it is on is the board's mic { } (the codec node's reset-gpios). */
@@ -556,6 +557,7 @@ reset_restore(void)
 }
 
 static struct block lpi_slew = { "the LPASS pins' slew rates", 0, 0x1000 };     /* where: the SoC file's lpass { } */
+static struct block lpi_slew2 = { "the LPASS pins' second slew register", 0, 0x1000 };  /* profiled lpi-slew2, else lpi_slew + 4 */
 static uint32_t found_pin_cfg[4], found_pin_dir[4], found_slew, found_slew2, slew_mask, slew_mask2;   /* (the slew bits the pins have) */
 static bool pins_taken;
 
@@ -570,6 +572,7 @@ blocks_from_board(void)
 	tx_hctl.phys = hakios_board()->lpass.tx_swr_hctl & ~0xfffu;
 	lpi.phys = hakios_board()->lpass.lpi;
 	lpi_slew.phys = hakios_board()->lpass.lpi_slew;
+	lpi_slew2.phys = hakios_board()->lpass.lpi_slew2 ? hakios_board()->lpass.lpi_slew2 : lpi_slew.phys + 4;
 }
 
 static bool
@@ -591,12 +594,21 @@ pins_on(void)
 	if (lpi_slew.base == 0) {
 		lpi_slew.base = ml_io_map(lpi_slew.phys, lpi_slew.size);
 	}
+	/* the second slew register is only touched when a pin lives in it (16 and up) */
+	for (unsigned i = 0; i < SWR_PINS; i++) {
+		if (SWR_PIN(i) >= 16) {
+			if (lpi_slew2.base == 0) {
+				lpi_slew2.base = ml_io_map(lpi_slew2.phys, lpi_slew2.size);
+			}
+			break;
+		}
+	}
 	for (unsigned i = 0; i < SWR_PINS; i++) {
 		found_pin_cfg[i] = rd(lpi.base + 0x1000 * SWR_PIN(i));
 		found_pin_dir[i] = rd(lpi.base + 0x1000 * SWR_PIN(i) + 4);
 	}
 	found_slew = rd(lpi_slew.base);
-	found_slew2 = rd(lpi_slew.base + 4);
+	found_slew2 = lpi_slew2.base ? rd(lpi_slew2.base) : 0;
 	pins_taken = true;
 	slew = found_slew;
 	slew2 = found_slew2;
@@ -605,8 +617,8 @@ pins_on(void)
 
 		/* Two slew registers (stock DTBO slew_rate_reg1/2 = 0x62b6f000/0x62b6f004, values
 		 * 0x3333/0x0f: every pin's field 1, as set here, written wholesale by bolero-cdc):
-		 * pins 0..15 live in the first, 16..31 in the second at reg1 + 4 (a profile field
-		 * for reg2 is owed, lpisoc2; the donor's pins are all in the first, untouched). */
+		 * pins 0..15 live in the first, 16..31 in the second (the profiled lpi-slew2, else
+		 * reg1 + 4; the donor's pins are all in the first, untouched). */
 		if (SWR_PIN(i) < 16) {
 			slew = (slew & ~(3u << bit)) | (1u << bit);
 			slew_mask |= 3u << bit;
@@ -618,15 +630,15 @@ pins_on(void)
 	if (slew_mask && !put(&lpi_slew, "slew rates: 1 for the SoundWire's pins (first register)", 0, slew, slew_mask)) {
 		return false;
 	}
-	if (slew_mask2 && !put(&lpi_slew, "slew rates: 1 for the SoundWire's pins (second register)", 4, slew2, slew_mask2)) {
+	if (slew_mask2 && !put(&lpi_slew2, "slew rates: 1 for the SoundWire's pins (second register)", 0, slew2, slew_mask2)) {
 		return false;
 	}
 	for (unsigned i = 0; i < SWR_PINS; i++) {
 		/* [1:0] pull, [5:2] function, [8:6] drive (mA / 2 - 1), [9] output, not an output.
 		 * The stock states of gpio18/19/20 (DTBO tx_swr_clk/data1/data2 active: functions
 		 * 2/3/2, drive-strength 8, bias-bus-hold = keeper pull 2) come from the pin numbers
-		 * themselves until a swr-tx-function profile field exists (lpisoc2); any other pin
-		 * keeps the donor state (function 1, drive field 0, the pull above). */
+		 * when no swr-tx-function is profiled; any other pin keeps the donor state
+		 * (function 1, drive field 0, the pull above). A profiled function wins. */
 		uint32_t pull = SWR_PULL(i), func = 1u << 2, drive = 0;
 		uint32_t cfg;
 
@@ -634,6 +646,9 @@ pins_on(void)
 			pull = 2;
 			drive = 3u << 6;
 			func = (SWR_PIN(i) == 19 ? 3u : 2u) << 2;
+		}
+		if (SWR_FUNC(i)) {
+			func = SWR_FUNC(i) << 2;
 		}
 		cfg = (found_pin_cfg[i] & ~0x3ffu) | pull | func | drive;
 
@@ -660,7 +675,7 @@ pins_restore(void)
 		(void)put(&lpi_slew, "slew rates, as they were found", 0, found_slew, slew_mask);
 	}
 	if (slew_mask2) {
-		(void)put(&lpi_slew, "slew rates (second register), as they were found", 4, found_slew2, slew_mask2);
+		(void)put(&lpi_slew2, "slew rates (second register), as they were found", 0, found_slew2, slew_mask2);
 	}
 	pins_taken = false;
 }
