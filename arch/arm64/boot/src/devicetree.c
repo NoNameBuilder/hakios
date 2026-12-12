@@ -37,8 +37,8 @@ dt_prop(struct dt_writer *w, const char *name, const void *data, uint32_t len)
 	if (!dt_room(w, 36 + (((uint64_t)len + 3) & ~3ULL))) {
 		return;
 	}
-	if (name_len > 32) {
-		name_len = 32;
+	if (name_len > 31) {
+		name_len = 31; /* keep a NUL in the 32-byte name field */
 	}
 	memset(w->cur, 0, 32);
 	memcpy(w->cur, name, name_len);
