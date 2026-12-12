@@ -203,6 +203,8 @@ enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE, MSC_WR
 static int g_usb_mode = 2;
 static bool g_ep_halted[8];             /* per-dep ENDPOINT_HALT flags; GET_STATUS bit 0 reads these */
 static bool g_remote_wakeup;            /* DEVICE_REMOTE_WAKEUP stored; the signaling is deferred */
+static bool g_suspended;                /* link suspended (U1/U2/U3): endpoint events not decoded */
+static bool g_wakeup_pending;           /* remote-wakeup RECOV requested, resume not yet seen */
 static int32_t g_acm_console;           /* acm_console=1: mirror the kernel log to the TX ring */
 static uint32_t g_acm_console_dropped;
 #define ACM_TRB_NOTIFY              5               /* EP0 0/1, bulk 2/3/4 (MSC slots, reused) */
@@ -900,6 +902,62 @@ msc_on_reset(void)
 	}
 }
 
+/* device-initiated resume (__dwc3_gadget_wakeup gadget.c:2421-2472):
+ * refused unless suspended, the DEVICE_REMOTE_WAKEUP feature is set, and
+ * DSTS says a wakeable link state (RESET/RX_DET/U3/U2/U1/RESUME --
+ * gadget.c:2438-2448). Waits out DCNRD (gadget.c:98-109), then the
+ * two-write ULSTCHNGREQ (clear field, then RECOVERY, gadget.c:111-119).
+ * No DEVTEN fiddling: gadget_start already enables ULSTCNGEN (bit 3) and
+ * the suspend/wakeup event bits, so the U0/WAKEUP event that lands the
+ * resume is already delivered. One token per attempt; repeat calls
+ * while a request is pending are silent. */
+static void
+dwc3_remote_wakeup(void)
+{
+	uint32_t link = (rd(g_dwc3 + DWC3_DSTS) >> 18) & 0xf;   /* DWC3_DSTS_USBLNKST */
+	uint32_t dctl;
+	unsigned w;
+
+	if (g_wakeup_pending) {
+		return;
+	}
+	if (!g_suspended) {
+		say("usb: gadget: remote wakeup refused: not suspended\n");
+		return;
+	}
+	if (!g_remote_wakeup) {
+		say("usb: gadget: remote wakeup refused: DEVICE_REMOTE_WAKEUP not set\n");
+		return;
+	}
+	switch (link) {
+	case 0x0e:                            /* RESET */
+	case 0x05:                            /* RX_DET (HS early suspend) */
+	case 0x03:                            /* U3 (HS suspend) */
+	case 0x02:                            /* U2 (HS sleep/L1) */
+	case 0x01:                            /* U1 */
+	case 0x0f:                            /* RESUME */
+		break;
+	default:
+		say("usb: gadget: remote wakeup refused: link state %#x not wakeable\n", link);
+		return;
+	}
+	for (w = 0; w <= 10000; w += 100) {
+		if (!(rd(g_dwc3 + DWC3_DSTS) & (1u << 29))) {   /* DCNRD clear */
+			break;
+		}
+		delay(100);
+	}
+	if (w > 10000) {
+		say("usb: gadget: remote wakeup refused: DCNRD never cleared\n");
+		return;
+	}
+	dctl = rd(g_dwc3 + DWC3_DCTL) & ~(0xfu << 5);          /* ULSTCHNGREQ lift */
+	wr(g_dwc3 + DWC3_DCTL, dctl);
+	wr(g_dwc3 + DWC3_DCTL, dctl | (0x08u << 5));           /* RECOVERY */
+	g_wakeup_pending = true;
+	say("usb: gadget: remote wakeup requested (link %#x -> RECOVERY)\n", link);
+}
+
 /*
  * CDC-ACM data plane (usb=3): EP1IN bulk carries /dev/dwc3-acm writes to
  * the host, EP2OUT bulk carries host bytes to reads, EP3IN interrupt
@@ -985,7 +1043,24 @@ acm_tx_pump(void)
 {
 \tuint32_t n;
 
-\tif (!g_acm_on || g_acm_tx_busy) {
+\tif (!g_acm_on) {
+\t\treturn;
+\t}
+\tif (g_suspended) {
+\t\t/* link asleep: queued device TX is the one legitimate wake
+\t\t * source from this side (console output nobody can see yet);
+\t\t * host-to-device data can never wake -- wrong direction */
+\t\tbool pending;
+
+\t\tlck_mtx_lock(&acm_lock);
+\t\tpending = g_acm_tx_head != g_acm_tx_tail;
+\t\tlck_mtx_unlock(&acm_lock);
+\t\tif (pending && g_remote_wakeup && !g_wakeup_pending) {
+\t\t\tdwc3_remote_wakeup();
+\t\t}
+\t\treturn;
+\t}
+\tif (g_acm_tx_busy) {
 \t\treturn;
 \t}
 \tlck_mtx_lock(&acm_lock);
@@ -1606,6 +1681,41 @@ gadget_ep_event(uint32_t ev)
 	}
 }
 
+/* link entered suspend (U1/U2/U3 via ULStChng, or the SUSPEND event at
+ * U3, gadget.c:4543-4556, :4581-4592): flag + token only. NO RUN_STOP
+ * toggle -- dwc3_gadget_run_stop (gadget.c:2677) belongs to soft
+ * connect/disconnect (the PM path), and halting the core would kill the
+ * very link signaling that delivers the resume. TRBs programmed before
+ * U3 stay programmed in HW, which is why mainline's suspend/resume are
+ * bare driver callbacks (dwc3_suspend_gadget/dwc3_resume_gadget,
+ * gadget.c:4062-4078) and queue nothing. */
+static void
+gadget_suspended(const char *why, uint32_t link)
+{
+	if (g_suspended) {
+		return;
+	}
+	g_suspended = true;
+	say("usb: gadget: suspended (%s, link %#x)\n", why, link);
+}
+
+/* link resumed (U0/RESUME/WAKEUP event, gadget.c:4543-4551, :4444-4460):
+ * clear the flags; re-arm only the one state holding no TRB (MSC_OFF) --
+ * IDLE already has its CBW TRB queued and it survives the suspend. */
+static void
+gadget_resumed(const char *why)
+{
+	if (!g_suspended && !g_wakeup_pending) {
+		return;                     /* a U0 with nothing suspended: normal churn */
+	}
+	g_suspended = false;
+	g_wakeup_pending = false;
+	say("usb: gadget: resumed (%s)\n", why);
+	if (g_usb_mode != 3 && g_msc_state == MSC_OFF) {
+		msc_arm_cbw();
+	}
+}
+
 /* one device event (core.h: dwc3_event_devt) */
 static void
 gadget_dev_event(uint32_t ev)
@@ -1613,6 +1723,8 @@ gadget_dev_event(uint32_t ev)
 	switch ((ev >> 8) & 0xf) {
 	case 0:                               /* disconnect */
 		say("usb: gadget: disconnected\n");
+		g_suspended = false;
+		g_wakeup_pending = false;
 		g_configured = false;
 		g_have_addr = false;
 		dwc3_bulk_disable();
@@ -1620,6 +1732,8 @@ gadget_dev_event(uint32_t ev)
 		break;
 	case 1:                               /* bus reset */
 		say("usb: gadget: bus reset\n");
+		g_suspended = false;
+		g_wakeup_pending = false;
 		g_configured = false;
 		g_have_addr = false;
 		dwc3_bulk_disable();
@@ -1632,6 +1746,37 @@ gadget_dev_event(uint32_t ev)
 	case 2:                               /* connect done */
 		say("usb: gadget: connected: DSTS %#x\n", rd(g_dwc3 + DWC3_DSTS));
 		break;
+	case 3: {                             /* LINK_STATUS_CHANGE (ULStChng) */
+		uint32_t next = ((ev >> 16) & 0x1ff) & 0xf;   /* event_info link state */
+
+		switch (next) {
+		case 1:                       /* U1 */
+		case 2:                       /* U2 */
+		case 3:                       /* U3 */
+			gadget_suspended("linksts", next);
+			break;
+		case 0:                       /* U0 */
+			gadget_resumed("link U0");
+			break;
+		case 0xf:                     /* RESUME */
+			gadget_resumed("link RESUME");
+			break;
+		default:
+			break;
+		}
+		break;
+	}
+	case 4:                               /* WAKEUP */
+		gadget_resumed("wakeup event");
+		break;
+	case 6: {                             /* SUSPEND (core >= 2.30a; gadget.c:4616-4620) */
+		uint32_t next = ((ev >> 16) & 0x1ff) & 0xf;
+
+		if (next == 3) {              /* U3 only, as dwc3_gadget_suspend_interrupt */
+			gadget_suspended("suspend event", next);
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -1657,7 +1802,11 @@ gadget_poll(void)
 
 		g_evt_pos = (g_evt_pos + 1) % GAD_EVENTS;
 		if (ev & 1) {
-			gadget_ep_event(ev);
+			if (!g_suspended) {
+				gadget_ep_event(ev);
+			}   /* suspended: consumed from the buffer, not decoded --
+			     * bulk TRBs idle in U3 anyway, and the RESUME/U0/WAKEUP
+			     * device events still arrive below */
 		} else {
 			gadget_dev_event(ev);
 		}
