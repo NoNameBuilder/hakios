@@ -71,6 +71,7 @@
 #include "board.h"
 #include "log.h"
 #include "sdhci.h"				/* hakios_sdhci_read_sectors(): the MSC backing store */
+#include "typec.h"				/* hakios_typec_orientation(): the QMP lane flip below */
 extern uint32_t loader_log_drain(char *dst, uint32_t maxlen);   /* osfmk/arm64/loader_return.c */
 #include <kern/locks.h>
 #include <miscfs/devfs/devfs.h>   /* devfs_make_node (board/hid.c) */
@@ -3077,8 +3078,7 @@ running:
  * (they are board-profiled; these are not board choices).
  *   ponytail: regulator enables (no regulator API in this tree -- the
  *   loader's rails are assumed up, as the GDSC raise assumed its domain),
- *   QUSB2 efuse tuning + its power_on PLL-override/autoresume bits, QMP
- *   Type-C orientation (normal lane; no typec driver here), the stock
+ *   QUSB2 efuse tuning + its power_on PLL-override/autoresume bits, the stock
  *   DT seqs' DP/link-training entries. Add when a rail/efuse map exists
  *   or HS fallback / DP is actually driven.
  */
@@ -3098,6 +3098,8 @@ running:
 #define QMP_COM_POWER_DOWN  0x08
 #define QMP_COM_SWI_CTRL    0x0c
 #define QMP_COM_TYPEC_CTRL  0x10
+#define QMP_COM_TYPEC_VAL   (1u << 0)   /* SW_PORTSELECT_VAL (phy-qcom-qmp-combo.c:69) */
+#define QMP_COM_TYPEC_MUX   (1u << 1)   /* SW_PORTSELECT_MUX (:70) */
 #define QMP_COM_RESET_OVRD  0x1c
 #define QMP_PCS             0x1c00  /* qmp_combo_offsets_v3.usb3_pcs */
 #define QMP_PCS_SW_RESET    0x000   /* QPHY_V4_PCS_SW_RESET (pcs-v4.h:10) */
@@ -3214,7 +3216,19 @@ dwc3_qmp_init(const struct hakios_board *board, vm_offset_t gcc)
 	/* common block (qmp_combo_com_init, USB3DP mode: its cfg default) */
 	phy_setbits(phy, QMP_COM_POWER_DOWN, 1u);            /* SW_PWRDN */
 	phy_setbits(phy, QMP_COM_RESET_OVRD, 0xfu);          /* SW reset mux+reset, DP and USB3 */
-	wr(phy + QMP_COM_TYPEC_CTRL, 1u << 1);               /* SW_PORTSELECT_MUX, normal lane */
+	{   /* lane select from the typec probe sample (qmp_combo_com_init in
+	    * phy-qcom-qmp-combo.c:3803-3807): MUX always, VAL when reversed */
+		int orient = hakios_typec_orientation();
+
+		wr(phy + QMP_COM_TYPEC_CTRL, QMP_COM_TYPEC_MUX | (orient == 1 ? QMP_COM_TYPEC_VAL : 0u));
+		if (orient == 1) {
+			say("dwc3: phy flipped (typec orient 1)\n");
+		} else if (orient == 0) {
+			say("dwc3: phy normal lane (typec orient 0)\n");
+		} else {
+			say("dwc3: phy typec orient unknown, normal lane kept\n");
+		}
+	}
 	wr(phy + QMP_COM_MODE_CTRL, 0x3u);                   /* USB3_MODE | DP_MODE */
 	phy_clrbits(phy, QMP_COM_RESET_OVRD, 0xfu);          /* both PCS blocks out of reset */
 	phy_clrbits(phy, QMP_COM_SWI_CTRL, 0x03u);
