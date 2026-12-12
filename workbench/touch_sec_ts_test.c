@@ -20,6 +20,8 @@
  * The firmware versions are tokened at identify, and a chip in boot mode or flash
  * system mode is refused there. Palm, wet and glove contacts post with their kind;
  * a type the vendor does not name clamps to normal on the way up, and hover,
+ * five fingers down/move/up, per-contact kind, and the queue-full and
+ * boot-complete status events lifting every finger (the vendor's precedent).
  * flipcover, stylus, proximity and jig still post nothing.
  * (SEC_TS_TEST_NO_IRQ_SUPPLIES=1 builds the same file against the polling-only driver.)
  *
@@ -219,6 +221,23 @@ event_typed(unsigned finger, unsigned action, unsigned x, unsigned y, unsigned l
 	}
 	staged[staged_events - 1][6] = (uint8_t)((((type >> 2) & 3) << 6) | (staged[staged_events - 1][6] & 0x3f));
 	staged[staged_events - 1][7] = (uint8_t)(((type & 3) << 6) | (staged[staged_events - 1][7] & 0x3f));
+}
+
+/* a status event (eid 1): e[0] type in bits 5-2, e[1] status id, e[2] first data byte */
+static void
+event_status(unsigned stype, unsigned status_id, unsigned data1, unsigned left)
+{
+	uint8_t *e;
+
+	if (staged_events >= 64) {
+		return;
+	}
+	e = staged[staged_events++];
+	memset(e, 0, 16);
+	e[0] = (uint8_t)(1 | (stype & 0xf) << 2);
+	e[1] = (uint8_t)status_id;
+	e[2] = (uint8_t)data1;
+	e[7] = (uint8_t)(left & 0x1f);
 }
 
 static void
@@ -1326,6 +1345,117 @@ garbage_type_clamps_to_normal_kind(void)
 	return failures != 0;
 }
 
+static int
+five_fingers_down_move_up(void)
+{
+	phone("phone-sec");
+	for (unsigned i = 1; i <= 5; i++) {
+		event(i, ACTION_PRESS, 100 * i, 200 * i, 5 - i);
+	}
+	for (unsigned i = 1; i <= 5; i++) {
+		event(i, ACTION_MOVE, 100 * i + 10, 200 * i + 10, 5 - i);
+	}
+	for (unsigned i = 5; i >= 1; i--) {
+		event(i, ACTION_RELEASE, 100 * i + 20, 200 * i + 20, i - 1);
+	}
+	begin();
+	WAIT_FOR(posts >= 15, 3000);
+	for (unsigned i = 0; i < 5; i++) {
+		post_is(i, HAKIOS_TOUCH_DOWN, i, scaled(100 * (i + 1), 4096), scaled(200 * (i + 1), 4096));
+		post_is(5 + i, HAKIOS_TOUCH_MOVE, i, scaled(100 * (i + 1) + 10, 4096), scaled(200 * (i + 1) + 10, 4096));
+		post_is(14 - i, HAKIOS_TOUCH_UP, i, scaled(100 * (i + 1) + 20, 4096), scaled(200 * (i + 1) + 20, 4096));
+	}
+	CHECK(posts == 15, "%u posts: five fingers down, moving and up", posts);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+an_id_is_reused_only_after_its_up(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 100, 200, 4);
+	event(2, ACTION_PRESS, 300, 400, 3);
+	event(1, ACTION_RELEASE, 100, 200, 2);
+	event(1, ACTION_PRESS, 500, 600, 1);
+	event(1, ACTION_RELEASE, 500, 600, 0);
+	begin();
+	WAIT_FOR(posts >= 5, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_DOWN, 1, scaled(300, 4096), scaled(400, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(3, HAKIOS_TOUCH_DOWN, 0, scaled(500, 4096), scaled(600, 4096));
+	post_is(4, HAKIOS_TOUCH_UP, 0, scaled(500, 4096), scaled(600, 4096));
+	CHECK(posts == 5, "%u posts: an id posts nothing between its up and its next down", posts);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+palm_on_second_contact_keeps_first_kind(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 100, 200, 5);
+	event_typed(2, ACTION_PRESS, 300, 400, 4, 5);
+	event(1, ACTION_MOVE, 110, 210, 3);
+	event_typed(2, ACTION_MOVE, 310, 410, 2, 5);
+	event(1, ACTION_RELEASE, 110, 210, 1);
+	event_typed(2, ACTION_RELEASE, 310, 410, 0, 5);
+	begin();
+	WAIT_FOR(posts >= 6, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_DOWN, 1, scaled(300, 4096), scaled(400, 4096));
+	post_is(2, HAKIOS_TOUCH_MOVE, 0, scaled(110, 4096), scaled(210, 4096));
+	post_is(3, HAKIOS_TOUCH_MOVE, 1, scaled(310, 4096), scaled(410, 4096));
+	post_is(4, HAKIOS_TOUCH_UP, 0, scaled(110, 4096), scaled(210, 4096));
+	post_is(5, HAKIOS_TOUCH_UP, 1, scaled(310, 4096), scaled(410, 4096));
+	post_kind_is(0, HAKIOS_TOUCH_KIND_NORMAL);
+	post_kind_is(1, HAKIOS_TOUCH_KIND_PALM);
+	post_kind_is(2, HAKIOS_TOUCH_KIND_NORMAL);
+	post_kind_is(3, HAKIOS_TOUCH_KIND_PALM);
+	post_kind_is(4, HAKIOS_TOUCH_KIND_NORMAL);
+	post_kind_is(5, HAKIOS_TOUCH_KIND_PALM);
+	CHECK(posts == 6, "%u posts: kind stays with its own contact", posts);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+queue_full_status_releases_every_finger(void)
+{
+	phone("phone-sec");
+	event(1, ACTION_PRESS, 100, 200, 2);
+	event(2, ACTION_PRESS, 300, 400, 1);
+	event_status(1, 1, 0, 0);
+	begin();
+	WAIT_FOR(posts >= 4, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_DOWN, 1, scaled(300, 4096), scaled(400, 4096));
+	post_is(2, HAKIOS_TOUCH_UP, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(3, HAKIOS_TOUCH_UP, 1, scaled(300, 4096), scaled(400, 4096));
+	CHECK(posts == 4, "%u posts: the queue-full status lifted both fingers", posts);
+	CHECK(logged("queue is full"), "the queue-full status tokened: %s", log_text);
+	quiesce();
+	return failures != 0;
+}
+
+static int
+boot_complete_status_releases_and_other_status_is_inert(void)
+{
+	phone("phone-sec");
+	event_status(2, 1, 0, 2);
+	event(1, ACTION_PRESS, 100, 200, 1);
+	event_status(2, 0, 0x20, 0);
+	begin();
+	WAIT_FOR(posts >= 2, 3000);
+	post_is(0, HAKIOS_TOUCH_DOWN, 0, scaled(100, 4096), scaled(200, 4096));
+	post_is(1, HAKIOS_TOUCH_UP, 0, scaled(100, 4096), scaled(200, 4096));
+	CHECK(posts == 2, "%u posts: only the boot-complete status acted", posts);
+	CHECK(logged("completed a boot"), "the boot-complete status tokened: %s", log_text);
+	quiesce();
+	return failures != 0;
+}
+
 static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "nothing_without_the_boot_argument", nothing_without_the_boot_argument },
 	{ "a_look_reads_and_powers_nothing", a_look_reads_and_powers_nothing },
@@ -1362,6 +1492,11 @@ static const struct { const char *name; int (*run)(void); } scenarios[] = {
 	{ "palm_and_wet_post_with_their_kind", palm_and_wet_post_with_their_kind },
 	{ "glove_posts_as_glove_kind", glove_posts_as_glove_kind },
 	{ "garbage_type_clamps_to_normal_kind", garbage_type_clamps_to_normal_kind },
+	{ "five_fingers_down_move_up", five_fingers_down_move_up },
+	{ "an_id_is_reused_only_after_its_up", an_id_is_reused_only_after_its_up },
+	{ "palm_on_second_contact_keeps_first_kind", palm_on_second_contact_keeps_first_kind },
+	{ "queue_full_status_releases_every_finger", queue_full_status_releases_every_finger },
+	{ "boot_complete_status_releases_and_other_status_is_inert", boot_complete_status_releases_and_other_status_is_inert },
 };
 
 int
