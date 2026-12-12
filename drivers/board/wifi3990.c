@@ -381,10 +381,13 @@ radio_hyp_release(void)
 	(void)hakios_wifi3990_hyp_release(hyp_addr, hyp_size);
 }
 
+static void wifi_ce_irq_down(void);	/* CE IRQ detach (defined with the ifnet link) */
+
 /* the assignment given back, the transport released, the XO off, the rails in reverse -- one way back, used by all */
 static void
 radio_rollback(void)
 {
+	wifi_ce_irq_down();	/* CE lines before the firmware goes away */
 	radio_hyp_release();
 	if (handle_open) {
 		qmi_handle_release(&handle);
@@ -978,6 +981,9 @@ struct htc_ctx {
 	bool dhcp_active, ifnet_attached;	/* client running / en0 link attached */
 	bool deauth_seen, reconnecting;		/* poll-thread reconnect state */
 	unsigned deauth_reason;
+	volatile bool ce_wake;			/* handler -> poll wake flag */
+	bool ce_irq_up;				/* CE1/CE2 lines attached */
+	unsigned ce_irq_count, ce_poll_count, ce1_intid, ce2_intid;
 	bool renew_pending;			/* a T1 REQUEST is outstanding */
 	uint64_t bound_ms, renew_sent_ms;	/* lease clock (wifi_now_ms) */
 };
@@ -2612,12 +2618,136 @@ wifi_reconnect(void)
 	hakios_net_link_state_unit(0, true);	/* link-on again (net.c KEV) */
 }
 
+/* CE1/CE2 interrupts (board wifi{} ce-irqs: the icnss node's GIC lines,
+ * SPI 415/416 for CE1/CE2 in DT index order, LEVEL_HIGH -- sdm845.dtsi
+ * wifi@18800000; mainline ath10k_snoc_get_ce_id_from_irq maps DT index
+ * to ce_id). The handler mirrors ath10k_snoc_per_engine_handler: read
+ * the pipe status, mask the pipe's copy-complete (host_ie +0x2c bit0)
+ * and error (+0x34, err_mask 0x3e0) interrupts, set the wake flag --
+ * no drain here. The poll thread (our napi) clears status (write
+ * cc|wm 0x1f to +0x30, ath10k_ce_per_engine_service's clear-before-
+ * handling), drains CE1+CE2, then re-enables copy-complete
+ * (ath10k_ce_enable_interrupt's adjust; error stays masked, as
+ * mainline's adjust never re-enables it). Shape follows gpu_irq_up/
+ * gpu_irq_down (adreno.c): masked attach, first arrivals said, rest
+ * counted, attach failure falls back to polling. */
+extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context); /* bt_wcn6750.c:56 */
+extern void gic_v3_spi_detach(uint32_t intid);      /* bt_wcn6750.c:57 */
+extern void gic_v3_spi_mask(uint32_t intid);        /* bt_wcn6750.c:58 */
+extern void gic_v3_spi_unmask(uint32_t intid);      /* bt_wcn6750.c:59 */
+
+static void
+wifi_ce_irq_handler(__unused void *context, uint32_t intid)
+{
+	unsigned pipe = intid == htc_ctx.ce2_intid ? 2 : 1;
+	uint32_t base = ce_pipe_base(pipe);
+	uint32_t src = rd(base + 0x30);	/* host wm/cc status (wcn3990_wm_reg.addr) */
+	unsigned n;
+
+	wr(base + 0x2c, rd(base + 0x2c) & ~1u);	/* host_ie copy-complete off */
+	wr(base + 0x34, rd(base + 0x34) & ~0x3e0u);	/* misc error interrupts off */
+	n = __atomic_add_fetch(&htc_ctx.ce_irq_count, 1, __ATOMIC_SEQ_CST);
+	__atomic_store_n(&htc_ctx.ce_wake, true, __ATOMIC_SEQ_CST);
+	if (n <= 4) {
+		say("wifi: ce irq %u src %08x pipe %u\n", n, src, pipe);
+	}
+}
+
+static void
+wifi_ce_service_clear(void)
+{
+	wr(ce_pipe_base(1) + 0x30, 0x1fu);	/* cc|wm (0x01|0x1e): clear both pipes */
+	wr(ce_pipe_base(2) + 0x30, 0x1fu);
+	__atomic_store_n(&htc_ctx.ce_wake, false, __ATOMIC_SEQ_CST);
+}
+
+static void
+wifi_ce_service_enable(void)
+{
+	for (unsigned pipe = 1; pipe <= 2; pipe++) {
+		uint32_t base = ce_pipe_base(pipe);
+
+		wr(base + 0x2c, rd(base + 0x2c) | 1u);	/* host_ie copy-complete on */
+	}
+}
+
+static void
+wifi_ce_irq_up(void)
+{
+	bool ok1, ok2;
+
+	if (radio_board == NULL || (radio_board->wifi.ce_irqs[0] == 0 && radio_board->wifi.ce_irqs[1] == 0)) {
+		return;		/* no profile lines: pure poll, unchanged */
+	}
+	htc_ctx.ce1_intid = 32 + radio_board->wifi.ce_irqs[0];
+	htc_ctx.ce2_intid = 32 + radio_board->wifi.ce_irqs[1];
+	ok1 = gic_v3_spi_attach(htc_ctx.ce1_intid, false, wifi_ce_irq_handler, NULL) == KERN_SUCCESS;
+	ok2 = gic_v3_spi_attach(htc_ctx.ce2_intid, false, wifi_ce_irq_handler, NULL) == KERN_SUCCESS;
+	if (!ok1 || !ok2) {
+		if (ok1) {
+			gic_v3_spi_mask(htc_ctx.ce1_intid);
+			gic_v3_spi_detach(htc_ctx.ce1_intid);
+		}
+		if (ok2) {
+			gic_v3_spi_mask(htc_ctx.ce2_intid);
+			gic_v3_spi_detach(htc_ctx.ce2_intid);
+		}
+		say("wifi: ce irqs (%u, %u) could not be had: polling\n",
+		    htc_ctx.ce1_intid, htc_ctx.ce2_intid);
+		return;
+	}
+	gic_v3_spi_mask(htc_ctx.ce1_intid);	/* (quiet until the CE IE below is set) */
+	gic_v3_spi_mask(htc_ctx.ce2_intid);
+	wifi_ce_service_enable();
+	htc_ctx.ce_irq_up = true;
+	gic_v3_spi_unmask(htc_ctx.ce1_intid);
+	gic_v3_spi_unmask(htc_ctx.ce2_intid);
+	say("wifi: ce irqs attached (ce1 intid %u, ce2 intid %u): handler wakes poll, polling fallback\n",
+	    htc_ctx.ce1_intid, htc_ctx.ce2_intid);
+}
+
+static void
+wifi_ce_irq_down(void)
+{
+	if (!htc_ctx.ce_irq_up) {
+		return;
+	}
+	gic_v3_spi_mask(htc_ctx.ce1_intid);
+	gic_v3_spi_mask(htc_ctx.ce2_intid);
+	for (unsigned pipe = 1; pipe <= 2; pipe++) {	/* mainline disable_interrupt */
+		uint32_t base = ce_pipe_base(pipe);
+
+		wr(base + 0x2c, rd(base + 0x2c) & ~1u);
+		wr(base + 0x34, rd(base + 0x34) & ~0x3e0u);
+	}
+	gic_v3_spi_detach(htc_ctx.ce1_intid);
+	gic_v3_spi_detach(htc_ctx.ce2_intid);
+	htc_ctx.ce_irq_up = false;
+	say("wifi: ce irqs detached\n");
+}
+
 static unsigned
 wifi_if_poll(void)
 {
 	unsigned before = htc_ctx.if_rx;
+	bool heartbeat = (++htc_ctx.ce_poll_count % 100) == 0;	/* ~1 s lost-edge cover */
 
-	ce1_drain();	/* the interface thread is CE1's owner from here on */
+	if (!htc_ctx.ce_irq_up || __atomic_load_n(&htc_ctx.ce_wake, __ATOMIC_SEQ_CST) || heartbeat) {
+		const uint8_t *buf;
+		unsigned n;
+
+		if (htc_ctx.ce_irq_up) {
+			wifi_ce_service_clear();
+		}
+		ce1_drain();	/* the interface thread is CE1's owner from here on */
+		while ((n = ce_rx_next(&ce_dst[1], &buf)) > 0) {	/* CE2: mgmt-rx (deauth) */
+			htc_rx_ce2(buf, n);
+			ce_rx_post(&ce_dst[1]);
+		}
+		if (htc_ctx.ce_irq_up) {
+			wifi_ce_service_enable();
+		}
+	}
 	if (htc_ctx.deauth_seen && htc_ctx.ifnet_attached && !htc_ctx.reconnecting) {
 		wifi_reconnect();
 	} else if (htc_ctx.dhcp_bound && htc_ctx.ifnet_attached) {
@@ -2696,6 +2826,7 @@ wifi_ifnet_attach(void)
 	htc_ctx.ifnet_attached = true;
 	hakios_net_link_state_unit(0, true);	/* associated (+keys): frames pass */
 	say("wifi: ifnet en0 attached mtu 1500\n");
+	wifi_ce_irq_up();	/* CE1/CE2 lines wake this poll thread (fallback: polling) */
 }
 
 /* WMI start scan (ath10k_wmi_tlv_op_gen_start_scan behind cmd 0x3001 =
