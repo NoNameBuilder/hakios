@@ -879,6 +879,10 @@ struct htc_ctx {
 	bool vdev_started, peer_mapped;
 	uint32_t vdev_start_status;
 	unsigned peer_id_map, htt_peer_map, htt_mgmt_done;
+	bool auth_seen, assoc_seen;
+	unsigned auth_status, assoc_status, assoc_aid, assoc_capab;
+	uint8_t assoc_rates[24];	/* assoc-resp supp+ext rates, verbatim */
+	unsigned assoc_rates_len;
 };
 static struct htc_ctx htc_ctx;
 static uint8_t htc_seq[9];	/* per-endpoint HTC seq_no (ath10k_htc_prepare_tx_skb) */
@@ -1075,8 +1079,41 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 		if (((fc >> 2) & 3) != 0) {
 			return;	/* not management */
 		}
-		if (subtype == 0) {	/* assoc response */
+		if (subtype == 0) {	/* assoc response (ieee80211_mgmt assoc_resp) */
 			htc_ctx.assoc_resp++;
+			if (frame_len >= 30 && (!htc_ctx.ap_have ||
+			    memcmp(frame + 4, htc_ctx.ap_bssid, 6) == 0)) {
+				unsigned io2;
+
+				htc_ctx.assoc_capab = get16(frame + 24);
+				htc_ctx.assoc_status = get16(frame + 26);
+				htc_ctx.assoc_aid = get16(frame + 28) & 0x3fff;
+				htc_ctx.assoc_rates_len = 0;
+				for (io2 = 30; io2 + 2 <= frame_len;) {
+					unsigned id = frame[io2], ilen = frame[io2 + 1];
+
+					if (io2 + 2 + ilen > frame_len) {
+						break;
+					}
+					if ((id == 1 || id == 50) &&
+					    htc_ctx.assoc_rates_len + ilen <= 24) {
+						memcpy(htc_ctx.assoc_rates + htc_ctx.assoc_rates_len,
+						    frame + io2 + 2, ilen);
+						htc_ctx.assoc_rates_len += ilen;
+					}
+					io2 += 2 + ilen;
+				}
+				htc_ctx.assoc_seen = true;
+			}
+			return;
+		}
+		if (subtype == 11) {	/* auth response (ieee80211_mgmt auth) */
+			if (frame_len >= 30 && (!htc_ctx.ap_have ||
+			    memcmp(frame + 4, htc_ctx.ap_bssid, 6) == 0) &&
+			    get16(frame + 24) == 0 && get16(frame + 26) == 2) {
+				htc_ctx.auth_status = get16(frame + 28);
+				htc_ctx.auth_seen = true;
+			}
 			return;
 		}
 		if (subtype != 8 && subtype != 5) {	/* beacon / probe resp only */
@@ -1312,7 +1349,7 @@ ce1_drain(void)
 
 enum htc_wait { WAIT_HTCREADY, WAIT_CONNRESP, WAIT_SVCRDY, WAIT_WMIREADY,
     WAIT_HTTRESP, WAIT_HTTPVER, WAIT_SCANDONE, WAIT_VDEVSTART, WAIT_PEERMAP,
-    WAIT_ASSOCPOLL };
+    WAIT_ASSOCPOLL, WAIT_AUTH };
 
 static bool
 htc_wait(enum htc_wait what, unsigned ms)
@@ -1355,7 +1392,10 @@ htc_wait(enum htc_wait what, unsigned ms)
 			if (htc_ctx.peer_mapped) return true;
 			break;
 		case WAIT_ASSOCPOLL:
-			if (htc_ctx.htt_mgmt_done > 0 || htc_ctx.assoc_resp > 0) return true;
+			if (htc_ctx.assoc_seen) return true;
+			break;
+		case WAIT_AUTH:
+			if (htc_ctx.auth_seen) return true;
 			break;
 		}
 		if (i >= ms) {
@@ -1878,28 +1918,111 @@ wmi_peer_create(void)
 	return NULL;
 }
 
-/* Assoc request via HTT mgmt tx (ath10k_htt_mgmt_tx, htt_tx.c; mac80211's
- * MLME builds this frame in mainline -- ieee80211_mgmt assoc_req is capab +
- * listen + SSID + rates, mlme.c): capab ESS only, listen interval 5 (the
- * mac80211 default, main.c max_listen_interval), SSID and supported/ext
- * rates copied from the chosen AP's beacon. No auth frame precedes it this
- * scope (roadmap: assoc submitted is the endpoint) -- the AP may drop it.
- * Desc: type 7, msdu_paddr -> frame inside the CE4 tx slot (offset 64),
- * desc_id 0, vdev 0, first 32 frame bytes in hdr[], rate pad zero.
- * ponytail: seq ctl always 0, one frame. STOP after submission + poll. */
+/* HTT mgmt tx (ath10k_htt_mgmt_tx, htt_tx.c): desc type 7, msdu_paddr ->
+ * frame inside the CE4 tx slot (offset 64), desc_id 0, vdev 0, first 32
+ * frame bytes in hdr[], rate pad zero; frame follows contiguously in the
+ * same slot buffer. ponytail: seq ctl always 0 (callers build one frame
+ * shape each), desc_id always 0. */
 static const char *
-htt_assoc_req(void)
+htt_mgmt_tx(const uint8_t *frame, unsigned flen, unsigned *idx_out)
 {
 	static uint8_t buf[256];
-	static uint8_t frame[128];
-	uint8_t *f = frame, *p = buf;
-	unsigned flen, idx = ce_wr_index[4];
-	const char *problem;
-	char text[33];
+	uint8_t *p = buf;
 
 	if (!htt_setup_done) {
 		return "HTT is not set up";
 	}
+	if (64 + flen > 256) {
+		return "the mgmt frame is too large";
+	}
+	*idx_out = ce_wr_index[4];
+	memset(buf, 0, sizeof(buf));
+	p[0] = (uint8_t)htc_ctx.htt_eid;
+	put16(p + 2, 1 + 55 + flen);
+	p[5] = htc_seq[htc_ctx.htt_eid]++;
+	p += 8;
+	*p++ = 7;				/* HTT_H2T_MSG_TYPE_MGMT_TX */
+	put32(p + 3, (uint32_t)(ce_tx_phys + 64));	/* msdu_paddr */
+	put32(p + 11, flen);				/* len */
+	put32(p + 15, 0);				/* vdev_id */
+	memcpy(p + 19, frame, flen < 32 ? flen : 32);	/* hdr[32] */
+	p += 55;
+	memcpy(p, frame, flen);
+	p += flen;
+	return htif_send(4, buf, (unsigned)(p - buf)) == NULL ? NULL :
+	    "the mgmt frame could not be sent";
+}
+
+/* Open-system authentication (mac80211 MLME sends auth seq1 before assoc;
+ * ieee80211_send_auth / mgmt->u.auth alg0 seq1 status0): retries quote
+ * IEEE80211_AUTH_MAX_TRIES 3 (mlme.c); the 200 ms base timeout becomes
+ * 1000 ms per try in this poll model (fw + AP flight time). Response =
+ * mgmt-rx auth seq2, status must be 0. */
+static const char *
+htt_auth(void)
+{
+	static uint8_t frame[32];
+	unsigned tries, idx;
+	const char *problem;
+
+	memset(frame, 0, sizeof(frame));
+	put16(frame, 0x00b0);			/* mgmt auth */
+	memcpy(frame + 4, htc_ctx.ap_bssid, 6);	/* addr1 */
+	memcpy(frame + 10, htc_ctx.mac, 6);	/* addr2 */
+	memcpy(frame + 16, htc_ctx.ap_bssid, 6);	/* addr3 */
+	put16(frame + 24, 0);			/* alg: open system */
+	put16(frame + 26, 1);			/* transaction seq 1 */
+	put16(frame + 28, 0);			/* status */
+	for (tries = 1; tries <= 3 && !htc_ctx.auth_seen; tries++) {
+		problem = htt_mgmt_tx(frame, 30, &idx);
+		if (problem != NULL) {
+			return problem;
+		}
+		htc_wait(WAIT_AUTH, 1000);
+	}
+	if (!htc_ctx.auth_seen) {
+		say("wifi3990: auth timeout tries %u\n", tries - 1);
+		return "no authentication response";
+	}
+	if (htc_ctx.auth_status != 0) {
+		say("wifi3990: auth failed status %u\n", htc_ctx.auth_status);
+		return "authentication was refused";
+	}
+	say("wifi3990: auth ok status %u tries %u\n", htc_ctx.auth_status, tries - 1);
+	return NULL;
+}
+
+/* Vdev delete (WMI_TLV_VDEV_DELETE_CMDID 0x5002 tag87 {vdev_id}): the
+ * rollback-path cleanup on auth/assoc failure, before radio_rollback. */
+static void
+wmi_vdev_delete(void)
+{
+	uint8_t buf[16];
+	uint8_t *p = buf;
+
+	memset(buf, 0, sizeof(buf));
+	put32(p, 0x5002);
+	put16(p + 4, 87);		/* TAG_STRUCT_VDEV_DELETE_CMD */
+	put16(p + 6, 4);
+	put32(p + 8, 0);		/* vdev_id */
+	if (htc_send_msg(htc_ctx.wmi_eid, 3, buf, 12) == NULL) {
+		say("wifi3990: vdev delete submitted\n");
+	}
+}
+
+/* Assoc request (mac80211 MLME builds this frame in mainline --
+ * ieee80211_mgmt assoc_req is capab + listen + SSID + rates, mlme.c):
+ * capab ESS only, listen interval 5 (the mac80211 default,
+ * main.c max_listen_interval), SSID and supported/ext rates copied from
+ * the chosen AP's beacon. Sent after auth (htt_auth above). */
+static const char *
+htt_assoc_req(void)
+{
+	static uint8_t frame[128];
+	uint8_t *f = frame;
+	unsigned flen, idx;
+	const char *problem;
+	char text[33];
 	memset(frame, 0, sizeof(frame));
 	memcpy(f + 4, htc_ctx.ap_bssid, 6);	/* addr1 */
 	memcpy(f + 10, htc_ctx.mac, 6);		/* addr2 */
@@ -1924,25 +2047,9 @@ htt_assoc_req(void)
 		f += htc_ctx.ap_ext_len;
 	}
 	flen = (unsigned)(f - frame);
-	if (64 + flen > 256) {
-		return "the assoc request is too large";
-	}
-	memset(buf, 0, sizeof(buf));
-	p[0] = (uint8_t)htc_ctx.htt_eid;
-	put16(p + 2, 1 + 55 + flen);
-	p[5] = htc_seq[htc_ctx.htt_eid]++;
-	p += 8;
-	*p++ = 7;				/* HTT_H2T_MSG_TYPE_MGMT_TX */
-	put32(p + 3, (uint32_t)(ce_tx_phys + 64));	/* msdu_paddr */
-	put32(p + 11, flen);				/* len */
-	put32(p + 15, 0);				/* vdev_id */
-	memcpy(p + 19, frame, flen < 32 ? flen : 32);	/* hdr[32] */
-	p += 55;
-	memcpy(p, frame, flen);
-	p += flen;
-	problem = htif_send(4, buf, (unsigned)(p - buf));
+	problem = htt_mgmt_tx(frame, flen, &idx);
 	if (problem != NULL) {
-		return "the assoc request could not be sent";
+		return problem;
 	}
 	ap_ssid_text(text);
 	say("wifi3990: join submitted ssid %s assoc len %u desc %u\n", text, flen, idx);
@@ -1963,7 +2070,7 @@ htc_wmi_exchange(void)
 {
 	const char *problem = NULL;
 	uint8_t msg[16];
-	unsigned len;
+	unsigned len, assoc_tries = 0;
 
 	bzero(&htc_ctx, sizeof(htc_ctx));
 	bzero(htc_seq, sizeof(htc_seq));
@@ -2069,16 +2176,38 @@ htc_wmi_exchange(void)
 	if (problem != NULL) {
 		goto out;
 	}
-	problem = htt_assoc_req();
+	/* order fix vs last scope: auth (open, seq1) before assoc req, as
+	 * mac80211 MLME does; the assoc-first sequence here was wrong. */
+	problem = htt_auth();
 	if (problem != NULL) {
+		wmi_vdev_delete();
 		goto out;
 	}
-	/* bounded poll: mgmt-tx completion (CE1) or an assoc response (CE2
-	 * mgmt-rx, counted in mgmt_rx_parse). Absence is not fatal here:
-	 * submission is the endpoint; auth/keys are the next scope. */
-	htc_wait(WAIT_ASSOCPOLL, 3000);
-	say("wifi3990: assoc poll mgmt-done %u assoc-resp %u\n",
-	    htc_ctx.htt_mgmt_done, htc_ctx.assoc_resp);
+	/* assoc attempts bounded as mlme: IEEE80211_ASSOC_MAX_TRIES 3
+	 * (mlme.c), 1000 ms poll per try (base timeout HZ/5 stretched x5). */
+	while (assoc_tries < 3 && !htc_ctx.assoc_seen) {
+		assoc_tries++;
+		problem = htt_assoc_req();
+		if (problem != NULL) {
+			break;
+		}
+		htc_wait(WAIT_ASSOCPOLL, 1000);
+	}
+	if (problem != NULL || !htc_ctx.assoc_seen) {
+		if (problem == NULL) {
+			say("wifi3990: assoc timeout tries %u\n", assoc_tries);
+			problem = "no association response";
+		}
+		wmi_vdev_delete();
+		goto out;
+	}
+	say("wifi3990: assoc aid %u status %u tries %u\n",
+	    htc_ctx.assoc_aid, htc_ctx.assoc_status, assoc_tries);
+	if (htc_ctx.assoc_status != 0) {
+		wmi_vdev_delete();
+		problem = "association was refused";
+		goto out;
+	}
 out:
 	htif_cause_token();
 	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u other %u), ce2 dropped %u\n",
