@@ -442,6 +442,23 @@ show_crash_reason(void)
 	}
 }
 
+/* Zero the crash reason's whole words, so it is not read again as a new crash's. Returns the bytes zeroed. */
+static uint32_t
+crash_reason_clear(void)
+{
+	uint32_t size = 0, at = smem_item(ITEM_CRASH_REASON, &size), cleared = 0;
+
+	if (at == 0) {
+		return 0;
+	}
+	for (uint32_t offset = 0; offset + 4 <= size; offset += 4) {
+		smem_poke(at + offset, 0);
+		cleared += 4;
+	}
+	hakios_barrier();
+	return cleared;
+}
+
 /* ---- the doorbells, and the mailbox to the always-on processor (board/wifi.c, steps 2 and 7) ------ */
 
 #include "ipc.h"                     /* the mailbox's words and the doorbells' registers */
@@ -1189,31 +1206,16 @@ dsp_shutdown(const char *why)
 
 /* ---- step 4: TrustZone takes the header ------------------------------------------------------------ */
 
+/*
+ * Step 4's second half, and a restart's step 4 (see dsp_restart_thread): the header to TrustZone, and the
+ * place. Linux's PAS start does this on every start (qcom_mdt_pas_init), its stop having shut the DSP down.
+ */
 static bool
-step_header(void)
+header_take(void)
 {
-	struct smp2p words;
 	vm_offset_t page = 0;
 	uint64_t answer = ~0ull;
 	int32_t result;
-
-	if (image.segments == 0) {
-		return false;
-	}
-	if (dsp_words(&words)) {
-		show_words("the DSP has left words in the shared memory", &words);
-		announce("ask TrustZone to shut down an audio DSP that a kernel before this one may have left running");
-		if (!dsp_shutdown("it may be running")) {
-			return false;
-		}
-		if (!stopped_by_its_word && !option("adsp_again")) {
-			printf("adsp: %u: THE AUDIO DSP IS NOT STARTED AGAIN: it was shut down without having acknowledged a stop, and "
-			    "with the Wi-Fi's DSP a start after that reset the phone (adsp_again=1 to try all the same)\n", step);
-			return false;
-		}
-	} else {
-		printf("adsp: %u: the DSP has left nothing in the shared memory: it has not run since the phone was started\n", step);
-	}
 
 	announce("hand the image's header to TrustZone to check its signature (image 1), in a page of ours");
 	if (kmem_alloc(kernel_map, &page, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
@@ -1240,6 +1242,32 @@ step_header(void)
 	}
 	printf("adsp: %u: TrustZone takes the place: %#x bytes at %#x\n", step, image.size, ADSP_MEMORY);
 	return true;
+}
+
+static bool
+step_header(void)
+{
+	struct smp2p words;
+
+	if (image.segments == 0) {
+		return false;
+	}
+	if (dsp_words(&words)) {
+		show_words("the DSP has left words in the shared memory", &words);
+		announce("ask TrustZone to shut down an audio DSP that a kernel before this one may have left running");
+		if (!dsp_shutdown("it may be running")) {
+			return false;
+		}
+		if (!stopped_by_its_word && !option("adsp_again")) {
+			printf("adsp: %u: THE AUDIO DSP IS NOT STARTED AGAIN: it was shut down without having acknowledged a stop, and "
+			    "with the Wi-Fi's DSP a start after that reset the phone (adsp_again=1 to try all the same)\n", step);
+			return false;
+		}
+	} else {
+		printf("adsp: %u: the DSP has left nothing in the shared memory: it has not run since the phone was started\n", step);
+	}
+
+	return header_take();
 }
 
 /* ---- step 5: the image, in the DSP's memory --------------------------------------------------------- */
@@ -2950,13 +2978,17 @@ battmgr_stop(void)
 /* ---- the link's thread ----------------------------------------------------------------------------- */
 
 static volatile bool link_wanted, link_runs;
+static volatile bool steps_done;        /* run_steps() has run: a crash restart may take the steps again */
+static bool restart_tried;              /* one crash restart only (dsp_restart_thread) */
+
+static void dsp_restart_thread(__unused void *parameter, __unused wait_result_t result);
 
 static void
 link_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	struct smp2p words, last;
 	struct glink_packet *packet;
-	bool gave_up = false;
+	bool gave_up = false, restart = false;
 
 	link_thread_is = current_thread();
 	bzero(&last, sizeof(last));
@@ -2986,6 +3018,25 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 				lck_mtx_unlock(&glink_lock);
 				printf("adsp: link: THE AUDIO DSP SAYS IT HAS GIVEN UP (\"slave-kernel\" = %#x)\n", dsp_state(&words));
 				show_crash_reason();
+				if (!restart_tried && option("adsp_restart")) {
+					thread_t thread;
+
+					restart_tried = true;
+					audio_up = false;       /* closed from here until step 11 says 1 again */
+					printf("adsp: link: restarting the audio DSP once (adsp_restart=1); this thread ends so the restart can take GLINK down\n");
+					if (kernel_thread_start(dsp_restart_thread, NULL, &thread) == KERN_SUCCESS) {
+						thread_deallocate(thread);
+						restart = true;
+						link_wanted = false;
+					} else {
+						printf("adsp: link: no thread: THE AUDIO DSP IS NOT RESTARTED\n");
+					}
+				} else if (option("adsp_restart")) {
+					printf("adsp: link: not restarted again: one restart is the limit (adsp_restart=1)\n");
+				}
+			}
+			if (restart) {
+				break;
 			}
 		}
 		for (;;) {
@@ -3308,6 +3359,70 @@ run_steps(void)
 	new_from = STEPS + 1;
 	steps_over(done);
 	printf("adsp: over after step %u; %s\n", done, last_write);
+	steps_done = true;
+}
+
+/*
+ * The crash restart (boot-arg adsp_restart=1; absent, a crashed DSP is left given up, as before): Linux's
+ * remoteproc recovery on its own thread, once -- rproc_boot_recovery stops the DSP, loads the firmware
+ * again and starts it (remoteproc_core.c). Stop here is dsp_shutdown(), as Linux's PAS stop: the stop bit
+ * is asked for and times out on a crashed DSP (qcom_q6v5_request_stop), TrustZone shuts it down
+ * (qcom_scm_pas_shutdown), the load state goes off (qcom_q6v5_unprepare) and our CX/MX vote is given back
+ * (rails(0) there; Linux disables its cx supply). Step 4 is then header_take() alone, as Linux's PAS start
+ * calls qcom_mdt_pas_init on every start: no leftover DSP is shut down a second time, and step 4's gate for
+ * a DSP a kernel before this one left running is not this opt-in's to pass. The other steps are this file's
+ * own, run again in order; step 11 is what reopens the audio services (audio_up stays false until it says 1).
+ * ponytail: one attempt only, and no SSR subsystem notify (Linux's qcom_common.c ssr): add when a second
+ * crash in one run, or a client that must hear of the restart itself, is seen.
+ */
+static void
+dsp_restart_thread(__unused void *parameter, __unused wait_result_t result)
+{
+	uint32_t done = 1, cleared;
+
+	tell("adsp: restarting the audio DSP once (adsp_restart=1): it crashed, so it is stopped, loaded again "
+	    "and started, as Linux's remoteproc recovery does\n");
+	for (unsigned waited = 0; waited < 120000 && !steps_done; waited += 10) {
+		sleep_ms(10);
+	}
+	if (!steps_done) {
+		tell("adsp: THE AUDIO DSP IS NOT RESTARTED: the first start has not settled after two minutes\n");
+		goto out;
+	}
+	if (!dsp_shutdown("it crashed")) {
+		tell("adsp: THE AUDIO DSP IS NOT RESTARTED: TrustZone did not shut it down\n");
+		goto out;
+	}
+	show_crash_reason();
+	cleared = crash_reason_clear();
+	printf("adsp: %u: item %u cleared (%u bytes zeroed): the DSP writes it again if it crashes again\n", step,
+	    ITEM_CRASH_REASON, cleared);
+	for (uint32_t s = 2; s <= STEPS; s++) {
+		bool ok;
+
+		step = s;
+		ok = s == 4 ? header_take() : steps[s - 1]();
+		if (!ok) {
+			printf("adsp: restart step %u: FAILED; the restart stops here\n", s);
+			if (dsp_started) {
+				dsp_shutdown("the restart failed");
+			}
+			tell("adsp: THE AUDIO DSP WAS NOT RESTARTED: its restart failed at step %u (%s); the audio services are not up\n",
+			    s, last_write);
+			step = done;
+			goto out;
+		}
+		printf("adsp: restart step %u: done\n", s);
+		done = s;
+	}
+	step = done;
+	tell("adsp: THE AUDIO DSP HAS BEEN RESTARTED: GLINK is open again and \"apr_audio_svc\" %s, the audio services %s (step 11 said so)\n",
+	    glink.channel[CHANNEL_APR].open ? "is OPEN" : "is NOT OPEN", audio_up ? "ARE UP" : "DO NOT SAY THEY ARE UP");
+	tell("ssc: DSP restarted, sensors not resumed\n");
+	/* ponytail: sound, the microphones, FastRPC and the battery manager are not brought up again either:
+	 * their threads keep running and fail honestly while the DSP is down. Re-probing them deferred. */
+out:
+	thread_terminate(current_thread());
 }
 
 static void
