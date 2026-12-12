@@ -1,0 +1,38 @@
+diff --git a/pexpert/arm/pe_bootargs.c b/pexpert/arm/pe_bootargs.c
+--- a/pexpert/arm/pe_bootargs.c
++++ b/pexpert/arm/pe_bootargs.c
+@@ -4,9 +4,33 @@
+ #include <pexpert/pexpert.h>
+ #include <pexpert/boot.h>
+ 
++/*
++ * hakios: snapshot the command line on first use (pe_init's own parses, in
++ * PE_init_platform, come first and still see the string whole). Late
++ * PE_parse_boot_argn consumers (bsd_init drivers: backlight=, touchscreen=)
++ * otherwise read the live boot_args copy, whose tail is lost between osfmk
++ * startup and bsd_init in hakios boots (fb_flip parses at startup, the same
++ * string's backlight=/touchscreen= do not parse at drivers_init). The
++ * loader's page and the parser itself are both exonerated; do not let every
++ * late caller depend on the copy staying intact.
++ */
++static char pe_boot_args_snapshot[BOOT_LINE_LENGTH];
++static boolean_t pe_boot_args_snapped;
++
+ char *
+ PE_boot_args(
+ 	void)
+ {
+-	return (char *)((boot_args *)PE_state.bootArgs)->CommandLine;
++	char *live = (char *)((boot_args *)PE_state.bootArgs)->CommandLine;
++
++	if (!pe_boot_args_snapped) {
++		uint32_t i;
++
++		for (i = 0; i < BOOT_LINE_LENGTH - 1 && live[i] != '\0'; i++) {
++			pe_boot_args_snapshot[i] = live[i];
++		}
++		pe_boot_args_snapshot[i] = '\0';
++		pe_boot_args_snapped = TRUE;
++	}
++	return pe_boot_args_snapshot;
+ }
