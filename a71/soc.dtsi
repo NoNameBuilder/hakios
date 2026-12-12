@@ -226,9 +226,11 @@
 		va-macro = <0x62f20000>;        // va-macro@62f20000 reg 0x1000 (sm7150.dtsi vamacro; stock live.dts:16543)
 		tx-swr = <0x62ed0000>;          // swr2 soundwire@62ed0000 reg 0x2000 (sm7150.dtsi:3509; DTBO swrm-io-base)
 		lpi = <0x62b40000>;             // lpi_pinctrl@62b40000 reg 0x20000, 32 pins at 0x1000 (DTBO fragment@43; sm7150.dtsi:3621 lpass_tlmm)
-		lpi-slew = <0x62b6f000>;        // bolero slew_rate_reg1 (DTBO fragment@44, val 0x3333); reg2 0x62b6f004 val 0x0f (mic.c writes it for pins >= 16)
+		lpi-slew = <0x62b6f000>;        // bolero slew_rate_reg1 (DTBO fragment@44, val 0x3333)
+		lpi-slew2 = <0x62b6f004>;       // bolero slew_rate_reg2 (DTBO fragment@44 dtbo_e0.dts:3583, val 0x0f); pins >= 16
 		swr-tx-pins = <18 19 20>;       // LPASS gpio18/19/20: tx_swr_clk/data1/data2 (DTBO fragment@43 pinctrl states)
 		swr-tx-slew = <0 2 4>;          // each pin's field (pinctrl-sm7150-lpass-lpi.c:97-99 LPI_PINGROUP soff); pins >= 16 live in slew reg2
+		swr-tx-function = <2 3 2>;      // each pin's function (DTBO fragment@43 tx_swr clk/data1/data2 active func2/func3/func2)
 		afe-clk-tx-core = <0x30c>;      // Q6AFE_LPASS_CLK_ID_TX_CORE_MCLK (q6afe.h:137; DTBO tx_core_clk clk-id)
 		afe-clk-tx-npl = <0x30d>;       // Q6AFE_LPASS_CLK_ID_TX_CORE_NPL_MCLK (q6afe.h:138; DTBO tx_npl_clk clk-id)
 		rx-macro = <0x62ee0000>;        // rx-macro@62ee0000 reg 0x1000 (sm7150.dtsi:3536; stock live.dts:16555)
