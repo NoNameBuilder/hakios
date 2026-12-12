@@ -52,6 +52,12 @@ hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 	pthread_mutex_unlock(&post_lock);
 }
 
+void
+hakios_touch_post_kind(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, uint32_t kind __unused)
+{
+	hakios_touch_post(type, finger, x, y);
+}
+
 /* ---- the SPMI arbiter, in place of board/spmi.h ---------------------------------------------------- */
 
 #define HAKIOS_SPMI_H

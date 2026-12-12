@@ -12,7 +12,8 @@
  *              given back as they were found: this kernel drives no serial engine as I2C
  *   reports    the chip's event stack, read one event at a time (register 0x60, 16 bytes): a
  *              coordinate event carries a finger number, the action (press, move, release) and 12-bit
- *              x and y; the last byte's low five bits say how many more events are waiting
+ *              x and y, and in bytes 6-7 the touch type (normal, glove, palm, wet: the vendor's ttype, posted as the sample's kind);
+ *              the last byte's low five bits say how many more events are waiting
  *   panel info at identify (register 0x23, 13 bytes) read between the identity and the
  *              boot status, as the vendor driver's chip-info read does: per axis a nonzero
  *              register value replaces the board's largest coordinate with value - 1
@@ -92,6 +93,10 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_ACTION_PRESS             1
 #define SEC_TS_ACTION_MOVE              2
 #define SEC_TS_ACTION_RELEASE           3
+#define SEC_TS_TOUCHTYPE_NORMAL           0       /* (sec_ts.h: the rest are what a coordinate event's bytes 6-7 carry) */
+#define SEC_TS_TOUCHTYPE_GLOVE            3
+#define SEC_TS_TOUCHTYPE_PALM             5
+#define SEC_TS_TOUCHTYPE_WET              6
 
 #define POLL_MS                 8       /* the interrupt line is looked at 125 times a second */
 #define POLL_FALLBACK_MS        80      /* ... and the event stack is read anyway this often */
@@ -809,20 +814,36 @@ command(uint8_t reg)
 
 /* ---- touches ------------------------------------------------------------------------------------------- */
 
-static struct { bool down; uint32_t x, y; } contact[10];
+static struct { bool down; uint32_t x, y, kind; } contact[10];
 static uint32_t panel_x, panel_y;       /* the largest coordinates: the board's, until panel info replaces them */
 static uint32_t contacts;               /* how many fingers the chip reports */
-static struct { uint32_t looks, reports, events, positions, failures, reads_failed, firsts; } seen;
+static struct { uint32_t looks, reports, events, positions, failures, reads_failed, firsts, kinds; } seen;
 
 static void
 release_all(void)
 {
 	for (uint32_t id = 0; id < contacts; id++) {
 		if (contact[id].down) {
-			hakios_touch_post(HAKIOS_TOUCH_UP, id, contact[id].x, contact[id].y);
+			hakios_touch_post_kind(HAKIOS_TOUCH_UP, id, contact[id].x, contact[id].y, contact[id].kind);
 			contact[id].down = false;
 		}
 	}
+}
+
+/* the vendor's touch type as the sample's kind: a type it does not name clamps to normal */
+static uint32_t
+touch_kind(uint32_t ttype)
+{
+	if (ttype == SEC_TS_TOUCHTYPE_PALM) {
+		return HAKIOS_TOUCH_KIND_PALM;
+	}
+	if (ttype == SEC_TS_TOUCHTYPE_WET) {
+		return HAKIOS_TOUCH_KIND_WET;
+	}
+	if (ttype == SEC_TS_TOUCHTYPE_GLOVE) {
+		return HAKIOS_TOUCH_KIND_GLOVE;
+	}
+	return HAKIOS_TOUCH_KIND_NORMAL;
 }
 
 static void
@@ -833,7 +854,7 @@ coordinate(const uint8_t *event)
 	uint32_t type = ((event[6] >> 6) & 3) << 2 | ((event[7] >> 6) & 3);
 	uint32_t x = ((uint32_t)event[1] << 4) | (event[3] >> 4);
 	uint32_t y = ((uint32_t)event[2] << 4) | (event[3] & 0xf);
-	uint32_t raw_x, raw_y;
+	uint32_t raw_x, raw_y, kind;
 
 	if (id == 0 || id > contacts) {
 		return;                 /* (the chip numbers fingers from 1) */
@@ -849,18 +870,20 @@ coordinate(const uint8_t *event)
 	}
 	x = x * 65535 / panel_x;
 	y = y * 65535 / panel_y;
+	kind = touch_kind(type);
 	if (action == SEC_TS_ACTION_RELEASE) {
 		/* (whatever type it names on the way up: a finger that was down is up) */
 		seen.positions++;
 		if (contact[id].down) {
-			hakios_touch_post(HAKIOS_TOUCH_UP, id, x, y);
+			hakios_touch_post_kind(HAKIOS_TOUCH_UP, id, x, y, kind);
 			contact[id].down = false;
+			contact[id].kind = kind;
 		}
 		return;
 	}
 	type = type & 0xf;
-	if (type != 0 && type != 3) {
-		return;                 /* (a normal finger or a gloved one: not hover, a flip cover, a stylus, a palm, a wet screen or a jig) */
+	if (type != SEC_TS_TOUCHTYPE_NORMAL && type != SEC_TS_TOUCHTYPE_GLOVE && type != SEC_TS_TOUCHTYPE_PALM && type != SEC_TS_TOUCHTYPE_WET) {
+		return;                 /* (fingers only: not hover, a flip cover, a stylus, a proximity or a jig) */
 	}
 	seen.positions++;
 	if (action != SEC_TS_ACTION_PRESS && action != SEC_TS_ACTION_MOVE) {
@@ -871,10 +894,15 @@ coordinate(const uint8_t *event)
 		say("sec_ts: first contact: finger %u raw bytes %02x %02x %02x %02x, raw %u,%u, scaled %u,%u, type %u\n",
 			id, event[0], event[1], event[2], event[3], raw_x, raw_y, x, y, type);
 	}
-	hakios_touch_post(contact[id].down ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, id, x, y);
+	if (kind != HAKIOS_TOUCH_KIND_NORMAL && seen.kinds < 8) {
+		seen.kinds++;
+		say("sec_ts: touch: type %u palm/wet/glove, first non-normal contact finger %u\n", kind, id);
+	}
+	hakios_touch_post_kind(contact[id].down ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, id, x, y, kind);
 	contact[id].down = true;
 	contact[id].x = x;
 	contact[id].y = y;
+	contact[id].kind = kind;
 }
 
 /*
