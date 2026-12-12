@@ -3246,8 +3246,8 @@ usable_cap_bits(void)
 			bits |= 8;
 		}
 		if ((htc_ctx.fw_vht_cap & 0x00000008) != 0 ||
-		    ((htc_ctx.fw_vht_cap & 0x00000004) != 0 &&
-		     (htc_ctx.fw_vht_cap & 0xc0000000) != 0)) {
+			((htc_ctx.fw_vht_cap & 0x00000004) != 0 &&
+				(htc_ctx.fw_vht_cap & 0xc0000000) != 0)) {
 			bits |= 16;
 		}
 	}
