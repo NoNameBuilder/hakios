@@ -268,21 +268,123 @@ dwc3_set_address(uint32_t addr)
 }
 
 /*
- * The two descriptors a host needs to enumerate this device, and no more.
+ * The descriptors a host needs to enumerate this device: device, config
+ * (super-speed form, and the high-speed/other-speed pair below), strings,
+ * qualifier and BOS.
  *
  * ponytail: idVendor 0x0000 and idProduct 0x0001 are placeholders -- no VID
  * is assigned to this project, and 0x0000 is not a real vendor ID; hosts
  * enumerate it for testing. Ceiling: replace both with a real VID/PID
- * before anything ships. The BOS descriptor (USB 3.0 containers) is not
- * served: hosts that ask are stalled and carry on without it.
+ * before anything ships. The strings are fixed text: nothing in this tree
+ * exposes a device serial (drivers/board has no serial source), so the
+ * serial below is a placeholder like the VID. The BOS subset claims no
+ * LPM/BESL and no LTM (bmAttributes 0, as composite.c leaves
+ * LTM); bulk burst is 1 (companion bMaxBurst 0, as f_ecm's SS bulk pair).
+ * Configs carry the bulk pair EP1IN (0x81) / EP2OUT (0x02): 1024-byte
+ * super-speed packets with SS companions, 512-byte high-speed ones
+ * without (other-speed form serves the same HS bytes, type 7).
  */
 static const uint8_t dwc3_device_desc[] = {
-	18, 1, 0x00, 0x03, 0, 0, 0, 9, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0, 0, 0, 1,
+	18, 1, 0x00, 0x03, 0, 0, 0, 9, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 1, 2, 3, 1,
 };
 static const uint8_t dwc3_config_desc[] = {
-	9, 2, 18, 0, 1, 1, 0, 0x80, 50,   /* wTotalLength 18, one interface, 50 x 8 mA (super-speed units) */
-	9, 4, 0, 0, 0, 0, 0, 0, 0,        /* interface 0, alternate 0, no endpoints */
+	9, 2, 46, 0, 2, 1, 0, 0x80, 50,   /* wTotalLength 46, one interface, 50 x 8 mA (SS units) */
+	9, 4, 0, 0, 2, 0, 0, 0, 0,        /* interface 0, alternate 0, bulk in + out below */
+	7, 2, 0x81, 2, 0x00, 0x04, 0,     /* EP1IN bulk, wMaxPacketSize 1024 (SS) */
+	7, 48, 0, 0, 0, 0, 0,             /* SS companion: bMaxBurst 0 (burst 1) */
+	7, 2, 0x02, 2, 0x00, 0x04, 0,     /* EP2OUT bulk, wMaxPacketSize 1024 (SS) */
+	7, 48, 0, 0, 0, 0, 0,
 };
+static const uint8_t dwc3_config_hs_desc[] = {
+	9, 2, 32, 0, 2, 1, 0, 0x80, 50,   /* wTotalLength 32; HS units: 50 x 2 mA */
+	9, 4, 0, 0, 2, 0, 0, 0, 0,
+	7, 2, 0x81, 2, 0x00, 0x02, 0,     /* EP1IN bulk, wMaxPacketSize 512 (HS) */
+	7, 2, 0x02, 2, 0x00, 0x02, 0,     /* EP2OUT bulk, wMaxPacketSize 512 (HS) */
+};
+static const uint8_t dwc3_other_desc[] = {
+	9, 7, 32, 0, 2, 1, 0, 0x80, 50,   /* OTHER_SPEED_CONFIG: the HS bytes, type 7 */
+	9, 4, 0, 0, 2, 0, 0, 0, 0,
+	7, 2, 0x81, 2, 0x00, 0x02, 0,
+	7, 2, 0x02, 2, 0x00, 0x02, 0,
+};
+static const uint8_t dwc3_qualifier_desc[] = {
+	10, 6, 0x00, 0x03, 0, 0, 0, 64, 1, 0,   /* bMaxPacketSize0 64: the HS EP0 size */
+};
+static const uint8_t dwc3_bos_desc[] = {
+	5, 15, 22, 0, 2,                    /* BOS header: 22 bytes, 2 capabilities (ch9.h:874) */
+	7, 16, 2, 0, 0, 0, 0,               /* USB2.0 extension: bmAttributes 0 -- no LPM/BESL claimed */
+	10, 16, 3, 0, 0x0f, 0x00, 1, 0x01, 0xf4, 0x01,  /* SS cap: speeds LS|FS|HS|5Gbps (ch9.h:946-949),
+	                                functionality LS, U1 exit 0x01, U2 exit 0x01f4 (gadget.h:321-324),
+	                                bmAttributes 0: no LTM (composite.c bos_desc) */
+};
+static const uint8_t dwc3_langid_desc[] = {
+	4, 3, 0x09, 0x04,                   /* one language: en-US 0x0409 */
+};
+static const char dwc3_str_mfr[] = "Hakios";
+static const char dwc3_str_product[] = "DWC3 gadget";
+static const char dwc3_str_serial[] = "0000001";   /* placeholder: no device serial in this tree */
+
+/* the link speed as the controller reports it (core.h:532 DWC3_DSTS_CONNECTSPD;
+ * 4 = super-speed, 5 = super-speed-plus, 0 = high-speed, 1 = full-speed) */
+static uint32_t dwc3_speed(void)
+{
+	return rd(g_dwc3 + DWC3_DSTS) & 7u;
+}
+
+/* a string descriptor (type 3) built UTF-16LE into the EP0 buffer */
+static uint32_t
+dwc3_desc_string(const char *s)
+{
+	uint32_t len = 0;
+
+	while (s[len] != '\0' && len < 120) {
+		len++;
+	}
+	g_ep0_buf[0] = (uint8_t)(2 + 2 * len);
+	g_ep0_buf[1] = 3;
+	for (uint32_t i = 0; i < len; i++) {
+		g_ep0_buf[2 + 2 * i] = (uint8_t)s[i];
+		g_ep0_buf[3 + 2 * i] = 0;
+	}
+	return 2 + 2 * len;
+}
+
+/* the bulk pair off: their DALEPENA bits (dep 3 and 4) cleared */
+static void
+dwc3_bulk_disable(void)
+{
+	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) & ~0x18u);
+}
+
+/*
+ * The bulk pair on (gadget.c dwc3_gadget_set_ep_config, dwc3_gadget_ep_enable):
+ * dep 3 is USB EP1IN, dep 4 is EP2OUT (1:1 mapping, direction in the number,
+ * gadget.c: "USB endpoint 0x81 is 0x03"). param0: bulk type (2 << 1), MPS
+ * (1024 SS / 512 HS by the DSTS readback, as gadget.c branches on
+ * gadget->speed >= SUPER for burst/MPS), burst 0 (maxburst 1), and for the
+ * IN endpoint FIFO_NUMBER(dep >> 1) (gadget.c). param1: XFER_NOT_READY_EN |
+ * XFER_IN_PROGRESS_EN | EP_NUMBER -- mainline sets NOT_READY only for
+ * control/isoc; it is set here too so the poll thread sees (and tokens)
+ * bulk not-ready events until the data phase queues TRBs.
+ */
+static void
+dwc3_bulk_enable(void)
+{
+	uint32_t mps = dwc3_speed() >= 4 ? 1024 : 512;
+
+	if (!dep_cmd(3, DWC3_DEPCMD_SETEPCONFIG, (2u << 1) | (mps << 3) | (1u << 17),
+	    (1u << 9) | (1u << 10) | (3u << 25), 0) ||
+	    !dep_cmd(3, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+	    !dep_cmd(4, DWC3_DEPCMD_SETEPCONFIG, (2u << 1) | (mps << 3),
+	    (1u << 9) | (1u << 10) | (4u << 25), 0) ||
+	    !dep_cmd(4, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
+		say("usb: gadget: the bulk endpoints did not configure\n");
+		return;
+	}
+	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) | 0x18u);
+	say("usb: gadget: bulk EP1IN/EP2OUT enabled (MPS %u, %s)\n", mps,
+	    dwc3_speed() >= 4 ? "super-speed" : "high/full-speed");
+}
 
 /* a SETUP packet has landed in g_ep0_buf: answer it, or stall it */
 static void
@@ -290,6 +392,7 @@ ep0_handle_setup(void)
 {
 	uint8_t req_type = g_ep0_buf[0], req = g_ep0_buf[1];
 	uint32_t wvalue = g_ep0_buf[2] | ((uint32_t)g_ep0_buf[3] << 8);
+	uint32_t windex = g_ep0_buf[6] | ((uint32_t)g_ep0_buf[7] << 8);
 	uint32_t wlength = g_ep0_buf[4] | ((uint32_t)g_ep0_buf[5] << 8);
 	const uint8_t *desc = NULL;
 	uint32_t desc_len = 0, n;
@@ -303,14 +406,62 @@ ep0_handle_setup(void)
 		if (!in) {
 			goto stall;
 		}
-		if ((wvalue >> 8) == 1) {     /* device */
+		switch (wvalue >> 8) {
+		case 1:                           /* device */
 			desc = dwc3_device_desc;
 			desc_len = sizeof(dwc3_device_desc);
-		} else if ((wvalue >> 8) == 2) {  /* configuration */
-			desc = dwc3_config_desc;
-			desc_len = sizeof(dwc3_config_desc);
-		}
-		if (desc == NULL) {
+			break;
+		case 2:                           /* configuration: form follows the link speed */
+			if (dwc3_speed() >= 4) {
+				desc = dwc3_config_desc;
+				desc_len = sizeof(dwc3_config_desc);
+			} else {
+				desc = dwc3_config_hs_desc;
+				desc_len = sizeof(dwc3_config_hs_desc);
+			}
+			break;
+		case 3:                           /* string: 0 = langid list, 1/2/3 = mfr/product/serial */
+			if ((wvalue & 0xff) == 0) {
+				desc = dwc3_langid_desc;
+				desc_len = sizeof(dwc3_langid_desc);
+				break;
+			}
+			if ((wvalue & 0xff) == 1) {
+				desc_len = dwc3_desc_string(dwc3_str_mfr);
+			} else if ((wvalue & 0xff) == 2) {
+				desc_len = dwc3_desc_string(dwc3_str_product);
+			} else if ((wvalue & 0xff) == 3) {
+				desc_len = dwc3_desc_string(dwc3_str_serial);
+			} else {
+				goto stall;
+			}
+			n = desc_len;
+			if (wlength != 0 && wlength < n) {
+				n = wlength;
+			}
+			if (!queue_in(n, EP0_DATA_IN)) {
+				say("usb: gadget: the string did not start\n");
+			}
+			return;
+		case 6:                           /* device qualifier: dual-speed only, below SS */
+			if (dwc3_speed() >= 4) {  /* composite.c: >= SUPER stalls it */
+				goto stall;
+			}
+			desc = dwc3_qualifier_desc;
+			desc_len = sizeof(dwc3_qualifier_desc);
+			break;
+		case 7:                           /* other-speed configuration: same gate */
+			if (dwc3_speed() >= 4) {
+				goto stall;
+			}
+			desc = dwc3_other_desc;
+			desc_len = sizeof(dwc3_other_desc);
+			break;
+		case 15:                          /* BOS: a superspeed gadget serves it at any speed */
+			desc = dwc3_bos_desc;
+			desc_len = sizeof(dwc3_bos_desc);
+			break;
+		default:
 			goto stall;
 		}
 		n = desc_len;
@@ -357,15 +508,25 @@ ep0_handle_setup(void)
 		g_pending_addr = wvalue;
 		g_have_addr = true;
 		break;
-	case 9:                               /* SET_CONFIGURATION: no endpoint exists to enable */
+	case 9:                               /* SET_CONFIGURATION: the bulk pair on (or off at 0) */
 		if (in) {
 			goto stall;
 		}
 		g_configured = (wvalue & 0xff) != 0;
+		if (g_configured) {
+			dwc3_bulk_enable();
+		} else {
+			dwc3_bulk_disable();
+		}
+		break;
+	case 11:                              /* SET_INTERFACE: alternate 0 is the only one */
+		if (in || (wvalue & 0xff) != 0 || (windex & 0xff) != 0) {
+			goto stall;
+		}
+		say("usb: gadget: SET_INTERFACE interface 0 alt 0 accepted (no-op)\n");
 		break;
 	case 1:                               /* CLEAR_FEATURE */
 	case 3:                               /* SET_FEATURE */
-	case 11:                              /* SET_INTERFACE */
 		if (in) {
 			goto stall;
 		}
@@ -388,7 +549,15 @@ gadget_ep_event(uint32_t ev)
 {
 	uint32_t ep = (ev >> 1) & 0x1f, type = (ev >> 6) & 0xf;
 
+	if (type == 3) {                      /* XferNotReady (no TRB queued yet: data phase is later) */
+		say("usb: gadget: bulk endpoint %u not ready (status %#x)\n", ep, (ev >> 12) & 0xf);
+		return;
+	}
 	if (type != 1) {                      /* not XferComplete */
+		return;
+	}
+	if (ep == 3 || ep == 4) {             /* EP1IN / EP2OUT: token only, no data phase yet */
+		say("usb: gadget: bulk endpoint %u complete (status %#x)\n", ep, (ev >> 12) & 0xf);
 		return;
 	}
 	if (ep == 0) {
@@ -427,11 +596,13 @@ gadget_dev_event(uint32_t ev)
 		say("usb: gadget: disconnected\n");
 		g_configured = false;
 		g_have_addr = false;
+		dwc3_bulk_disable();
 		break;
 	case 1:                               /* bus reset */
 		say("usb: gadget: bus reset\n");
 		g_configured = false;
 		g_have_addr = false;
+		dwc3_bulk_disable();
 		dwc3_set_address(0);
 		if (!arm_setup()) {
 			say("usb: gadget: EP0 setup did not rearm after a reset\n");
