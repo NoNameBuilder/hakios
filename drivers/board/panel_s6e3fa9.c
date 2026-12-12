@@ -368,7 +368,7 @@ panel_brightness_apply(const struct hakios_board *board)
 static void
 panel_dsi_probe(const struct hakios_board *board)
 {
-	vm_offset_t dsi;
+	vm_offset_t dsi, phy, pll;
 	uint32_t hwver, ctrl, vidcfg, ah, av, tot, lanes = 0, i;
 	unsigned aw, ahgt;
 
@@ -400,6 +400,26 @@ panel_dsi_probe(const struct hakios_board *board)
 		(aw == 1080 && ahgt == 2400) ? "matches" : "MISMATCH");
 	say("dsi: status0 %08x lane-status %08x clk-ctrl %08x clk-status %08x\n",
 		rd(dsi + 0x008), rd(dsi + 0x0a8), rd(dsi + 0x11c), rd(dsi + 0x120));
+	/* PHY/PLL readbacks: the phy block sits at dsi + 0x400 and the pll block
+	 * at dsi + 0xa00 (soc.dtsi display{} lists dsi0-phy0/dsi0-pll0 beside dsi0;
+	 * live.dts sizes: phy 0x7c0 at 0xae94400, pll_base 0x1e0 at 0xae94a00).
+	 * These blocks carry NO 6G shift (own xml, dsi_phy_10nm). Sourced bits:
+	 * CMN_PHY_STATUS (phy + 0xec) bit0 = refgen ready (polled in
+	 * dsi_phy_10nm.c:888); CMN_PLL_CNTRL (phy + 0x38) bit0 = pll on
+	 * (dsi_phy_hw_v3_0_is_pll_on, :775); PLL COMMON_STATUS_ONE (pll + 0x1a0)
+	 * bit0 = pll lock (polled at :341). CMN_LANE_STATUS0/1 (phy + 0xf4/0xf8)
+	 * are named in the xml but no bit meanings are given there, so they are
+	 * read raw. No TE reg is read: mainline dsi.xml.h / dsi_host.c carry no
+	 * DSI_TE_CTRL (searched; panel TE is DCS tear-on + MDP tearcheck). */
+	phy = ml_io_map(board->backlight.dsi + 0x400, 0x7c0);
+	pll = ml_io_map(board->backlight.dsi + 0xa00, 0x1e0);
+	if (phy == 0 || pll == 0) {
+		say("dsi: phy/pll blocks could not be mapped: phy probe skipped\n");
+		return;
+	}
+	say("dsi: phy lock %u refgen %u pll-on %u phy-status %08x lane0 %08x lane1 %08x pll-status %08x\n",
+		rd(pll + 0x1a0) & 1u, rd(phy + 0xec) & 1u, rd(phy + 0x38) & 1u,
+		rd(phy + 0xec), rd(phy + 0xf4), rd(phy + 0xf8), rd(pll + 0x1a0));
 }
 
 const char *
