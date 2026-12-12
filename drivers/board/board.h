@@ -410,7 +410,7 @@ struct hakios_board {
 		uint64_t tx_slave_id;           /* optional (board mic): the TX slave's device id; 0 = mic.c default 0x000d01170223 */
 		uint32_t tx_cdc_dma_port;       /* optional: the codec DMA port (TX_CDC_DMA_TX_3); 0 = default 0xb037 */
 		uint16_t swr_codec_interval, swr_master_interval; /* optional: SWR port sample intervals at 9.6 MHz; 0 = defaults 3, 7 */
-		uint16_t micbias_mv;            /* optional: qcom,cdc-micbias1..4-mv; 0 = default 2750 */
+		uint16_t micbias_mv[3];         /* optional (board mic): micbias1/2/3 voltages in mV; 0 = mic.c defaults */
 	} mic;
 
 	/* the Wi-Fi radio (board: wifi { }), for the driver's layer under it (board/lx.c) */
