@@ -2,6 +2,12 @@
  * The USB DWC3 controller (soc: usb { }): a probe (usb=1) and an EP0-only
  * gadget (usb=2).
  *
+ * boot-arg usb=N selects the DWC3 gadget mode: 1 probe, 2 EP0-only,
+ * 3 CDC-ACM, 4 HID keyboard, 5 MSC+ACM+HID composite, 6 UAC1 OUT,
+ * 7 composite+audio, 8 UAC1 duplex, 9 CDC-ECM (en2), 10 next free;
+ * absent or 0, the driver stays off, and values above 9 clamp to 9
+ * until mode 10 lands.
+ *
  * usb=1    the clocks on (below), the core reset pulsed, and the controller's
  *          version and parameter registers read and said. Nothing else.
  * usb=2    the same, then EP0 alone brought up as a USB device: a host
