@@ -31,6 +31,7 @@ static vm_offset_t se, gcc, tlmm, wrapper, db, rsc_base, enable_read, enable_wri
 static bool returning, enable_changed, uart_changed, pins_changed, rcg_changed;
 static uint32_t added_votes, rail[8], rf_clock, saved_rcg[5], saved_pins[5];
 static unsigned rails_added;
+static uint16_t rom_version;
 static bool rf_added;
 #define W (&hakios_board()->bluetooth)
 #define HAKIOS_TLMM tlmm
@@ -598,6 +599,7 @@ version_event(const uint8_t *event, unsigned length)
 	}
 	const uint8_t *p = event + offset;
 
+	rom_version = (uint16_t)(p[6] | p[7] << 8);
 	hakios_say("bt-uart: product id %#x, patch version %#x, ROM version %#x, SoC id %#x\n",
 	    little32(p), p[4] | p[5] << 8, p[6] | p[7] << 8, little32(p + 8));
 	return true;
@@ -734,13 +736,13 @@ download(const char *name)
  * UART's to rewrite); the loader's address is set afterwards with the EDL_NVM_ACCESS tag-2 command
  * (set_bdaddr below: mainline btqca.c qca_set_bdaddr_rome), which needs no NVM rewrite. The QCA download
  * (bt_qca.h) is the same for a WCN3990 as for the controllers this driver already serves; the file
- * names are bluetooth { } rampatch/nvm. */
+ * names are bluetooth { } rampatch/nvm, or unnamed, mainline's ROM-digit names (auto_firmware). */
 static bool
-firmware(void)
+firmware(const char *rampatch, const char *nvm)
 {
 	static const uint8_t reset[] = { 1, 3, 0x0c, 0 };
 
-	if (!download(W->rampatch) || (W->nvm != NULL && !download(W->nvm))) {
+	if (!download(rampatch) || (nvm != NULL && !download(nvm))) {
 		return false;
 	}
 	hakios_say("bt-uart: sending HCI_Reset after the firmware\n");
@@ -799,6 +801,57 @@ set_bdaddr(void)
 		}
 	}
 	hakios_say("bt-uart: BD_ADDR write not answered: the controller keeps its own address\n");
+}
+
+/* Read_Local_Version_Information (0x1001), printed for the record and never fatal: the HCI core
+ * command (mainline hci_read_local_version), after EDL_PATCH_GETVER and before any download. */
+static void
+local_version(void)
+{
+	static const uint8_t readver[] = { 1, 0x01, 0x10, 0 };
+	uint8_t event[258];
+	uint64_t deadline = now_us() + 500000;
+
+	if (!transmit(readver, sizeof(readver))) {
+		hakios_say("bt-uart: local version request not sent\n");
+		return;
+	}
+	for (unsigned n = 0; n < 16; n++) {
+		int length = receive_event(event, deadline, false);
+
+		if (length <= 0) {
+			break;
+		}
+		if (length >= 15 && event[1] == 0x0e && event[4] == 0x01 && event[5] == 0x10 && event[6] == 0) {
+			hakios_say("bt-uart: local version: HCI %u rev %u, LMP %u, manufacturer %#x, subversion %#x\n",
+			    event[7], event[8] | event[9] << 8, event[10], event[11] | event[12] << 8,
+			    event[13] | event[14] << 8);
+			return;
+		}
+	}
+	hakios_say("bt-uart: local version not answered\n");
+}
+
+/* bluetooth { } names no firmware: mainline btqca.c's names for a WCN3990, from the ROM digits
+ * ((soc_ver & 0xf00) >> 4 | soc_ver & 0xf, soc_ver's low half being the ROM version getver reported):
+ * crbtfw%02x.tlv the patch, crnv%02x.bin the configuration (btqca.c QCA_WCN3990 cases). 1 when taken,
+ * 0 when the patch is not staged (the controller runs its ROM, as it does today), -1 taken and failed. */
+static int
+auto_firmware(void)
+{
+	char rampatch[32], nvm[32];
+	unsigned digits = ((rom_version & 0xf00) >> 4) | (rom_version & 0xf);
+	const char *directory = W->firmware != NULL ? W->firmware : "fw";
+	uint64_t size = 0;
+
+	snprintf(rampatch, sizeof(rampatch), "crbtfw%02x.tlv", digits);
+	snprintf(nvm, sizeof(nvm), "crnv%02x.bin", digits);
+	if (hakios_image_file(directory, rampatch, &size, NULL) == NULL) {
+		hakios_say("bt-uart: no /%s/%s staged (ROM digits %#x): the controller runs its ROM\n",
+		    directory, rampatch, digits);
+		return 0;
+	}
+	return firmware(rampatch, nvm) ? 1 : -1;
 }
 
 /* Shared rollback: locks and sleeping are bypassed only at loader return. */
@@ -1005,12 +1058,15 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 	if (!transmit(getver, sizeof(getver)) || !wait_event(true)) {
 		goto failed;
 	}
-	if (mode == 2 && W->rampatch != NULL && fw) {
-		if (!firmware()) {
+	local_version();
+	if (mode == 2 && fw) {
+		int taken = W->rampatch != NULL ? (firmware(W->rampatch, W->nvm) ? 1 : -1) : auto_firmware();
+
+		if (taken < 0) {
 			hakios_say("bt-uart: the firmware was not taken\n");
 			goto failed;
 		}
-		hakios_say("bt-uart: identification complete; the firmware taken\n");
+		hakios_say("bt-uart: identification complete; %s\n", taken ? "the firmware taken" : "no firmware downloaded");
 	} else {
 		hakios_say("bt-uart: identification complete; no firmware downloaded%s\n", mode != 2 ? "" : W->rampatch == NULL ?
 		    " (bluetooth { } names none: the controller runs its ROM)" : " (bt_fw=0)");
