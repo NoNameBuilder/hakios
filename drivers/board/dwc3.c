@@ -388,9 +388,9 @@ dwc3_desc_string(const char *s)
  *   ponytail: the backing store. dwc3_msc_read below calls the sdhci
  *   worker's exported sector API (board/sdhci.h, CMD17 PIO per sector,
  *   sdmmc>=2 identified card or -1); READ(10) reads block by block
- *   through the bounce buffer unchanged. dwc3_msc_capacity still
- *   returns -1: no capacity export exists yet, so READ CAPACITY fails
- *   rather than inventing a size.
+ *   through the bounce buffer unchanged. dwc3_msc_capacity returns
+ *   hakios_sdhci_sector_count() (0 = no identified card, still a fail
+ *   rather than an invented size).
  */
 
 /* the backing-store seam (above): -1 = nothing behind the LUN yet */
@@ -403,9 +403,14 @@ dwc3_msc_read(uint32_t lba, uint32_t count, uint8_t *buf)
 static int
 dwc3_msc_capacity(uint32_t *blocks, uint32_t *block_size)
 {
-	(void)blocks;
-	(void)block_size;
-	return -1;
+	uint32_t sectors = hakios_sdhci_sector_count();
+
+	if (sectors == 0) {                  /* no identified card: never fake a capacity */
+		return -1;
+	}
+	*blocks = sectors;                   /* total 512-byte blocks; caller writes blocks-1 as last LBA */
+	*block_size = 512;
+	return 0;
 }
 
 static uint32_t
