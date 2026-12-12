@@ -1542,6 +1542,7 @@ probe_front_main(void)
 		}
 	}
 	if (!gdsc_on() || !mclk_on(24000)) {
+		say("camera: front probe: GDSC/MCLK did not come on\n");
 		return;
 	}
 	sensor_delay(2000);
@@ -1564,6 +1565,7 @@ probe_front_main(void)
 			say("camera: front probe: no answer at slave %#x reg %#x\n", FRONT_SLAVE, id_regs[r]);
 		}
 	}
+	say("camera: front probe: probed 1/1\n");
 	/* (no stream-on, no register tables: power_down() at the call site) */
 }
 
@@ -1573,8 +1575,9 @@ probe_front_main(void)
  * DTBO cam-sensor@0 wiring: vio/vdig/vana as the board profile gives them,
  * reset released, 24 MHz MCLK), read each candidate's ID register, say which
  * answered as that chip, and stop -- power_down() at the call site undoes it.
- * ponytail: the slave addresses are UNKNOWN (0) and refused until a
- * sensormodule harvest sources them (the DTBO node carries none); the ID
+ * ponytail: the slave addresses are UNKNOWN (0) and skipped per entry until a
+ * sensormodule harvest sources them (the DTBO node carries none), so a sourced
+ * candidate is probed even if the other is not; the ID
  * registers are family patterns, not per-chip proof -- Samsung donors here
  * read ID at 0x0000, Sony mainline drivers on disk (imx214, imx319) at 0x0016.
  */
@@ -1599,11 +1602,19 @@ probe_rear_main(void)
 {
 	const struct hakios_camera_supply *order[3] = { &hw->vio, &hw->vdig, &hw->vana };
 
+	unsigned sourced = 0;
+
 	for (unsigned i = 0; i < sizeof(rear_probe_ids) / sizeof(rear_probe_ids[0]); i++) {
-		if (rear_probe_ids[i].slave == 0) {
-			say("camera: rear probe: slave addresses unsourced (no module file): not probed\n");
-			return;
+		if (rear_probe_ids[i].slave != 0) {
+			sourced++;
 		}
+	}
+	if (sourced == 0) {
+		for (unsigned i = 0; i < sizeof(rear_probe_ids) / sizeof(rear_probe_ids[0]); i++) {
+			say("camera: rear probe: %s no slave, skip\n", rear_probe_ids[i].chip);
+		}
+		say("camera: rear probe: probed 0/%u\n", (unsigned)(sizeof(rear_probe_ids) / sizeof(rear_probe_ids[0])));
+		return;
 	}
 	reset_driven = true;
 	reset_pin(false);
@@ -1615,19 +1626,29 @@ probe_rear_main(void)
 		}
 	}
 	if (!gdsc_on() || !mclk_on(24000)) {
+		say("camera: rear probe: GDSC/MCLK did not come on\n");
 		return;
 	}
 	sensor_delay(2000);
 	reset_pin(true);
 	sensor_delay(9000);
+	unsigned probed = 0;
+
 	for (unsigned i = 0; i < sizeof(rear_probe_ids) / sizeof(rear_probe_ids[0]); i++) {
 		uint8_t where[2] = { (uint8_t)(rear_probe_ids[i].id_reg >> 8), (uint8_t)rear_probe_ids[i].id_reg }, id[2] = { 0, 0 };
-		bool answered = i2c_transfer(&cci_bus, rear_probe_ids[i].slave, where, 2, id, 2);
+		bool answered;
 
+		if (rear_probe_ids[i].slave == 0) {
+			say("camera: rear probe: %s no slave, skip\n", rear_probe_ids[i].chip);
+			continue;
+		}
+		probed++;
+		answered = i2c_transfer(&cci_bus, rear_probe_ids[i].slave, where, 2, id, 2);
 		say("camera: rear probe: %s at slave %#x reg %#x: %s%s\n", rear_probe_ids[i].chip, rear_probe_ids[i].slave,
 		    rear_probe_ids[i].id_reg, answered ? "reads " : "no answer",
 		    answered && ((id[0] << 8 | id[1]) & 0xffff) == rear_probe_ids[i].id ? ": MATCH" : "");
 	}
+	say("camera: rear probe: probed %u/%u\n", probed, (unsigned)(sizeof(rear_probe_ids) / sizeof(rear_probe_ids[0])));
 	/* (no stream-on, no register tables: power_down() at the call site) */
 }
 
@@ -1667,6 +1688,7 @@ probe_rear4_main(void)
 	say("camera: rear4 probe: reset (pm6150l gpio11) not driven: not a SoC pin\n");
 	if (rear4_probe_id.slave == 0) {
 		say("camera: rear4 probe: slave address unsourced (no module file): not probed\n");
+		say("camera: rear4 probe: probed 0/1\n");
 		return;
 	}
 	for (unsigned i = 0; i < 3; i++) {
@@ -1676,6 +1698,7 @@ probe_rear4_main(void)
 		}
 	}
 	if (!gdsc_on() || !mclk_on(24000)) {
+		say("camera: rear4 probe: GDSC/MCLK did not come on\n");
 		return;
 	}
 	sensor_delay(2000);	/* (no reset to release: its pin is not reachable here, above) */
@@ -1696,6 +1719,7 @@ probe_rear4_main(void)
 			say("camera: rear4 probe: no answer at slave %#x reg %#x\n", rear4_probe_id.slave, rear4_probe_id.id_reg[r]);
 		}
 	}
+	say("camera: rear4 probe: probed 1/1\n");
 	/* (no stream-on, no register tables: power_down() at the call site) */
 }
 

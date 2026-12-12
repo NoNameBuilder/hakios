@@ -400,6 +400,7 @@ struct hakios_board {
 	struct {
 		uint8_t wired;                  /* the board gives the section */
 		uint8_t codec_reset;            /* the SoC's pin the codec's reset is on */
+		uint8_t codec_lpi_reset;        /* optional (board mic): the codec's reset on an LPASS (LPI) pin instead; 0 = codec_reset's TLMM pin */
 		uint64_t tx_slave_id;           /* optional (board mic): the TX slave's device id; 0 = mic.c default 0x000d01170223 */
 		uint32_t tx_cdc_dma_port;       /* optional: the codec DMA port (TX_CDC_DMA_TX_3); 0 = default 0xb037 */
 		uint16_t swr_codec_interval, swr_master_interval; /* optional: SWR port sample intervals at 9.6 MHz; 0 = defaults 3, 7 */

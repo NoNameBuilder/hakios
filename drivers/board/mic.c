@@ -397,7 +397,7 @@ static struct block va_macro = { "the VA macro", 0, 0x1000 };
 static struct block tx_swr = { "the TX SoundWire master", 0, 0x2000 };
 static struct block tx_hctl = { "the TX SoundWire master's HCTL", 0, 0x1000 };        /* the page of its register ... */
 #define HCTL                    (hakios_board()->lpass.tx_swr_hctl & 0xfffu)            /* ... and where in it that is */
-static struct block lpi = { "the LPASS pins", 0, 0x10000 };
+static struct block lpi = { "the LPASS pins", 0, 0x20000 };     /* 32 pins at 0x1000 (stock LPI_ADDRESS_SIZE; sm7150 lpass_tlmm reg 0x20000) */
 static struct block tlmm = { "the pin controller", 0, 0x100000 };       /* where: the SoC file's pins { }, at the start */
 /* the TX SoundWire's pins (the SoC file's lpass { } swr-tx-pins): the clock without a pull, the data lines pulled down */
 #define SWR_PINS                (hakios_board()->lpass.swr_tx_pin_count)
@@ -409,6 +409,11 @@ static struct block tlmm = { "the pin controller", 0, 0x100000 };       /* where
 #define RESET_PIN               ((uint32_t)hakios_board()->mic.codec_reset)
 #define TLMM_CFG_RESET          (0x1000 * RESET_PIN)
 #define TLMM_IO_RESET           (0x1000 * RESET_PIN + 4)
+/* Or on an LPASS pin (board mic { } codec-lpi-reset): some SoCs route the codec's reset into the LPASS
+ * (sm7150: LPI gpio24, stock wcd937x reset, active low), where the AP's pins above cannot reach it. */
+#define LPI_RESET_PIN           ((uint32_t)hakios_board()->mic.codec_lpi_reset)
+#define LPI_CFG_RESET           (0x1000 * LPI_RESET_PIN)
+#define LPI_IO_RESET            (0x1000 * LPI_RESET_PIN + 4)
 
 /* "gpio83 " and what is said of it (for one line at a time: the text is the last asked for) */
 static const char *
@@ -417,6 +422,16 @@ reset_name(const char *what)
 	static char name[64];
 
 	snprintf(name, sizeof(name), "gpio%u %s", RESET_PIN, what);
+	return name;
+}
+
+/* "lpi gpio24 " and what is said of it (as reset_name(), for the LPASS pin) */
+static const char *
+lpi_reset_name(const char *what)
+{
+	static char name[64];
+
+	snprintf(name, sizeof(name), "lpi gpio%u %s", LPI_RESET_PIN, what);
 	return name;
 }
 
@@ -448,8 +463,13 @@ look(void)
 		snprintf(name, sizeof(name), "gpio%u in/out", SWR_PIN(i));
 		(void)get(&lpi, name, 0x1000 * SWR_PIN(i) + 4);
 	}
-	(void)get(&tlmm, reset_name("config (the codec's reset)"), TLMM_CFG_RESET);
-	(void)get(&tlmm, reset_name("in/out"), TLMM_IO_RESET);
+	if (LPI_RESET_PIN != 0) {
+		(void)get(&lpi, lpi_reset_name("config (the codec's reset)"), LPI_CFG_RESET);
+		(void)get(&lpi, lpi_reset_name("in/out"), LPI_IO_RESET);
+	} else {
+		(void)get(&tlmm, reset_name("config (the codec's reset)"), TLMM_CFG_RESET);
+		(void)get(&tlmm, reset_name("in/out"), TLMM_IO_RESET);
+	}
 	/* (last: the master is a block of its own, and not yet known; with its version above 1.5.1 the votes are all it needs) */
 	for (size_t i = 0; i < sizeof(swr) / sizeof(swr[0]); i++) {
 		(void)get(&tx_swr, swr[i].name, swr[i].offset);
@@ -465,6 +485,28 @@ static bool reset_taken;
 static bool
 reset_release(void)
 {
+	if (LPI_RESET_PIN != 0) {
+		/* The LPASS pin, active low (stock wcd937x reset state: func2, 16 mA, no pull, output):
+		 * the value is written low before the output is enabled, as the pin programming guide
+		 * has it (Linux's pinctrl-lpass-lpi), held, then released high -- wcd937x_reset()'s
+		 * 20 us each way, spin_us(30) as the TLMM path below does. */
+		if (lpi.base == 0) {
+			lpi.base = ml_io_map(lpi.phys, lpi.size);
+		}
+		found_reset_cfg = rd(lpi.base + LPI_CFG_RESET);
+		found_reset_io = rd(lpi.base + LPI_IO_RESET);
+		reset_taken = true;
+		if (!put(&lpi, lpi_reset_name("out (the codec's reset)"), LPI_IO_RESET, 0, 2) ||
+		    !put(&lpi, lpi_reset_name("config: func2, 16 mA, no pull, output"), LPI_CFG_RESET, 0x3c8, 0x3ff)) {
+			return false;
+		}
+		spin_us(30);
+		if (!put(&lpi, lpi_reset_name("out: high (the codec out of reset)"), LPI_IO_RESET, 2, 2)) {
+			return false;
+		}
+		spin_us(30);
+		return true;
+	}
 	if (tlmm.base == 0) {
 		tlmm.base = ml_io_map(tlmm.phys, tlmm.size);
 	}
@@ -491,6 +533,13 @@ reset_restore(void)
 		return;
 	}
 	broken = false;         /* (putting back is done whatever went before) */
+	if (LPI_RESET_PIN != 0) {
+		(void)put(&lpi, lpi_reset_name("out: low (the codec in reset)"), LPI_IO_RESET, 0, 2);
+		(void)put(&lpi, lpi_reset_name("config, as it was found"), LPI_CFG_RESET, found_reset_cfg, 0x3ff);
+		(void)put(&lpi, lpi_reset_name("out, as it was found"), LPI_IO_RESET, found_reset_io & 2, 2);
+		reset_taken = false;
+		return;
+	}
 	(void)put(&tlmm, reset_name("out: low (the codec in reset)"), TLMM_IO_RESET, 0, 2);
 	(void)put(&tlmm, reset_name("config, as it was found"), TLMM_CFG_RESET, found_reset_cfg, 0x3ff);
 	(void)put(&tlmm, reset_name("out, as it was found"), TLMM_IO_RESET, found_reset_io & 2, 2);
