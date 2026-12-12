@@ -363,7 +363,7 @@ beside the code, so the file named in each heading has the full explanation.
 
 | Argument | What the source says |
 | --- | --- |
-| `vibrator` | The PMIC's vibrator LDO: vibrator=1 a look, reading only (the arbiter's channel, type/subtype (expected values UNKNOWN), status, enable, voltage); vibrator=2 one burst at the board's voltage, then off, every write read back |
+| `vibrator` | The PMIC's vibrator LDO: vibrator=1 a look, reading only (the arbiter's channel, type/subtype (expected values UNKNOWN), status, enable, voltage); vibrator=2 one burst at the board's voltage, then off, every write read back; vibrator=3 no burst at the start, the motor serves Darwin via /dev/hakios-vibrator (write ms to burst, 0 stops; read gives playing ms, last ask ms, board voltage uV) |
 | `vibrator_ms` | The burst's length for vibrator=2 (default 500; clamped to the vendor driver's 50 to 15000 ms). With overdrive not disabled in the profile, the first 30 ms are at twice the voltage, capped at the LDO's maximum, as the vendor driver does |
 
 ### `bsd/dev/board/typec.c`
