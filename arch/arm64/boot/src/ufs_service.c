@@ -1,6 +1,7 @@
 /* Part of the loader (included by loader.c, not compiled alone): ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered. */
 /* Qualcomm's UEFI sometimes exposes raw Block I/O but omits EFI_PARTITION_INFO_PROTOCOL.
- * Read GPT directly in that case; this is read-only and keeps the same partition bounds. */
+ * Read GPT directly in that case; the same bounds hold, and the write offer below applies
+ * to these entries exactly as to firmware-listed ones (same block_is_darwin checks). */
 static uint32_t
 block_gpt_crc32(const uint8_t *p, uint64_t n)
 {
@@ -83,6 +84,9 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 		bp->unit = (uint16_t)unit;
 		bp->lun = lun;
 		bp->flags = BLOCK_PART_RAW_GPT;
+		if (block_write_requested && block_is_darwin(p, bio, bp)) {
+			block_write_part = (int)block_shared.parts;
+		}
 		block_bios[block_shared.parts++] = bio;
 		block_keep_last();
 		parts++;
@@ -394,8 +398,18 @@ block_poll(void)
 				flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
 			}
 		} else if (op == BLOCK_OP_WRITE) {
-			if ((block_part_kept[part].flags & BLOCK_PART_RAW_GPT) || block_write_part < 0 ||
-			    part != (uint32_t)block_write_part || lba < BLOCK_WRITE_FIRST) {
+			uint64_t io_lba = lba;
+
+			if (block_part_kept[part].flags & BLOCK_PART_RAW_GPT) {
+				if (io_lba > UINT64_MAX - block_part_kept[part].start_lba) {
+					io_lba = UINT64_MAX;
+				} else {
+					io_lba += block_part_kept[part].start_lba;
+				}
+			}
+			if (block_write_part < 0 || part != (uint32_t)block_write_part ||
+			    lba < BLOCK_WRITE_FIRST || io_lba > bio->media->last_block ||
+			    count > bio->media->last_block + 1 - io_lba) {
 				/* not darwin, or not past what the build writes from the computer: never */
 				if (block_writes_refused++ < 8) {
 					print("ufs: a write of %d blocks from %d of partition %d: REFUSED\n", count, lba, part);
@@ -414,7 +428,7 @@ block_poll(void)
 				flush_dcache((uint64_t)(uintptr_t)block_buffer,
 				    (uint64_t)(uintptr_t)block_buffer + bytes);
 				want = ufs_crc32(block_buffer, bytes);
-				s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+				s = bio->write_blocks(bio, bio->media->media_id, io_lba, bytes, block_buffer);
 				if (!EFI_ERROR(s)) {
 					/*
 					 * (out of the device's own cache first, and its answer taken: a flush that failed and a read
@@ -423,7 +437,7 @@ block_poll(void)
 					s = bio->flush_blocks(bio);
 				}
 				if (!EFI_ERROR(s)) {
-					s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+					s = bio->read_blocks(bio, bio->media->media_id, io_lba, bytes, block_buffer);
 					flush_dcache((uint64_t)(uintptr_t)block_buffer,
 					    (uint64_t)(uintptr_t)block_buffer + bytes);
 					if (!EFI_ERROR(s) && ufs_crc32(block_buffer, bytes) != want) {
