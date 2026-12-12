@@ -976,32 +976,32 @@ dwc3_remote_wakeup(void)
 static uint32_t
 acm_ring_put(uint8_t *ring, unsigned *head, unsigned *tail, const uint8_t *src, uint32_t n)
 {
-\tuint32_t i, free;
+	uint32_t i, free;
 
-\tfree = ACM_RING - (*head - *tail) - 1;
-\tif (n > free) {
-\t\tn = free;
-\t}
-\tfor (i = 0; i < n; i++) {
-\t\tring[(*head + i) % ACM_RING] = src[i];
-\t}
-\t*head += n;
-\treturn n;
+	free = ACM_RING - (*head - *tail) - 1;
+	if (n > free) {
+		n = free;
+	}
+	for (i = 0; i < n; i++) {
+		ring[(*head + i) % ACM_RING] = src[i];
+	}
+	*head += n;
+	return n;
 }
 
 static uint32_t
 acm_ring_get(uint8_t *ring, unsigned *head, unsigned *tail, uint8_t *dst, uint32_t n)
 {
-\tuint32_t i;
+	uint32_t i;
 
-\tif (n > *head - *tail) {
-\t\tn = *head - *tail;
-\t}
-\tfor (i = 0; i < n; i++) {
-\t\tdst[i] = ring[(*tail + i) % ACM_RING];
-\t}
-\t*tail += n;
-\treturn n;
+	if (n > *head - *tail) {
+		n = *head - *tail;
+	}
+	for (i = 0; i < n; i++) {
+		dst[i] = ring[(*tail + i) % ACM_RING];
+	}
+	*tail += n;
+	return n;
 }
 
 /*
@@ -1041,193 +1041,193 @@ acm_console_drain(void)
 static void
 acm_tx_pump(void)
 {
-\tuint32_t n;
+	uint32_t n;
 
-\tif (!g_acm_on) {
-\t\treturn;
-\t}
-\tif (g_suspended) {
-\t\t/* link asleep: queued device TX is the one legitimate wake
-\t\t * source from this side (console output nobody can see yet);
-\t\t * host-to-device data can never wake -- wrong direction */
-\t\tbool pending;
+	if (!g_acm_on) {
+		return;
+	}
+	if (g_suspended) {
+		/* link asleep: queued device TX is the one legitimate wake
+		 * source from this side (console output nobody can see yet);
+		 * host-to-device data can never wake -- wrong direction */
+		bool pending;
 
-\t\tlck_mtx_lock(&acm_lock);
-\t\tpending = g_acm_tx_head != g_acm_tx_tail;
-\t\tlck_mtx_unlock(&acm_lock);
-\t\tif (pending && g_remote_wakeup && !g_wakeup_pending) {
-\t\t\tdwc3_remote_wakeup();
-\t\t}
-\t\treturn;
-\t}
-\tif (g_acm_tx_busy) {
-\t\treturn;
-\t}
-\tlck_mtx_lock(&acm_lock);
-\tn = acm_ring_get(g_acm_tx_ring, &g_acm_tx_head, &g_acm_tx_tail, g_msc_data, 512);
-\tlck_mtx_unlock(&acm_lock);
-\tif (n == 0) {
-\t\treturn;
-\t}
-\tg_acm_tx_busy = true;
-\tif (!msc_start(3, MSC_TRB_IN, g_msc_data_phys, n)) {
-\t\tsay("usb: acm: the TX TRB did not start\n");
-\t\tg_acm_tx_busy = false;
-\t}
+		lck_mtx_lock(&acm_lock);
+		pending = g_acm_tx_head != g_acm_tx_tail;
+		lck_mtx_unlock(&acm_lock);
+		if (pending && g_remote_wakeup && !g_wakeup_pending) {
+			dwc3_remote_wakeup();
+		}
+		return;
+	}
+	if (g_acm_tx_busy) {
+		return;
+	}
+	lck_mtx_lock(&acm_lock);
+	n = acm_ring_get(g_acm_tx_ring, &g_acm_tx_head, &g_acm_tx_tail, g_msc_data, 512);
+	lck_mtx_unlock(&acm_lock);
+	if (n == 0) {
+		return;
+	}
+	g_acm_tx_busy = true;
+	if (!msc_start(3, MSC_TRB_IN, g_msc_data_phys, n)) {
+		say("usb: acm: the TX TRB did not start\n");
+		g_acm_tx_busy = false;
+	}
 }
 
 /* EP1IN complete: token, then pump any queued remainder */
 static void
 acm_ep_in_event(void)
 {
-\tsay("usb: acm: tx complete\n");
-\tg_acm_tx_busy = false;
-\tacm_tx_pump();
+	say("usb: acm: tx complete\n");
+	g_acm_tx_busy = false;
+	acm_tx_pump();
 }
 
 /* EP2OUT complete: hex token (first 16 bytes), queue for read(), re-arm */
 static void
 acm_ep_out_event(void)
 {
-\tuint32_t actual = 512 - (g_trbs[MSC_TRB_CBW].size & 0x00ffffff);
-\tuint32_t put;
+	uint32_t actual = 512 - (g_trbs[MSC_TRB_CBW].size & 0x00ffffff);
+	uint32_t put;
 
-\tsay("usb: acm: rx %u bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-\t    actual, g_acm_rx[0], g_acm_rx[1], g_acm_rx[2], g_acm_rx[3], g_acm_rx[4], g_acm_rx[5],
-\t    g_acm_rx[6], g_acm_rx[7], g_acm_rx[8], g_acm_rx[9], g_acm_rx[10], g_acm_rx[11],
-\t    g_acm_rx[12], g_acm_rx[13], g_acm_rx[14], g_acm_rx[15]);
-\tlck_mtx_lock(&acm_lock);
-\tput = acm_ring_put(g_acm_rx_ring, &g_acm_rx_head, &g_acm_rx_tail, g_acm_rx, actual);
-\tlck_mtx_unlock(&acm_lock);
-\tif (put < actual) {
-\t\tsay("usb: acm: rx ring full, %u bytes dropped\n", actual - put);
-\t}
-\twakeup(&g_acm_rx_chan);
-\tif (!msc_start(4, MSC_TRB_CBW, g_acm_rx_phys, 512)) {
-\t\tsay("usb: acm: the RX TRB did not rearm\n");
-\t}
+	say("usb: acm: rx %u bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+	    actual, g_acm_rx[0], g_acm_rx[1], g_acm_rx[2], g_acm_rx[3], g_acm_rx[4], g_acm_rx[5],
+	    g_acm_rx[6], g_acm_rx[7], g_acm_rx[8], g_acm_rx[9], g_acm_rx[10], g_acm_rx[11],
+	    g_acm_rx[12], g_acm_rx[13], g_acm_rx[14], g_acm_rx[15]);
+	lck_mtx_lock(&acm_lock);
+	put = acm_ring_put(g_acm_rx_ring, &g_acm_rx_head, &g_acm_rx_tail, g_acm_rx, actual);
+	lck_mtx_unlock(&acm_lock);
+	if (put < actual) {
+		say("usb: acm: rx ring full, %u bytes dropped\n", actual - put);
+	}
+	wakeup(&g_acm_rx_chan);
+	if (!msc_start(4, MSC_TRB_CBW, g_acm_rx_phys, 512)) {
+		say("usb: acm: the RX TRB did not rearm\n");
+	}
 }
 
 /* SerialState notification on EP3IN (dep 7): DCD|DSR while DTR asserted */
 static void
 acm_send_notify(void)
 {
-\tuint16_t bitmap = (g_acm_line_state & 1) ? 0x03 : 0x00;
+	uint16_t bitmap = (g_acm_line_state & 1) ? 0x03 : 0x00;
 
-\tif (g_acm_notify_busy) {
-\t\treturn;
-\t}
-\tg_msc_cbw[0] = 0xa1;
-\tg_msc_cbw[1] = 0x20;
-\tg_msc_cbw[2] = 0;
-\tg_msc_cbw[3] = 0;
-\tg_msc_cbw[4] = 0;
-\tg_msc_cbw[5] = 0;
-\tg_msc_cbw[6] = 8;
-\tg_msc_cbw[7] = 0;
-\tg_msc_cbw[8] = (uint8_t)bitmap;
-\tg_msc_cbw[9] = (uint8_t)(bitmap >> 8);
-\tg_acm_notify_busy = true;
-\tif (!msc_start(7, ACM_TRB_NOTIFY, g_msc_cbw_phys, 10)) {
-\t\tsay("usb: acm: the notify TRB did not start\n");
-\t\tg_acm_notify_busy = false;
-\t}
+	if (g_acm_notify_busy) {
+		return;
+	}
+	g_msc_cbw[0] = 0xa1;
+	g_msc_cbw[1] = 0x20;
+	g_msc_cbw[2] = 0;
+	g_msc_cbw[3] = 0;
+	g_msc_cbw[4] = 0;
+	g_msc_cbw[5] = 0;
+	g_msc_cbw[6] = 8;
+	g_msc_cbw[7] = 0;
+	g_msc_cbw[8] = (uint8_t)bitmap;
+	g_msc_cbw[9] = (uint8_t)(bitmap >> 8);
+	g_acm_notify_busy = true;
+	if (!msc_start(7, ACM_TRB_NOTIFY, g_msc_cbw_phys, 10)) {
+		say("usb: acm: the notify TRB did not start\n");
+		g_acm_notify_busy = false;
+	}
 }
 
 /* /dev/dwc3-acm: write() feeds EP1IN, read() drains EP2OUT (hid.c idiom) */
 static int
 acm_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
 {
-\treturn 0;
+	return 0;
 }
 
 static int
 acm_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
 {
-\treturn 0;
+	return 0;
 }
 
 static int
 acm_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 {
-\tint error = 0, moved = 0;
+	int error = 0, moved = 0;
 
-\tlck_mtx_lock(&acm_lock);
-\twhile (g_acm_rx_head == g_acm_rx_tail) {
-\t\terror = msleep(&g_acm_rx_chan, &acm_lock, PZERO | PCATCH, "dwc3-acm", NULL);
-\t\tif (error) {
-\t\t\tlck_mtx_unlock(&acm_lock);
-\t\t\treturn error;
-\t\t}
-\t}
-\twhile (g_acm_rx_head != g_acm_rx_tail && uio_resid(uio) > 0) {
-\t\tuint32_t seg = g_acm_rx_head - g_acm_rx_tail;
+	lck_mtx_lock(&acm_lock);
+	while (g_acm_rx_head == g_acm_rx_tail) {
+		error = msleep(&g_acm_rx_chan, &acm_lock, PZERO | PCATCH, "dwc3-acm", NULL);
+		if (error) {
+			lck_mtx_unlock(&acm_lock);
+			return error;
+		}
+	}
+	while (g_acm_rx_head != g_acm_rx_tail && uio_resid(uio) > 0) {
+		uint32_t seg = g_acm_rx_head - g_acm_rx_tail;
 
-\t\tif (seg > ACM_RING - (g_acm_rx_tail % ACM_RING)) {
-\t\t\tseg = ACM_RING - (g_acm_rx_tail % ACM_RING);
-\t\t}
-\t\tif ((long)uio_resid(uio) < (long)seg) {
-\t\t\tseg = (uint32_t)uio_resid(uio);
-\t\t}
-\t\terror = uiomove((caddr_t)&g_acm_rx_ring[g_acm_rx_tail % ACM_RING], (int)seg, uio);
-\t\tif (error) {
-\t\t\tbreak;
-\t\t}
-\t\tg_acm_rx_tail += seg;
-\t\tmoved += (int)seg;
-\t}
-\tlck_mtx_unlock(&acm_lock);
-\treturn moved ? 0 : error;
+		if (seg > ACM_RING - (g_acm_rx_tail % ACM_RING)) {
+			seg = ACM_RING - (g_acm_rx_tail % ACM_RING);
+		}
+		if ((long)uio_resid(uio) < (long)seg) {
+			seg = (uint32_t)uio_resid(uio);
+		}
+		error = uiomove((caddr_t)&g_acm_rx_ring[g_acm_rx_tail % ACM_RING], (int)seg, uio);
+		if (error) {
+			break;
+		}
+		g_acm_rx_tail += seg;
+		moved += (int)seg;
+	}
+	lck_mtx_unlock(&acm_lock);
+	return moved ? 0 : error;
 }
 
 static int
 acm_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 {
-\tint error = 0, moved = 0;
+	int error = 0, moved = 0;
 
-\tlck_mtx_lock(&acm_lock);
-\twhile (uio_resid(uio) > 0) {
-\t\tuint32_t free = ACM_RING - (g_acm_tx_head - g_acm_tx_tail) - 1;
-\t\tuint32_t seg;
+	lck_mtx_lock(&acm_lock);
+	while (uio_resid(uio) > 0) {
+		uint32_t free = ACM_RING - (g_acm_tx_head - g_acm_tx_tail) - 1;
+		uint32_t seg;
 
-\t\tif (free == 0) {
-\t\t\tif (moved == 0) {
-\t\t\t\terror = ENOSPC;
-\t\t\t}
-\t\t\tbreak;
-\t\t}
-\t\tseg = ACM_RING - (g_acm_tx_head % ACM_RING);
-\t\tif (seg > free) {
-\t\t\tseg = free;
-\t\t}
-\t\tif ((long)uio_resid(uio) < (long)seg) {
-\t\t\tseg = (uint32_t)uio_resid(uio);
-\t\t}
-\t\terror = uiomove((caddr_t)&g_acm_tx_ring[g_acm_tx_head % ACM_RING], (int)seg, uio);
-\t\tif (error) {
-\t\t\tbreak;
-\t\t}
-\t\tg_acm_tx_head += seg;
-\t\tmoved += (int)seg;
-\t}
-\tlck_mtx_unlock(&acm_lock);
-\treturn moved ? 0 : error;
+		if (free == 0) {
+			if (moved == 0) {
+				error = ENOSPC;
+			}
+			break;
+		}
+		seg = ACM_RING - (g_acm_tx_head % ACM_RING);
+		if (seg > free) {
+			seg = free;
+		}
+		if ((long)uio_resid(uio) < (long)seg) {
+			seg = (uint32_t)uio_resid(uio);
+		}
+		error = uiomove((caddr_t)&g_acm_tx_ring[g_acm_tx_head % ACM_RING], (int)seg, uio);
+		if (error) {
+			break;
+		}
+		g_acm_tx_head += seg;
+		moved += (int)seg;
+	}
+	lck_mtx_unlock(&acm_lock);
+	return moved ? 0 : error;
 }
 
 static const struct cdevsw acm_cdevsw = {
-\t.d_open = acm_open, .d_close = acm_close, .d_read = acm_read, .d_write = acm_write,
-\t.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
-\t.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+	.d_open = acm_open, .d_close = acm_close, .d_read = acm_read, .d_write = acm_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
 
 static void
 acm_devfs_init(void)
 {
-\tint major = cdevsw_add(-1, &acm_cdevsw);
+	int major = cdevsw_add(-1, &acm_cdevsw);
 
-\tif (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, 501, 501, 0600, "dwc3-acm") == NULL) {
-\t\tsay("usb: acm: cannot create /dev/dwc3-acm\n");
-\t}
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, 501, 501, 0600, "dwc3-acm") == NULL) {
+		say("usb: acm: cannot create /dev/dwc3-acm\n");
+	}
 }
 
 /*
@@ -1239,29 +1239,29 @@ acm_devfs_init(void)
 static void
 dwc3_acm_enable(void)
 {
-\tuint32_t mps = dwc3_speed() >= 4 ? 1024 : 512;
+	uint32_t mps = dwc3_speed() >= 4 ? 1024 : 512;
 
-\tif (!dep_cmd(3, DWC3_DEPCMD_SETEPCONFIG, (2u << 1) | (mps << 3) | (1u << 17),
-\t    (1u << 9) | (1u << 10) | (3u << 25), 0) ||
-\t    !dep_cmd(3, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
-\t    !dep_cmd(4, DWC3_DEPCMD_SETEPCONFIG, (2u << 1) | (mps << 3),
-\t    (1u << 9) | (1u << 10) | (4u << 25), 0) ||
-\t    !dep_cmd(4, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
-\t    !dep_cmd(7, DWC3_DEPCMD_SETEPCONFIG, (3u << 1) | (10u << 3) | (3u << 17),
-\t    (1u << 9) | (1u << 10) | (7u << 25), 0) ||
-\t    !dep_cmd(7, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
-\t\tsay("usb: acm: the endpoints did not configure\n");
-\t\treturn;
-\t}
-\twr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) | 0x98u);
-\tg_acm_on = true;
-\tg_acm_tx_busy = false;
-\tg_acm_notify_busy = false;
-\tsay("usb: acm: EP1IN/EP2OUT bulk + EP3IN notify enabled (MPS %u, %s); writes via /dev/dwc3-acm\n",
-\t    mps, dwc3_speed() >= 4 ? "super-speed" : "high/full-speed");
-\tif (!msc_start(4, MSC_TRB_CBW, g_acm_rx_phys, 512)) {
-\t\tsay("usb: acm: the RX TRB did not start\n");
-\t}
+	if (!dep_cmd(3, DWC3_DEPCMD_SETEPCONFIG, (2u << 1) | (mps << 3) | (1u << 17),
+	    (1u << 9) | (1u << 10) | (3u << 25), 0) ||
+	    !dep_cmd(3, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+	    !dep_cmd(4, DWC3_DEPCMD_SETEPCONFIG, (2u << 1) | (mps << 3),
+	    (1u << 9) | (1u << 10) | (4u << 25), 0) ||
+	    !dep_cmd(4, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+	    !dep_cmd(7, DWC3_DEPCMD_SETEPCONFIG, (3u << 1) | (10u << 3) | (3u << 17),
+	    (1u << 9) | (1u << 10) | (7u << 25), 0) ||
+	    !dep_cmd(7, DWC3_DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
+		say("usb: acm: the endpoints did not configure\n");
+		return;
+	}
+	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) | 0x98u);
+	g_acm_on = true;
+	g_acm_tx_busy = false;
+	g_acm_notify_busy = false;
+	say("usb: acm: EP1IN/EP2OUT bulk + EP3IN notify enabled (MPS %u, %s); writes via /dev/dwc3-acm\n",
+	    mps, dwc3_speed() >= 4 ? "super-speed" : "high/full-speed");
+	if (!msc_start(4, MSC_TRB_CBW, g_acm_rx_phys, 512)) {
+		say("usb: acm: the RX TRB did not start\n");
+	}
 }
 
 /* the bulk pair off: their DALEPENA bits (dep 3, 4 and ACM notify 7) cleared */
