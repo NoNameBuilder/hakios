@@ -978,6 +978,8 @@ struct htc_ctx {
 	bool dhcp_active, ifnet_attached;	/* client running / en0 link attached */
 	bool deauth_seen, reconnecting;		/* poll-thread reconnect state */
 	unsigned deauth_reason;
+	bool renew_pending;			/* a T1 REQUEST is outstanding */
+	uint64_t bound_ms, renew_sent_ms;	/* lease clock (wifi_now_ms) */
 };
 static struct htc_ctx htc_ctx;
 static uint8_t htc_seq[9];	/* per-endpoint HTC seq_no (ath10k_htc_prepare_tx_skb) */
@@ -1221,6 +1223,7 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 				htc_ctx.deauth_reason = reason;
 				htc_ctx.deauth_seen = true;
 				htc_ctx.dhcp_bound = false;
+				htc_ctx.renew_pending = false;
 				htc_ctx.keys_installed = false;
 				htc_ctx.stage = WIFI_STAGE_SCANNED;
 				say(subtype == 12 ? "wifi: deauth reason %u\n" :
@@ -1891,6 +1894,16 @@ dhcp_cksum(const uint8_t *data, unsigned length)
 	return (uint16_t)~sum;
 }
 
+/* Lease clock in ms (mach_absolute_time, the battery.c/bt_host.c idiom). */
+static uint64_t
+wifi_now_ms(void)
+{
+	uint64_t ns;
+
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / 1000000;
+}
+
 /* DHCP reply parse (RFC 2131): ip points at an IPv4 packet, len its bytes
  * on the wire. Only UDP dst 68, BOOTREPLY, our xid and our chaddr pass;
  * options 53/54/51/1/3/6 are read. OFFER latches the offered yiaddr/server/
@@ -1993,12 +2006,19 @@ dhcp_parse(const uint8_t *ip, unsigned len)
 		htc_ctx.dhcp_lease_s = lease;
 		htc_ctx.dhcp_bound = true;
 		htc_ctx.dhcp_ack_seen = true;
-		say("wifi: dhcp bound %u.%u.%u.%u/%u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u lease %u\n",
-		    htc_ctx.dhcp_ip[0], htc_ctx.dhcp_ip[1], htc_ctx.dhcp_ip[2], htc_ctx.dhcp_ip[3],
-		    htc_ctx.dhcp_mask[0], htc_ctx.dhcp_mask[1], htc_ctx.dhcp_mask[2], htc_ctx.dhcp_mask[3],
-		    htc_ctx.dhcp_gw[0], htc_ctx.dhcp_gw[1], htc_ctx.dhcp_gw[2], htc_ctx.dhcp_gw[3],
-		    htc_ctx.dhcp_dns[0], htc_ctx.dhcp_dns[1], htc_ctx.dhcp_dns[2], htc_ctx.dhcp_dns[3],
-		    lease);
+		htc_ctx.bound_ms = wifi_now_ms();
+		if (htc_ctx.renew_pending) {
+			htc_ctx.renew_pending = false;
+			htc_ctx.dhcp_active = false;
+			say("wifi: dhcp renew %u\n", lease);
+		} else {
+			say("wifi: dhcp bound %u.%u.%u.%u/%u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u lease %u\n",
+			    htc_ctx.dhcp_ip[0], htc_ctx.dhcp_ip[1], htc_ctx.dhcp_ip[2], htc_ctx.dhcp_ip[3],
+			    htc_ctx.dhcp_mask[0], htc_ctx.dhcp_mask[1], htc_ctx.dhcp_mask[2], htc_ctx.dhcp_mask[3],
+			    htc_ctx.dhcp_gw[0], htc_ctx.dhcp_gw[1], htc_ctx.dhcp_gw[2], htc_ctx.dhcp_gw[3],
+			    htc_ctx.dhcp_dns[0], htc_ctx.dhcp_dns[1], htc_ctx.dhcp_dns[2], htc_ctx.dhcp_dns[3],
+			    lease);
+		}
 	} else if (mtype == 6) {	/* NAK */
 		htc_ctx.dhcp_nak_seen = true;
 		say("wifi: dhcp nak\n");
@@ -2205,9 +2225,10 @@ htt_eapol_tx(const uint8_t *eapol, unsigned len, unsigned *idx_out)
  * per phase, 3 NAK restarts -- then soft fail: the association and keys
  * stay up, only the lease is missing. STOP at bound: no userland
  * interface/route (next scope reads the dhcp_* globals). ponytail: no
- * renew/rebind timers, no decline/release, one lease per on(). */
+ * decline/release; renewal at T1 lives in wifi_lease_tick (poll
+ * thread), expiry falls back to these DISCOVER rounds. */
 static const char *
-dhcp_send(unsigned mtype)
+dhcp_send(unsigned mtype, bool renew)
 {
 	uint8_t *f = htc_ctx.dhcp_pkt;
 	uint8_t *ip = f + 14, *udp = ip + 20, *bp = udp + 8, *opt;
@@ -2221,8 +2242,12 @@ dhcp_send(unsigned mtype)
 	dhcp_putbe16(ip + 4, dhcp_be16(htc_ctx.dhcp_xid + 2));
 	ip[8] = 64;				/* ttl */
 	ip[9] = 17;				/* UDP */
-	memset(ip + 12, 0, 4);			/* src 0.0.0.0 */
-	memset(ip + 16, 0xff, 4);		/* dst 255.255.255.255 */
+	memset(ip + 12, 0, 4);			/* src 0.0.0.0 (renew: our lease) */
+	memset(ip + 16, 0xff, 4);		/* dst broadcast (renew: the server) */
+	if (renew) {
+		memcpy(ip + 12, htc_ctx.dhcp_ip, 4);
+		memcpy(ip + 16, htc_ctx.dhcp_srv, 4);
+	}
 	dhcp_putbe16(udp, 68);			/* sport */
 	dhcp_putbe16(udp + 2, 67);		/* dport */
 	/* UDP checksum zero: legal for IPv4 */
@@ -2232,14 +2257,17 @@ dhcp_send(unsigned mtype)
 	memcpy(bp + 4, htc_ctx.dhcp_xid, 4);
 	dhcp_putbe16(bp + 10, 0x8000);		/* flags: broadcast reply */
 	memcpy(bp + 28, htc_ctx.mac, 6);	/* chaddr */
+	if (renew) {
+		memcpy(bp + 12, htc_ctx.dhcp_ip, 4);	/* ciaddr: the lease renewed */
+	}
 	bp[236] = 0x63; bp[237] = 0x82; bp[238] = 0x53; bp[239] = 0x63;
 	opt = bp + 240;
 	*opt++ = 53; *opt++ = 1; *opt++ = (uint8_t)mtype;
 	if (mtype == 3) {			/* REQUEST: the offered address + server */
 		*opt++ = 50; *opt++ = 4;
-		memcpy(opt, htc_ctx.dhcp_offer_ip, 4); opt += 4;
+		memcpy(opt, renew ? htc_ctx.dhcp_ip : htc_ctx.dhcp_offer_ip, 4); opt += 4;
 		*opt++ = 54; *opt++ = 4;
-		memcpy(opt, htc_ctx.dhcp_offer_srv, 4); opt += 4;
+		memcpy(opt, renew ? htc_ctx.dhcp_srv : htc_ctx.dhcp_offer_srv, 4); opt += 4;
 	}
 	*opt++ = 55; *opt++ = 3; *opt++ = 1; *opt++ = 3; *opt++ = 6;
 	*opt++ = 255;
@@ -2263,7 +2291,7 @@ dhcp_client(void)
 		    htc_ctx.dhcp_xid[2] == 0 && htc_ctx.dhcp_xid[3] == 0);
 		htc_ctx.dhcp_offer_seen = htc_ctx.dhcp_ack_seen = htc_ctx.dhcp_nak_seen = false;
 		for (tries = 0; tries < 3 && !htc_ctx.dhcp_offer_seen && !htc_ctx.dhcp_nak_seen; tries++) {
-			if (dhcp_send(1) != NULL) {
+			if (dhcp_send(1, false) != NULL) {
 				say("wifi: dhcp fail\n");
 				htc_ctx.dhcp_active = false;
 				return;
@@ -2282,7 +2310,7 @@ dhcp_client(void)
 		}
 		htc_ctx.dhcp_offer_seen = htc_ctx.dhcp_ack_seen = htc_ctx.dhcp_nak_seen = false;
 		for (tries = 0; tries < 3 && !htc_ctx.dhcp_ack_seen && !htc_ctx.dhcp_nak_seen; tries++) {
-			if (dhcp_send(3) != NULL) {
+			if (dhcp_send(3, false) != NULL) {
 				say("wifi: dhcp fail\n");
 				htc_ctx.dhcp_active = false;
 				return;
@@ -2452,6 +2480,69 @@ static const char *htt_auth(void);
 static const char *htt_assoc_req(void);
 static void wmi_vdev_delete(void);
 
+/* Lease renewal at T1 (0.5x lease, RFC 2131): unicast REQUEST to the
+ * server (IP dst + option 54; the ethernet dst stays broadcast -- the
+ * server's MAC is unknown without ARP, and flooded delivery reaches it).
+ * ACK extends via dhcp_parse's renew token; NAK or expiry at the full
+ * lease falls back to dhcp_client's bounded DISCOVER rounds. Retransmit
+ * every 5 s while pending. Poll-thread only, like the reconnect. */
+static void
+wifi_renew_send(uint64_t now)
+{
+	const char *problem;
+
+	do {
+		read_random(htc_ctx.dhcp_xid, 4);
+	} while (htc_ctx.dhcp_xid[0] == 0 && htc_ctx.dhcp_xid[1] == 0 &&
+	    htc_ctx.dhcp_xid[2] == 0 && htc_ctx.dhcp_xid[3] == 0);
+	htc_ctx.dhcp_active = true;
+	htc_ctx.renew_pending = true;
+	htc_ctx.renew_sent_ms = now;
+	htc_ctx.dhcp_ack_seen = htc_ctx.dhcp_nak_seen = false;
+	problem = dhcp_send(3, true);
+	if (problem != NULL) {
+		say("wifi: dhcp renew failed: %s\n", problem);
+		htc_ctx.dhcp_active = false;
+		htc_ctx.renew_pending = false;
+		return;
+	}
+	say("wifi: dhcp renew-request srv %u.%u.%u.%u\n", htc_ctx.dhcp_srv[0],
+	    htc_ctx.dhcp_srv[1], htc_ctx.dhcp_srv[2], htc_ctx.dhcp_srv[3]);
+}
+
+static void
+wifi_lease_tick(void)
+{
+	uint64_t now = wifi_now_ms(), lease_ms = (uint64_t)htc_ctx.dhcp_lease_s * 1000;
+
+	if (lease_ms == 0) {
+		return;
+	}
+	if (htc_ctx.renew_pending && htc_ctx.dhcp_nak_seen) {
+		say("wifi: dhcp renew nak, rediscover\n");
+		htc_ctx.renew_pending = false;
+		htc_ctx.dhcp_bound = false;
+		dhcp_client();
+		return;
+	}
+	if (now >= htc_ctx.bound_ms + lease_ms) {
+		say("wifi: dhcp lease expired\n");
+		htc_ctx.renew_pending = false;
+		htc_ctx.dhcp_bound = false;
+		dhcp_client();
+		return;
+	}
+	if (htc_ctx.renew_pending) {
+		if (now - htc_ctx.renew_sent_ms >= 5000) {
+			wifi_renew_send(now);
+		}
+		return;
+	}
+	if (now >= htc_ctx.bound_ms + lease_ms / 2) {
+		wifi_renew_send(now);
+	}
+}
+
 /* Reconnect after deauth/disassoc, on net.c's poll thread (CE1's owner
  * post-attach, so no second drainer races it; the en0 link is down, so
  * net_output refuses TX meanwhile). Rounds bounded as mlme:
@@ -2529,6 +2620,8 @@ wifi_if_poll(void)
 	ce1_drain();	/* the interface thread is CE1's owner from here on */
 	if (htc_ctx.deauth_seen && htc_ctx.ifnet_attached && !htc_ctx.reconnecting) {
 		wifi_reconnect();
+	} else if (htc_ctx.dhcp_bound && htc_ctx.ifnet_attached) {
+		wifi_lease_tick();
 	}
 	return htc_ctx.if_rx - before;
 }
