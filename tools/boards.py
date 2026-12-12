@@ -178,7 +178,7 @@ BOARD_SCHEMA = {
             'speeds_khz': ([int], True), 'speed_levels': ([int], True), 'default_speed': (int, True),
             'alt_model': (str, False), 'alt_bins': ([int], False)},
     'mic': {'codec_reset': (int, False), 'codec_lpi_reset': (int, False), 'tx_slave_id': (int, False),
-            'micbias_mv': (int, False)},
+            'micbias_mv': ([int], False)},
     'camera': {'pmic_pins': ([int], True), 'pmic_reset': (int, True), 'sensors': ([CAMERA_SENSOR], True), 'test_sensor': (str, False),
                'darwin_sensor': (str, False), 'darwin_front': (str, False)},
     'screen': {'statusbar_leading_shift': (int, True), 'flip_region': (int, False)},
@@ -906,6 +906,9 @@ def load(problems=None):
             problems.add(f'{rel} [mic]', 'codec_reset is a pin of the SoC, 0 to 255')
         if 'mic' in data and 'codec_lpi_reset' in data['mic'] and not 0 <= data['mic']['codec_lpi_reset'] <= 31:
             problems.add(f'{rel} [mic]', 'codec_lpi_reset is a pin of the LPASS, 0 to 31')
+        if 'mic' in data and 'micbias_mv' in data['mic'] and (len(data['mic']['micbias_mv']) != 3 or
+                any(not 1000 < mv <= 4150 for mv in data['mic']['micbias_mv'])):
+            problems.add(f'{rel} [mic]', 'micbias_mv are the three mic-bias rail voltages in millivolts (micbias1, 2, 3), each over 1000 and at most 4150 (the (mv - 1000) / 50 field is six bits)')
         radio = data.get('wifi')
         if radio is not None:
             if radio['radio_model'] not in (0, 1, 2):
@@ -1215,7 +1218,9 @@ def table_text(socs, boards):
                        f'.axis = {{ {", ".join(map(str, axis))} }}, .sign = {{ {", ".join(map(str, sign))} }} }},')
         if board.get('mic'):
             mic = board['mic']
-            extra = ''.join(f', .{key} = {mic[key]:#x}' for key in ('codec_lpi_reset', 'tx_slave_id', 'micbias_mv') if key in mic)
+            extra = ''.join(f', .{key} = {mic[key]:#x}' for key in ('codec_lpi_reset', 'tx_slave_id') if key in mic)
+            if 'micbias_mv' in mic:
+                extra += f", .micbias_mv = {{ {', '.join(str(mv) for mv in mic['micbias_mv'])} }}"
             out.append(f'\t\t.mic = {{ .wired = 1, .codec_reset = {mic.get("codec_reset", 0)}{extra} }},')
         own = board.get('storage')
         if own:
