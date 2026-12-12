@@ -26,5 +26,10 @@ uint32_t hakios_emmc_sector_count(void);
  * which LBAs may be written is the caller's policy -- probes never
  * call it, and it is NOT wired to the dwc3 MSC gadget either. */
 int hakios_emmc_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf);
+/* the eMMC read side, same 0/-1 contract and emmc>=6 arming: CMD17 per
+ * sector at the timing the arming identification left. Never powers the
+ * card on itself; no probe path calls it (the emmc=3 GPT say stays on the
+ * probe-local reader). NOT wired to the dwc3 MSC gadget either. */
+int hakios_emmc_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf);
 
 #endif /* HAKIOS_SDHCI_H */

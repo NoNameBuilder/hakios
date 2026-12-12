@@ -824,7 +824,7 @@ static struct {
 	bool ready;
 } sd_state;
 
-/* the eMMC write API's gate, left behind only by an emmc>=6
+/* the eMMC read/write APIs' gate, left behind only by an emmc>=6
  * identification (the probe paths at =1..5 power the card off as
  * before and arm nothing): the mapped SDCC1 host and its addressing,
  * held ready at whatever timing that identification ended at
@@ -996,6 +996,60 @@ hakios_emmc_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf)
 			emmc_state.ready = false;
 			return -1;
 		}
+	}
+	return 0;
+}
+
+/* read count eMMC sectors from lba into buf, CMD17 per sector (no CMD18,
+ * as the SD side loops CMD17; the probe's emmc_sector_read() is the same
+ * sdhc_read_sector() call, minus this API's bounds and arming). The write
+ * API's contract mirrored: 0 on success, -1 said and refused for no armed
+ * card / bad argument / past-end (against hakios_emmc_sector_count()) /
+ * unnameable lba (card left powered on refusals; halted, powered off and
+ * closed on hardware failure). Armed only by an emmc>=6 identification,
+ * which left the card powered: this API never powers the card on itself.
+ * Success is silent like the write API's, save one first-success token. */
+int
+hakios_emmc_read_sectors(uint64_t lba, uint32_t count, uint8_t *buf)
+{
+	static bool emmc_read_said;
+	uint32_t sectors = hakios_emmc_sector_count();
+
+	if (!emmc_state.ready) {
+		say("emmc: read refused: no card identified (emmc>=6 first, read API armed)\n");
+		return -1;
+	}
+	if (buf == NULL || count == 0) {
+		say("emmc: read refused: bad argument (buf %p, count %u)\n", buf, count);
+		return -1;
+	}
+	if (sectors != 0 &&
+	    (lba >= sectors || (uint64_t)count > sectors - lba)) {
+		say("emmc: read refused: lba %llu count %u past card end (%u sectors)\n",
+		    lba, count, sectors);
+		return -1;
+	}
+	if (emmc_state.sector_mode ? (lba + count - 1 > 0xffffffffull) :
+	    (lba + count - 1 > 0xffffffffull / SD_BLOCK_LEN)) {
+		say("emmc: read refused: lba %llu count %u unnameable in a CMD17 argument\n",
+		    lba, count);
+		return -1;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		if (!sdhc_read_sector(emmc_state.sdhc, lba + i,
+				      emmc_state.sector_mode,
+				      buf + (uint64_t)i * SD_BLOCK_LEN)) {
+			say("emmc: halt: read sector %llu failed (INT_STATUS %#x): "
+			    "card power off, read API closed\n",
+			    lba + i, rd(emmc_state.sdhc + SDHCI_INT_STATUS));
+			sdhc_power(emmc_state.sdhc, false);
+			emmc_state.ready = false;
+			return -1;
+		}
+	}
+	if (!emmc_read_said) {
+		emmc_read_said = true;
+		say("emmc: read api lba %llu count %u ok\n", lba, count);
 	}
 	return 0;
 }
