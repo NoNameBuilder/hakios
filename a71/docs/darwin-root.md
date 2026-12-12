@@ -416,6 +416,34 @@ First device boot with `root_apfs=`: expect `[ ok ] init: mount_apfs masked`; a 
 there means the file bind did not take (see `bindfs … on …` line above it) and the old
 stall behaviour is unchanged.
 
+## 7. Next device visit checklist (syncsweep round)
+
+- **Tree sync (host, before packing anything):** still blocked by foreign uncommitted
+  work in both trees -- devices: `a71/board.dts`, `a71/soc.dtsi`,
+  `drivers/board/board.h`, `tools/boards.py`; hakios: `drivers/board/board.h`,
+  `tools/boards.py`, `drivers/board/dwc3.c` among others. Once those land or are
+  stashed by their owner: add `ce-irqs = <415 416>;` to the a71 `wifi { }` in this
+  tree's `a71/board.dts` (CE1=SPI 415, CE2=SPI 416, level-triggered; schema already
+  landed hakios-side, emits `{0,0}` until the value exists), run
+  `tools/device.py update a71` from the hakios tree, `boards.py check` in both trees,
+  and commit the arch-copy delta only.
+- **WiFi CE irqs runtime expectation:** with the value above, first boot should show
+  the CE handlers attached (`gic_v3_spi_attach(intid=32+SPI, edge=false)`) instead of
+  polling-only (`ce_irqs = {0,0}`); until the sync lands, expect polling -- working,
+  just no wake-on-CE-interrupt.
+- **MSC backing pick:** USB MSC today is backed by the microSD card only
+  (`hakios_sdhci_read_sectors`, `dwc3.c` seam). eMMC-as-MSC remains a design, not
+  landed: no persistent eMMC read API exists (probe-local reader only; card left
+  powered only at `emmc=6`), and `dwc3.c` was foreign-dirty at audit time. If wanted:
+  gate with a new boot arg beside `usb=` (nearest idiom `PE_parse_boot_argn("usb",…)`,
+  `dwc3.c`), read-only first (WRITE(10) refused with sense), capacity from
+  `hakios_emmc_sector_count()`. Decide on the visit; default stays microSD.
+- **cmd-db harvest (still owed):** read the 8-byte locator at `0x0c3f000c` (le32 base,
+  le32 size; accept only if bytes `db 30 03 0c` verify at base+4) and dump the blob --
+  `soc.dtsi` still carries `cmd-db = <0>` with the TODO, and the fallback table has no
+  pm6150l LDO6 entry, which is what still blocks SD CMD11 voltage switching
+  (`sdmmc=7` stays a said refusal until the L6 slot address is sourced).
+
 ## Why not the microSD slot
 
 The slot is slower than the phone's UFS, and the user asked not to use it. The root must come from
