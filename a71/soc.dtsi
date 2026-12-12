@@ -202,6 +202,21 @@
 		tsens = <0x0c263000 0x0c265000>; // the TSENS controllers (at most eight), reg "tsens_tm_physical"
 	};
 
+	// The NFC controller (an NXP PN547 part): SE2's I2C pins gpio34/35 (qupv3_se2_i2c_active:
+	// qup02 in stock; board/nfc.c borrows them by hand) and its control pins, all from
+	// the stock overlay nodes nq@28 (0x28) and pn547@2B (0x2b), same pins both. No supply named.
+	nfc {
+		scl = <35>;                   // qupv3_se2_i2c_active (gpio34 SDA, gpio35 SCL -- same order as touch-i2c)
+		sda = <34>;
+		irq = <37>;                   // nq-irq / pn547,irq-gpio / interrupts
+		ven = <12>;                   // nq-ven / pn547,ven-gpio: the power enable
+		firm = <36>;                  // nq-firm / pn547,firm-gpio
+		clkreq = <31>;                // nq-clkreq / pn547,clk_req-gpio
+		esepwr = <94>;                // nq-esepwr / pn547,pwr_req
+		pvdd = <65>;                  // pn547,pvdd-gpio (the nq node names none)
+		address = <0x28>;             // nq@28's reg; the pn547 node's is 0x2b (board/nfc.c tries both)
+	};
+
 	// What the loader (arch/arm64/boot/) tells the kernel of the machine, for boards with a loader { } section.
 	platform {
 		io-base = <0x00400000>;         // one window over the SoC's peripherals
