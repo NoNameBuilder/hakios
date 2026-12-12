@@ -28,6 +28,7 @@ needs its feature in the board's `features`.
 | `iokit/Kernel/GenericARMPE.cpp` | The platform expert: CPUs, the time of day. | any |
 | `bsd/dev/board/board.c` | Which board this is; `hw.board.*`. | data |
 | `bsd/dev/board/drivers.c` | The list every driver below is started from, in order. | any |
+| `bsd/dev/board/dwc3.c` | The USB DWC3 controller as a polled gadget: probe (usb=1), EP0-only (2), CDC-ACM (3), HID keyboard (4), MSC+ACM+HID composite (5), UAC1 out (6), composite+audio (7), UAC1 duplex (8), CDC-ECM network as en2 (9) (`usb=` registry: boot-args.md); VID/PID are placeholders (0x0000/0x0001 -- no VID assigned to this project). | part; the controller's registers and clocks are data (`usb { }`); the endpoint layout is this driver's |
 
 ## Stand-ins for Apple's closed kernel extensions
 
