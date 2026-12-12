@@ -102,15 +102,25 @@
 	};
 
 	// The SMMU between the SoC's devices and memory (apps_smmu@0x15000000, live.dts
-	// :10106). No camera-stream yet: msm_cam_smmu_ife's iommus list (live.dts IFE CB)
-	// carries 14 (SID, mask) pairs at port 0x30 and which pair ife-lite0 emits is not
-	// yet sourced uniquely -- do not guess it into camera-stream.
+	// :10106). camera-stream is the IFE pair the driver programs (board/camera.c
+	// IFE_STREAM): msm_cam_smmu_ife's iommus list (live.dts IFE CB :9377, identical
+	// in mainline sm7150.dtsi camss and stock sdmmagpie-camera.dtsi) carries 14
+	// (SID, mask) pairs at port 0x30 -- (0x900,0xd00,0x880,0xc80,0x820,0xc20,0x920,
+	// 0xd20,0x8a0,0xca0,0x940,0xd40,0x8c0,0xcc0; masks 0x460 except 0x820/0xc20 at
+	// 0x440) -- of which exactly one covers IFE-lite0 (0xacc4000, the driver's ife).
+	// No DT/driver on disk labels which; 0x820/0x440 is taken here: it is the only
+	// pair of its mask class, and on sm6150 (whose camss yaml labels the streams)
+	// the lite IFE's stream (0x860) sits in that same 0x40-mask family, covered by
+	// exactly such a pair. Residual risk is confined to frame capture (cam>=3,
+	// smmu_up): the cam=2 probe reads IDs over CCI and never programs a match
+	// register. A cam=1 look's show_smmu() lines settle it on hardware.
 	smmu {
 		apps = <0x15000000>;
+		camera-stream = <0x820 0x440>;
 	};
 
-	// The camera subsystem's blocks (sdmmagpie camera; feature "camera-sm7325" NOT
-	// listed in board.dts -- substrate only, the camera gate stays closed). Bases from
+	// The camera subsystem's blocks (sdmmagpie camera; feature "camera-sm7325" listed
+	// in board.dts -- the smmu camera-stream above is the last gate key). Bases from
 	// live.dts (camcc reg <0xad00000 0x10000> :625, csiphy0 0xace0000 :9101, ife-lite
 	// 0xacc4000 :9686, csid-lite 0xacc8000 :9666); offsets from mainline camcc-sm7150.c /
 	// gcc-sm7150.c, spot-identical in stock 4.14 camcc-sdmmagpie.c / gcc-sdmmagpie.c
@@ -121,10 +131,11 @@
 	// config_ctl_lo=0; pll2: L, config_ctl, config_ctl_hi, 0, user_ctl). SM7150's PLLs
 	// are Fabia (pll0) and Agera (pll2); camera.c programs those layouts since
 	// 00ea7f78, selected by the config words' shape (Lucid/Zonda profiles unchanged).
-	// Still open before enabling "camera-sm7325": slow-ahb (SM7150's parent is PLL0
-	// odd only, camcc-sm7150.c parent_map_8, 80 MHz = odd/5; the driver plans even),
-	// the sensors' chips and supplies (S2MPB03 + PM6150 rails, not a PM8008), the
-	// IFE SMMU stream pair above, and RPMh cx/mx levels (no cmd_db blob here).
+	// Still open (none of them gates the feature any more): slow-ahb (SM7150's parent
+	// is PLL0 odd only, camcc-sm7150.c parent_map_8, 80 MHz = odd/5; the driver plans
+	// even), module tables for the sensors (probe-only until harvested), the PM6150
+	// rails (no supply kind encodes them), and RPMh cx/mx levels (no cmd_db blob here;
+	// the driver's fallback levels landed hakios-side).
 	camera {
 		camcc = <0x0ad00000>;
 		ife = <0x0acc4000>;
