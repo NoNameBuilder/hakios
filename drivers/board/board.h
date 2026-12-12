@@ -440,6 +440,7 @@ struct hakios_board {
 		int16_t pin[3];                 /* the radio's enable, Bluetooth's reset and its sw-ctrl; -1: not said */
 		char supply[4][8];              /* RPMh's names of the radio's vdd-cx-mx, 1.8 V, 1.3 V and 3.3ch0 (model 2 only); "": not said */
 		const char *board_data, *regdb; /* the radio's board data and regulatory database, in fw-wifi/ */
+		const char *ssid, *psk;       /* optional (model 2): the WPA2-PSK network to join, ssid and passphrase in plaintext in the board file; "": open only */
 	} wifi;
 
 	/* the display panel (board: panel { }), for the feature "panel-s6e3fa9": its supplies by their RPMh

@@ -34,6 +34,7 @@
 #include <libkern/libkern.h>
 #include <sys/board/input.h>
 #include <sys/board/qmi.h>
+#include <sys/random.h>
 
 #include "board.h"
 #include "regulator.h"
@@ -851,6 +852,62 @@ get32(const uint8_t *p)
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static uint64_t
+le64(const uint8_t *p)
+{
+	return (uint64_t)get32(p) | ((uint64_t)get32(p + 4) << 32);
+}
+
+/* WPA2 arithmetic (kernel/lx/src/lx_wpa.c, linked in ath11k.o when the kernel
+ * has it: weak stubs here answer refusal when it does not, board/lx.c's
+ * pattern copy). Struct verbatim from lx_wpa.h -- the header is not in the
+ * kernel tree's include path beside this file. ponytail: local copy, resync
+ * if lx_wpa.h changes layout. */
+struct lx_wpa {
+	unsigned char pmk[32];
+	unsigned char own[6], peer[6];
+	unsigned char own_nonce[32];
+	const unsigned char *rsn;
+	unsigned rsn_length;
+	unsigned group_cipher;
+	const unsigned char *target_rsn;
+	unsigned target_rsn_length;
+	unsigned char peer_nonce[32];
+	unsigned char kck[16], kek[16];
+	unsigned char replay[8];
+	int answered;
+	int have_keys, replay_known;
+	unsigned char pairwise[16];
+	unsigned char group[32];
+	unsigned group_length, group_index;
+	unsigned char group_counter[8];
+};
+
+__attribute__((weak)) void
+lx_wpa_pmk(const unsigned char *passphrase, unsigned passphrase_length,
+    const unsigned char *name, unsigned name_length, unsigned char pmk[32])
+{
+	(void)passphrase; (void)passphrase_length; (void)name; (void)name_length; (void)pmk;
+}
+
+__attribute__((weak)) int
+lx_wpa_message(struct lx_wpa *wpa, const unsigned char *message, unsigned length,
+    unsigned char *reply, unsigned *reply_length, const char **why)
+{
+	(void)wpa; (void)message; (void)length; (void)reply; (void)reply_length;
+	if (why != NULL) {
+		*why = "the WPA arithmetic is not linked in";
+	}
+	return -1;
+}
+
+#define LX_WPA_REPLY_MOST	256
+#define LX_WPA_ANSWER	1
+#define LX_WPA_KEYS	2
+#define LX_WPA_GROUP	3
+#define LX_WPA_AGAIN	4
+#define LX_WPA_REFUSED	-2
+
 #define WMI_MAX_REQS	16	/* WMI_MAX_MEM_REQS (wmi.h) */
 
 struct htc_ctx {
@@ -883,6 +940,16 @@ struct htc_ctx {
 	unsigned auth_status, assoc_status, assoc_aid, assoc_capab;
 	uint8_t assoc_rates[24];	/* assoc-resp supp+ext rates, verbatim */
 	unsigned assoc_rates_len;
+	/* WPA2-PSK (board wifi.ssid/psk, both or neither) + data-plane proof */
+	bool wpa_mode;
+	const char *want_ssid, *want_psk;	/* board strings, plaintext there */
+	uint8_t ap_rsn[64];			/* chosen AP's RSN IE, id+len+body */
+	unsigned ap_rsn_len, ap_group_cipher;
+	unsigned htt_sec_ind, rx_data, eapol_rx;
+	bool eapol_have, sec_ind_seen, keys_installed;
+	uint8_t eapol_buf[512], own_rsn[22];
+	unsigned eapol_len;
+	struct lx_wpa wpa;
 };
 static struct htc_ctx htc_ctx;
 static uint8_t htc_seq[9];	/* per-endpoint HTC seq_no (ath10k_htc_prepare_tx_skb) */
@@ -1039,7 +1106,9 @@ wmi_parse_ready(const uint8_t *p, unsigned len)
  * snr, rate, phy_mode, buf_len, status, rssi[4]) + tag17 frame. During a
  * scan the firmware delivers beacon/probe-resp frames here (there is no
  * scan-result WMI event in TLV; mac80211 gets them as mgmt rx too). Keep
- * the strongest open AP (privacy bit 0x10 clear, named SSID) for the join:
+ * the strongest joinable AP for the join: open mode (no board ssid/psk)
+ * the strongest open AP (privacy bit 0x10 clear, named SSID); WPA mode the
+ * strongest protected AP whose SSID matches the board's, its RSN IE kept.
  * bssid + ssid + freq + rssi[0] + supported/ext rates IEs copied verbatim
  * for the assoc request. Prints capped at 8 (ponytail: no AP table). */
 static void
@@ -1072,8 +1141,8 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 		unsigned subtype = (fc >> 4) & 0xf;
 		unsigned freq = get32(hdr);
 		int32_t rssi = (int32_t)get32(hdr + 24);
-		uint8_t ssid[32], supp[8], ext[16];
-		unsigned ssid_len = 0, supp_len = 0, ext_len = 0, i, io;
+		uint8_t ssid[32], supp[8], ext[16], rsn[64];
+		unsigned ssid_len = 0, supp_len = 0, ext_len = 0, rsn_len = 0, i, io;
 		bool privacy;
 
 		if (((fc >> 2) & 3) != 0) {
@@ -1138,10 +1207,23 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 			} else if (id == 50 && ext_len == 0) {
 				ext_len = ilen < 16 ? ilen : 16;
 				memcpy(ext, frame + io + 2, ext_len);
+			} else if (id == 48 && rsn_len == 0) {
+				rsn_len = ilen + 2 < 64 ? ilen + 2 : 64;
+				memcpy(rsn, frame + io, rsn_len);
 			}
 			io += 2 + ilen;
 		}
-		if (privacy || ssid_len == 0) {
+		if (htc_ctx.wpa_mode) {
+			unsigned want_len = 0;
+
+			while (htc_ctx.want_ssid[want_len] != '\0') {
+				want_len++;
+			}
+			if (!privacy || rsn_len == 0 || ssid_len != want_len ||
+			    memcmp(ssid, htc_ctx.want_ssid, ssid_len) != 0) {
+				return;	/* WPA: protected, named, RSN APs only */
+			}
+		} else if (privacy || ssid_len == 0) {
 			return;	/* open, named APs only this round */
 		}
 		if (htc_ctx.ap_have && memcmp(frame + 16, htc_ctx.ap_bssid, 6) != 0 &&
@@ -1155,6 +1237,9 @@ mgmt_rx_parse(const uint8_t *p, unsigned len)
 		htc_ctx.ap_supp_len = supp_len;
 		memcpy(htc_ctx.ap_ext, ext, ext_len);
 		htc_ctx.ap_ext_len = ext_len;
+		memcpy(htc_ctx.ap_rsn, rsn, rsn_len);
+		htc_ctx.ap_rsn_len = rsn_len;
+		htc_ctx.ap_group_cipher = rsn_len >= 8 ? rsn[7] : 4;	/* group suite type (lx_80211.c rsn[7] rule) */
 		htc_ctx.ap_freq = freq;
 		htc_ctx.ap_rssi = rssi;
 		htc_ctx.ap_have = true;
@@ -1301,6 +1386,8 @@ htc_rx_ce2(const uint8_t *buf, unsigned nbytes)
 	say("wifi3990: htc: rx eid %u len %u (not connected, dropped)\n", eid, plen);
 }
 
+static void rx_in_ord_parse(const uint8_t *p, unsigned plen);	/* defined by htt_tx_frame below */
+
 /* CE1 carries the HTT endpoint (dl_pipe=1, service map): HTC-framed HTT
  * target->host messages. Version-conf (type 0: minor, major) completes the
  * htt_setup wait; rx-ind (1) and tx-compl (7) are counted this round. */
@@ -1338,6 +1425,11 @@ ce1_drain(void)
 					}
 				} else if (plen >= 1 && p[0] == 14) {	/* MGMT_TX_COMPLETION */
 					htc_ctx.htt_mgmt_done++;
+				} else if (plen >= 1 && p[0] == 11) {	/* SEC_IND: a key install completed (mac.c 3 s wait) */
+					htc_ctx.htt_sec_ind++;
+					htc_ctx.sec_ind_seen = true;
+				} else if (p[0] == 18) {	/* RX_IN_ORD_PADDR_IND (LL data path) */
+					rx_in_ord_parse(p, plen);
 				} else {
 					htc_ctx.htt_other++;
 				}
@@ -1349,7 +1441,7 @@ ce1_drain(void)
 
 enum htc_wait { WAIT_HTCREADY, WAIT_CONNRESP, WAIT_SVCRDY, WAIT_WMIREADY,
     WAIT_HTTRESP, WAIT_HTTPVER, WAIT_SCANDONE, WAIT_VDEVSTART, WAIT_PEERMAP,
-    WAIT_ASSOCPOLL, WAIT_AUTH };
+    WAIT_ASSOCPOLL, WAIT_AUTH, WAIT_EAPOL, WAIT_SECIND };
 
 static bool
 htc_wait(enum htc_wait what, unsigned ms)
@@ -1396,6 +1488,12 @@ htc_wait(enum htc_wait what, unsigned ms)
 			break;
 		case WAIT_AUTH:
 			if (htc_ctx.auth_seen) return true;
+			break;
+		case WAIT_EAPOL:
+			if (htc_ctx.eapol_have) return true;
+			break;
+		case WAIT_SECIND:
+			if (htc_ctx.sec_ind_seen) return true;
 			break;
 		}
 		if (i >= ms) {
@@ -1570,6 +1668,7 @@ put64(uint8_t *p, uint64_t v)
 static uint64_t htt_frag_phys;
 static uint8_t *htt_frag_va;
 static uint64_t htt_rxring_phys, htt_rxbufs_phys, htt_rxidx_phys;
+static uint8_t *htt_rxbufs_va;
 static bool htt_setup_done;
 
 static const char *
@@ -1625,6 +1724,7 @@ htt_setup(void)
 		return "the HTT rx buffers could not be allocated";
 	}
 	htt_rxbufs_phys = kvtophys(page);
+	htt_rxbufs_va = (uint8_t *)page;
 	{
 		uint8_t *bufs = (uint8_t *)page;
 		vm_offset_t ring = 0;
@@ -1687,61 +1787,162 @@ htt_setup(void)
 	return NULL;
 }
 
-/* First data frame (ath10k_htt_tx_64, ethernet mode): one contiguous buffer
- * HTC hdr + HTT TX_FRM + tx_desc_64 + frame on CE4 (src_sz_max 256), the
- * frag-desc[0] in the bank pointing at the frame inside the tx slot the
- * doorbell copy lands in. No vdev/peer exists yet (association is the next
- * scope): vdev 0, invalid peer -- the firmware logs/discards it; the token
- * is the CE4 exchange proof. ponytail: msdu id always 0, one frame. */
+/* In-order RX (ath10k_htt_rx_in_ord_ind, LL): hdr {info, peer le16, vdev,
+ * pad, count le16} then count descs64 {paddr64, len le16, fw_desc, pad}.
+ * MSDU sits at rx_desc msdu_payload (offset word 90 = byte 360, htt_setup);
+ * decap is NATIVE_WIFI (init cfg rx_decap_mode 1): 802.11 hdr padded to 4
+ * (ath10k_htt_rx_nwifi_hdrlen), then LLC/SNAP ethertype. An ethernet-shaped
+ * MSDU is accepted too. ponytail: no refill/repost of rx buffers, first
+ * EAPOL frame kept (the AP sends only msg1 until answered), crypto-param
+ * bytes after a protected hdr not skipped (4-way msgs are unprotected). */
+static void
+rx_in_ord_parse(const uint8_t *p, unsigned plen)
+{
+	unsigned count, peer, i;
+
+	if (plen < 8) {
+		return;
+	}
+	count = get16(p + 6);
+	peer = get16(p + 2);
+	for (i = 0; i < count; i++) {
+		unsigned off = 8 + i * 12, mlen, avail, eoff = 0;
+		uint64_t paddr;
+		const uint8_t *buf;
+		bool is_eapol = false;
+
+		if (off + 12 > plen) {
+			break;
+		}
+		paddr = le64(p + off);
+		mlen = get16(p + off + 8);
+		htc_ctx.rx_data++;
+		if (htc_ctx.rx_data == 1) {
+			say("wifi3990: rx data len %u peer %u (first)\n", mlen, peer);
+		}
+		if (htt_rxbufs_va == NULL || paddr < htt_rxbufs_phys ||
+		    paddr >= htt_rxbufs_phys + 2048 * 2048 || mlen == 0) {
+			continue;
+		}
+		buf = htt_rxbufs_va + (unsigned)((paddr - htt_rxbufs_phys) / 2048) * 2048;
+		FlushPoC_DcacheRegion((vm_offset_t)buf, 2048);
+		buf += 360;	/* msdu_payload offset, words x 4 (htt_setup) */
+		avail = mlen > 2048 - 360 ? 2048 - 360 : mlen;
+		if (avail >= 24 && ((buf[0] >> 2) & 3) == 2) {	/* 802.11 data */
+			unsigned fc = get16(buf);
+			unsigned hlen = 24 + (((fc >> 4) & 0xf) >= 8 ? 2 : 0) +
+			    (((fc & 0x0300) == 0x0300) ? 6 : 0);
+
+			hlen = (hlen + 3) & ~3u;	/* nwifi pad to 4 */
+			if (avail >= hlen + 8 && buf[hlen] == 0xaa && buf[hlen + 1] == 0xaa &&
+			    buf[hlen + 2] == 3 && buf[hlen + 6] == 0x88 && buf[hlen + 7] == 0x8e) {
+				eoff = hlen + 8;
+				is_eapol = true;
+			}
+		} else if (avail >= 14 && buf[12] == 0x88 && buf[13] == 0x8e) {
+			eoff = 14;
+			is_eapol = true;
+		}
+		if (is_eapol && !htc_ctx.eapol_have && avail > eoff) {
+			htc_ctx.eapol_len = avail - eoff > 512 ? 512 : avail - eoff;
+			memcpy(htc_ctx.eapol_buf, buf + eoff, htc_ctx.eapol_len);
+			htc_ctx.eapol_have = true;
+			htc_ctx.eapol_rx++;
+			say("wifi3990: eapol rx len %u\n", htc_ctx.eapol_len);
+		}
+	}
+}
+
+/* Data frame (ath10k_htt_tx_64): one contiguous buffer HTC hdr + HTT
+ * TX_FRM + tx_desc_64 + frame on CE4 (src_sz_max 256), the frag-desc[0] in
+ * the bank pointing at the frame inside the tx slot the doorbell copy lands
+ * in. flags0/pkt_type and peerid are the caller's (ethernet 0x40 for EAPOL,
+ * RAW+MAC_HDR 0x01 for the nullfunc). ponytail: msdu id always 0. */
 static const char *
-htt_tx_frame(void)
+htt_tx_frame(const uint8_t *frame, unsigned flen, unsigned flags0, unsigned peerid,
+    unsigned *idx_out)
 {
 	static uint8_t buf[256];
-	uint8_t *p = buf, *frame;
+	uint8_t *p = buf;
 	uint8_t *frag;
-	unsigned idx = ce_wr_index[4];
 
 	if (!htt_setup_done) {
 		return "HTT is not set up";
 	}
+	if (flen == 0 || 28 + flen > 256) {
+		return "the data frame is too large";
+	}
+	*idx_out = ce_wr_index[4];
 	/* frags[0] of ext_desc_64[0] at bank+24: tword paddr_lo/hi, len_16 */
 	frag = htt_frag_va + 24;
 	put32(frag, (uint32_t)(ce_tx_phys + 28));
 	put16(frag + 4, (unsigned)(ce_tx_phys >> 32));
-	put16(frag + 6, 42);
+	put16(frag + 6, flen);
 	FlushPoC_DcacheRegion((vm_offset_t)htt_frag_va, 72);
 
+	memset(buf, 0, sizeof(buf));
 	p[0] = (uint8_t)htc_ctx.htt_eid;
 	p[1] = 0;		/* HTT ep is creditless: flags 0 (tx_64) */
-	put16(p + 2, 1 + 19 + 42);
+	put16(p + 2, 1 + 19 + flen);
 	p[4] = 0;
 	p[5] = htc_seq[htc_ctx.htt_eid]++;
 	p[6] = p[7] = 0;
 	p += 8;
 	*p++ = 1;		/* HTT_H2T_MSG_TYPE_TX_FRM */
-	*p++ = 0x40;		/* flags0: PKT_TYPE ethernet (2<<5) */
+	*p++ = (uint8_t)flags0;
 	put16(p, 1u << 11);		/* flags1: POSTPONED; vdev 0, tid 0 */
-	put16(p + 2, 42);		/* len */
+	put16(p + 2, flen);		/* len */
 	put16(p + 4, 0);		/* id */
 	put64(p + 6, htt_frag_phys);	/* frags_paddr: ext_desc[0] */
-	put32(p + 14, 0xffff);		/* peerid INVALID */
+	put16(p + 14, peerid);		/* peerid, freq pad zero */
 	p += 19;
-	/* broadcast ARP request, ethertype 0x0806, spa/tpa zeroed */
-	frame = p;
-	memset(frame, 0, 42);
-	memset(frame, 0xff, 6);		/* dst broadcast */
+	memcpy(p, frame, flen);
+	p += flen;
+	return htif_send(4, buf, (unsigned)(p - buf)) == NULL ? NULL :
+	    "the data frame could not be sent";
+}
+
+/* QoS nullfunc to the AP (ieee80211_nullfunc_get, mac80211/tx.c: data type,
+ * QoS null subtype when the AP is WME -- we claim qos ctrl 7 as there, ToDS,
+ * addr1=addr3=AP, addr2=self), RAW+MAC_HDR through htt_tx_frame to the
+ * mapped peer. The post-vdev-up data-plane proof: no invented ARP target. */
+static const char *
+htt_null_tx(void)
+{
+	static uint8_t frame[26];
+	unsigned idx;
+	const char *problem;
+
+	memset(frame, 0, sizeof(frame));
+	put16(frame, 0x01c8);		/* toDS | QoS-null subtype | DATA */
+	memcpy(frame + 4, htc_ctx.ap_bssid, 6);	/* addr1 */
+	memcpy(frame + 10, htc_ctx.mac, 6);	/* addr2 */
+	memcpy(frame + 16, htc_ctx.ap_bssid, 6);	/* addr3 */
+	put16(frame + 24, 7);		/* qos_ctrl (AC_VO, as nullfunc_get) */
+	problem = htt_tx_frame(frame, 26, 0x01, htc_ctx.peer_id_map, &idx);
+	if (problem != NULL) {
+		return problem;
+	}
+	say("wifi3990: null data tx peer %u len 26 desc %u\n", htc_ctx.peer_id_map, idx);
+	return NULL;
+}
+
+/* EAPOL reply (lx_80211.c handshake_message): ethernet frame to the AP,
+ * ethertype 0x888e, payload the lx_wpa reply. */
+static const char *
+htt_eapol_tx(const uint8_t *eapol, unsigned len, unsigned *idx_out)
+{
+	static uint8_t frame[228];
+
+	if (14 + len > sizeof(frame)) {
+		return "the EAPOL reply is too large";
+	}
+	memcpy(frame, htc_ctx.ap_bssid, 6);	/* dst */
 	memcpy(frame + 6, htc_ctx.mac, 6);	/* src */
-	frame[12] = 0x08;
-	frame[13] = 0x06;
-	put16(frame + 14, 1);		/* htype ethernet */
-	put16(frame + 16, 0x0800);	/* ptype IPv4 */
-	frame[18] = 6;
-	frame[19] = 4;
-	put16(frame + 20, 1);		/* oper request */
-	memcpy(frame + 22, htc_ctx.mac, 6);	/* sha */
-	return htif_send(4, buf, (unsigned)(p + 42 - buf)) == NULL ?
-	    (say("wifi3990: htt tx %u desc %u\n", 42, idx), (const char *)NULL) :
-	    "the HTT frame could not be sent";
+	frame[12] = 0x88;
+	frame[13] = 0x8e;
+	memcpy(frame + 14, eapol, len);
+	return htt_tx_frame(frame, 14 + len, 0x40, htc_ctx.peer_id_map, idx_out);
 }
 
 /* WMI start scan (ath10k_wmi_tlv_op_gen_start_scan behind cmd 0x3001 =
@@ -1960,7 +2161,7 @@ wmi_peer_assoc_up(void)
 	memcpy(p, htc_ctx.ap_bssid, 6);		/* mac_addr */
 	put32(p + 10, 1);			/* new_assoc */
 	put32(p + 14, htc_ctx.assoc_aid);	/* assoc_id */
-	put32(p + 18, 1);			/* flags: WMI_TLV_PEER_AUTH */
+	put32(p + 18, htc_ctx.wpa_mode ? 1 | 4 : 1);	/* flags: PEER_AUTH | PEER_NEED_PTK_4_WAY when WPA (mac.c h_crypto) */
 	put32(p + 22, htc_ctx.assoc_capab);	/* caps */
 	put32(p + 26, 5);			/* listen_intval */
 	put32(p + 46, 1);			/* nss */
@@ -2002,6 +2203,139 @@ wmi_peer_assoc_up(void)
 	}
 	say("wifi3990: vdev up aid %u\n", htc_ctx.assoc_aid);
 	return NULL;
+}
+
+/* Vdev install key (ath10k_send_key/install_key, mac.c; gen in wmi-tlv.c):
+ * cmd 0x5009 (GRP_VDEV 5, 9th cmd), tag96 cmd (90 B: vdev, peer, idx, flags,
+ * cipher 4 = AES_CCM in both cipher enums, rsc/global/tsc counters zero,
+ * wpi counters zero, key/mic lens), tag17 key bytes padded to 4. Flags:
+ * PAIRWISE 0 / GROUP 1 (wmi.h; TX_USAGE is WEP-default only, mac.c).
+ * Completion is the HTT SEC_IND (type 11, counted in ce1_drain), waited
+ * 3 s as ath10k_install_key. Key bytes are never printed. */
+static const char *
+wmi_install_key(unsigned idx, unsigned flags, const uint8_t *key, unsigned klen)
+{
+	static uint8_t buf[256];
+	uint8_t *p = buf;
+	const char *problem;
+
+	if (klen == 0 || 4 + 4 + 90 + 4 + ((klen + 3) & ~3u) > sizeof(buf)) {
+		return "the key is too large";
+	}
+	htc_ctx.sec_ind_seen = false;
+	bzero(buf, sizeof(buf));
+	put32(p, 0x5009);	/* WMI_TLV_VDEV_INSTALL_KEY_CMDID */
+	p += 4;
+	put16(p, 96);		/* TAG_STRUCT_VDEV_INSTALL_KEY_CMD */
+	put16(p + 2, 90);
+	p += 4;
+	put32(p, 0);				/* vdev_id */
+	memcpy(p + 4, htc_ctx.ap_bssid, 6);	/* peer_macaddr (STA: the AP) */
+	put32(p + 10, idx);			/* key_idx */
+	put32(p + 14, flags);			/* key_flags */
+	put32(p + 18, 4);			/* key_cipher: AES_CCM */
+	put32(p + 78, klen);			/* key_len (struct tail: txmic/rxmic zero) */
+	p += 90;				/* counters + wpi counters: zero */
+	put16(p, 17);				/* ARRAY_BYTE: key data */
+	put16(p + 2, (uint16_t)((klen + 3) & ~3u));
+	p += 4;
+	memcpy(p, key, klen);
+	p += (klen + 3) & ~3u;
+	problem = htc_send_msg(htc_ctx.wmi_eid, 3, buf, (unsigned)(p - buf));
+	if (problem != NULL) {
+		return problem;
+	}
+	if (!htc_wait(WAIT_SECIND, 3000)) {
+		say("wifi3990: key install idx %u flags %u len %u: no SEC_IND\n", idx, flags, klen);
+		return "no security indication for the installed key";
+	}
+	say("wifi3990: key installed idx %u flags %u len %u cipher 4 sec %u\n",
+	    idx, flags, klen, htc_ctx.htt_sec_ind);
+	return NULL;
+}
+
+/* WPA2-PSK 4-way over the queued EAPOL frames (lx_wpa.c arithmetic; the
+ * lx_80211.c join/handshake_message sequence): PMK from the board
+ * passphrase + SSID (never printed), own_nonce fresh from read_random,
+ * own RSN as sent in assoc, target RSN = the AP's beacon IE. Message 1 is
+ * ANSWERED (msg2), message 3 KEYS (msg4 sent, then PTK pairwise idx 0 and
+ * GTK group idx to the AP). STOP there: no group rekey beyond it, no
+ * DHCP/IP. A refused/bad signed message leaves the network (lx_wpa). */
+static const char *
+wpa_handshake(void)
+{
+	static uint8_t reply[LX_WPA_REPLY_MOST], msg[512];
+	unsigned plen = 0, slen = 0, elapsed = 0, reply_len = 0, idx;
+	const char *why = "", *problem;
+	int said;
+
+	while (htc_ctx.want_psk[plen] != '\0') {
+		plen++;
+	}
+	while (htc_ctx.want_ssid[slen] != '\0') {
+		slen++;
+	}
+	if (htc_ctx.ap_group_cipher != 4) {
+		say("wifi3990: wpa2 stopped: group cipher %u is not CCMP\n", htc_ctx.ap_group_cipher);
+		return "the access point's group cipher is not CCMP";
+	}
+	bzero(&htc_ctx.wpa, sizeof(htc_ctx.wpa));
+	lx_wpa_pmk((const unsigned char *)htc_ctx.want_psk, plen,
+	    (const unsigned char *)htc_ctx.want_ssid, slen, htc_ctx.wpa.pmk);
+	memcpy(htc_ctx.wpa.own, htc_ctx.mac, 6);
+	memcpy(htc_ctx.wpa.peer, htc_ctx.ap_bssid, 6);
+	read_random(htc_ctx.wpa.own_nonce, sizeof(htc_ctx.wpa.own_nonce));
+	htc_ctx.wpa.rsn = htc_ctx.own_rsn;
+	htc_ctx.wpa.rsn_length = 22;
+	htc_ctx.wpa.target_rsn = htc_ctx.ap_rsn;
+	htc_ctx.wpa.target_rsn_length = htc_ctx.ap_rsn_len;
+	htc_ctx.wpa.group_cipher = 4;
+	say("wifi3990: wpa2 handshake start ssid %s\n", htc_ctx.want_ssid);
+
+	while (elapsed < 10000) {
+		if (!htc_ctx.eapol_have) {
+			htc_wait(WAIT_EAPOL, 50);
+			elapsed += 50;
+			continue;
+		}
+		memcpy(msg, htc_ctx.eapol_buf, htc_ctx.eapol_len);
+		reply_len = 0;
+		said = lx_wpa_message(&htc_ctx.wpa, msg, htc_ctx.eapol_len, reply, &reply_len, &why);
+		htc_ctx.eapol_have = false;
+		if (said == LX_WPA_REFUSED) {
+			say("wifi3990: wpa2 refused: %s\n", why);
+			return "the WPA handshake was refused";
+		}
+		if (reply_len != 0) {
+			problem = htt_eapol_tx(reply, reply_len, &idx);
+			if (problem != NULL) {
+				return problem;
+			}
+			say("wifi3990: eapol reply said %d len %u desc %u\n", said, reply_len, idx);
+		} else if (said == LX_WPA_KEYS) {
+			say("wifi3990: wpa2 keys said %d, no reply to send\n", said);
+		} else if (said < 0) {
+			say("wifi3990: eapol bad said %d: %s (waiting)\n", said, why);
+			continue;
+		}
+		if (said == LX_WPA_KEYS || said == LX_WPA_GROUP) {
+			problem = wmi_install_key(0, 0, htc_ctx.wpa.pairwise, 16);
+			if (problem != NULL) {
+				return problem;
+			}
+			problem = wmi_install_key(htc_ctx.wpa.group_index, 1,
+			    htc_ctx.wpa.group, htc_ctx.wpa.group_length);
+			if (problem != NULL) {
+				return problem;
+			}
+			htc_ctx.keys_installed = true;
+			say("wifi3990: wpa2 keys installed pairwise group idx %u len %u\n",
+			    htc_ctx.wpa.group_index, htc_ctx.wpa.group_length);
+			return NULL;
+		}
+	}
+	say("wifi3990: wpa2 stopped: no complete handshake in 10 s (eapol %u)\n", htc_ctx.eapol_rx);
+	return "no complete WPA handshake";
 }
 
 /* HTT mgmt tx (ath10k_htt_mgmt_tx, htt_tx.c): desc type 7, msdu_paddr ->
@@ -2132,6 +2466,17 @@ htt_assoc_req(void)
 		memcpy(f, htc_ctx.ap_ext, htc_ctx.ap_ext_len);
 		f += htc_ctx.ap_ext_len;
 	}
+	if (htc_ctx.wpa_mode) {
+		/* own RSN element (lx_80211.c:1510): group suite type is the
+		 * AP's group cipher, pairwise/AKM = CCMP/PSK */
+		static const uint8_t tmpl[22] = { 48, 20, 1, 0, 0, 0x0f, 0xac, 4,
+		    1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0 };
+
+		memcpy(htc_ctx.own_rsn, tmpl, 22);
+		htc_ctx.own_rsn[7] = (uint8_t)htc_ctx.ap_group_cipher;
+		memcpy(f, htc_ctx.own_rsn, 22);
+		f += 22;
+	}
 	flen = (unsigned)(f - frame);
 	problem = htt_mgmt_tx(frame, flen, &idx);
 	if (problem != NULL) {
@@ -2160,6 +2505,19 @@ htc_wmi_exchange(void)
 
 	bzero(&htc_ctx, sizeof(htc_ctx));
 	bzero(htc_seq, sizeof(htc_seq));
+	/* board wifi.ssid/psk (both or neither, tools/boards.py): absent
+	 * credentials keep the open path unchanged. The passphrase is
+	 * never printed, only the SSID it is configured for. */
+	if (radio_board != NULL && radio_board->wifi.ssid != NULL &&
+	    radio_board->wifi.ssid[0] != '\0' && radio_board->wifi.psk != NULL &&
+	    radio_board->wifi.psk[0] != '\0') {
+		htc_ctx.wpa_mode = true;
+		htc_ctx.want_ssid = radio_board->wifi.ssid;
+		htc_ctx.want_psk = radio_board->wifi.psk;
+		say("wifi3990: psk configured ssid %s\n", htc_ctx.want_ssid);
+	} else {
+		say("wifi3990: no psk, open only\n");
+	}
 
 	/* ath10k_htc_wait_target: 1 s (ATH10K_HTC_WAIT_TIMEOUT_HZ), polled here */
 	if (!htc_wait(WAIT_HTCREADY, 1000)) {
@@ -2235,10 +2593,6 @@ htc_wmi_exchange(void)
 	if (problem != NULL) {
 		goto out;
 	}
-	problem = htt_tx_frame();	/* first data frame via CE4; STOP after scan */
-	if (problem != NULL) {
-		goto out;
-	}
 	problem = wmi_scan();
 	if (problem != NULL) {
 		goto out;
@@ -2251,7 +2605,8 @@ htc_wmi_exchange(void)
 	if (htc_ctx.ap_have) {
 		say("wifi3990: ap best ch%u rssi%d\n", htc_ctx.ap_freq, htc_ctx.ap_rssi);
 	} else {
-		problem = "no open access point found in the scan";
+		problem = htc_ctx.wpa_mode ? "no WPA access point matching the configured ssid in the scan" :
+		    "no open access point found in the scan";
 		goto out;
 	}
 	problem = wmi_vdev_create_start();
@@ -2298,11 +2653,22 @@ htc_wmi_exchange(void)
 	if (problem != NULL) {
 		goto out;
 	}
+	problem = htt_null_tx();	/* data-plane proof to the mapped peer */
+	if (problem != NULL) {
+		goto out;
+	}
+	if (htc_ctx.wpa_mode) {
+		problem = wpa_handshake();	/* stop: keys in, no DHCP/IP here */
+		if (problem != NULL) {
+			goto out;
+		}
+	}
 out:
 	htif_cause_token();
-	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u mgmt-done %u other %u), ce2 dropped %u assoc-resp %u\n",
+	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u mgmt-done %u other %u rx-data %u eapol %u sec %u), ce2 dropped %u assoc-resp %u\n",
 	    htc_ctx.ce1_seen, htc_ctx.htt_rx_ind, htc_ctx.htt_tx_compl, htc_ctx.htt_mgmt_done,
-	    htc_ctx.htt_other, htc_ctx.dropped, htc_ctx.assoc_resp);
+	    htc_ctx.htt_other, htc_ctx.rx_data, htc_ctx.eapol_rx, htc_ctx.htt_sec_ind,
+	    htc_ctx.dropped, htc_ctx.assoc_resp);
 	return problem;
 }
 
