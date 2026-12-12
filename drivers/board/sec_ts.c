@@ -102,6 +102,7 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_STYPE_ERR                  1       /* (sec_ts.h TYPE_STATUS_EVENT_ERR; INFO is 2) */
 #define SEC_TS_STYPE_INFO                 2
 #define SEC_TS_ACK_BOOT_COMPLETE          0x00    /* status_id (sec_ts.h SEC_TS_ACK_*) */
+#define SEC_TS_ACK_WET_MODE               0x01    /* status_id (sec_ts.h SEC_TS_ACK_WET_MODE) */
 #define SEC_TS_ERR_EVENT_QUEUE_FULL       0x01
 #define SEC_TS_ACTION_PRESS             1
 #define SEC_TS_ACTION_MOVE              2
@@ -969,6 +970,10 @@ status(const uint8_t *event)
 			(void)glove_enable();
 		}
 		(void)command(SEC_TS_CMD_SENSE_ON);
+	}
+	/* the chip reporting its wet state (ack wet-mode, sec_ts.c there): tokened only */
+	if (stype == SEC_TS_STYPE_INFO && event[1] == SEC_TS_ACK_WET_MODE) {
+		say("sec_ts: touch: wetmode ack %u\n", event[2]);
 	}
 }
 
