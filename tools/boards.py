@@ -112,7 +112,8 @@ SOC_SCHEMA = {
     # the capture (TX) lpass fields are optional: a playback-only lpass (rx/wsa, e.g. sm7150 whose TX pins are
     # gpio18-20, past the 0-15 validator range below) need not carry them; mic.c refuses on tx_macro 0
     'lpass': {'tx_macro': (int, False), 'va_macro': (int, False), 'tx_swr': (int, False), 'tx_swr_hctl': (int, False),
-              'lpi': (int, False), 'lpi_slew': (int, False), 'swr_tx_pins': ([int], False), 'swr_tx_slew': ([int], False),
+              'lpi': (int, False), 'lpi_slew': (int, False), 'lpi_slew2': (int, False), 'swr_tx_pins': ([int], False), 'swr_tx_slew': ([int], False),
+              'swr_tx_function': ([int], False),
               'afe_vote_macro': (int, False), 'afe_vote_dcodec': (int, False),
               'afe_clk_tx_core': (int, False), 'afe_clk_tx_npl': (int, False), 'afe_clk_hz': (int, False),
               'afe_clk_rx_core': (int, False), 'afe_clk_rx_npl': (int, False),
@@ -657,6 +658,9 @@ def load_soc(path, problems):
                 any(not 0 <= pin < 32 for pin in pins) or any(not 0 <= bit <= 30 or bit & 1 for bit in slew):
             problems.add(f'{shown(path)} [lpass]', 'swr_tx_pins are the TX SoundWire\'s clock and data pins of the LPASS '
                          '(two to four, 0 to 31), swr_tx_slew each one\'s field in the slew register (an even bit, 0 to 30)')
+    funcs = lpass.get('swr_tx_function') if isinstance(lpass, dict) else None
+    if isinstance(funcs, list) and (len(funcs) != len(lpass.get('swr_tx_pins', [])) or any(not 0 <= f <= 7 for f in funcs)):
+        problems.add(f'{shown(path)} [lpass]', 'swr_tx_function are the TX SoundWire pins\' functions on the LPASS, one to a pin in swr_tx_pins order (0 to 7)')
     nfc = data.get('nfc')
     if isinstance(nfc, dict):
         pins = [nfc.get(k) for k in ('scl', 'sda', 'irq', 'ven', 'firm', 'clkreq', 'esepwr', 'pvdd')]
@@ -1278,10 +1282,10 @@ def table_text(socs, boards):
             out += ['\t\t.lpass = {',
                     f'\t\t\t.tx_macro = {lpass.get("tx_macro", 0):#010x}, .va_macro = {lpass.get("va_macro", 0):#010x},',
                     f'\t\t\t.tx_swr = {lpass.get("tx_swr", 0):#010x}, .tx_swr_hctl = {lpass.get("tx_swr_hctl", 0):#010x},',
-                    f'\t\t\t.lpi = {lpass.get("lpi", 0):#010x}, .lpi_slew = {lpass.get("lpi_slew", 0):#010x},',
+                    f'\t\t\t.lpi = {lpass.get("lpi", 0):#010x}, .lpi_slew = {lpass.get("lpi_slew", 0):#010x}, .lpi_slew2 = {lpass.get("lpi_slew2", 0):#010x},',
                     f'\t\t\t.swr_tx_pin_count = {len(lpass.get("swr_tx_pins", []))}, '
                     f'.swr_tx_pins = {{ {", ".join(str(v) for v in lpass.get("swr_tx_pins", []))} }}, '
-                    f'.swr_tx_slew = {{ {", ".join(str(v) for v in lpass.get("swr_tx_slew", []))} }}'
+                    f'.swr_tx_slew = {{ {", ".join(str(v) for v in lpass.get("swr_tx_slew", []))} }}, .swr_tx_function = {{ {", ".join(str(v) for v in lpass.get("swr_tx_function", []))} }}'
                     + ''.join(f', .{key} = {lpass[key]:#x}' for key in ('afe_vote_macro', 'afe_vote_dcodec',
                                 'afe_clk_tx_core', 'afe_clk_tx_npl', 'afe_clk_hz', 'afe_clk_rx_core', 'afe_clk_rx_npl',
                                 'rx_macro', 'wsa_macro', 'wsa_swr', 'wsa_swr_hctl') if key in lpass)
@@ -1904,7 +1908,7 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
             # the microphones' SoundWire pins are in no tree's words the tool reads: the section waits, commented out,
             # until they are filled in for the feature that needs it
             soc_section(out, 'lpass', soc['lpass'], above, after, commented=True,
-                        keys=('tx_macro', 'va_macro', 'tx_swr', 'tx_swr_hctl', 'lpi', 'lpi_slew', 'swr_tx_pins', 'swr_tx_slew'))
+                        keys=('tx_macro', 'va_macro', 'tx_swr', 'tx_swr_hctl', 'lpi', 'lpi_slew', 'lpi_slew2', 'swr_tx_pins', 'swr_tx_slew', 'swr_tx_function'))
         if 'platform' in soc:
             soc_section(out, 'platform', soc['platform'], above, after, more=(
                 ('io_base', 0x00400000, 'TO FILL IN for loader { }: one window over the SoC\'s peripherals, never 0'),

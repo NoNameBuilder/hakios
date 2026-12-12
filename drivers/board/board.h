@@ -221,9 +221,11 @@ struct hakios_board {
 		uint8_t swr_wsa_pins[2];        /* the WSA SoundWire's TLMM pins: its clock, then its data */
 		uint8_t swr_wsa_function[2];    /* ... each one's function on those pins (0: not measured) */
 		uint32_t lpi, lpi_slew;         /* the subsystem's own pins, and their slew rates */
+		uint32_t lpi_slew2;            /* optional (soc lpass): the second slew register (pins >= 16); 0 = lpi_slew + 4 */
 		uint8_t swr_tx_pin_count;
 		uint8_t swr_tx_pins[4];         /* the TX SoundWire's pins among them: its clock, then its data lines */
 		uint8_t swr_tx_slew[4];         /* ... each one's field (two bits) in the slew register */
+		uint8_t swr_tx_function[4];    /* ... each one's function on its LPASS pin (0: mic.c legacy states) */
 		uint32_t afe_vote_macro, afe_vote_dcodec;      /* optional (soc lpass): AFE vote blocks; 0 = mic.c defaults 3, 4 */
 		uint32_t afe_clk_tx_core, afe_clk_tx_npl, afe_clk_hz; /* optional: AFE clock ids/rate; 0 = defaults 0x30c, 0x30d, 19200000 */
 		uint32_t afe_clk_rx_core, afe_clk_rx_npl; /* optional: RX macro AFE clock ids; 0 = speaker.c defaults 0x30e, 0x30f */
