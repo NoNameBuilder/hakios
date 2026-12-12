@@ -460,7 +460,8 @@ static uint8_t *ce_ring_page;	/* the contig page (board/dwc3.c idiom), once */
 static uint8_t *ce_tx_slot;	/* payload slot in the page, set by ce_init_pipes */
 static uint32_t *ce_rri;	/* the DDR read-index block in the page */
 static uint64_t ce_tx_phys;	/* its device address */
-static unsigned ce_wr_index[4];	/* per-pipe src write index (only CE0/CE3 send) */
+static unsigned ce_wr_index[5];	/* per-pipe src write index (only CE0/CE3/CE4 send) */
+static uint8_t *ce4_ring;	/* CE4 src ring on page2, set by ce_init_pipes */
 
 /* page2: CE1's dst ring (512*16) plus the rx buffers posted on CE1/CE2 (snoc.c: a dst
  * pipe's buf_sz is its src_sz_max, 2048 here). ponytail: 16 posted buffers a pipe, not
@@ -472,7 +473,10 @@ static unsigned ce_wr_index[4];	/* per-pipe src write index (only CE0/CE3 send) 
 #define CE1_DST_OFF	0
 #define CE1_RX_OFF	8192	/* + CE1 dst ring */
 #define CE2_RX_OFF	(CE1_RX_OFF + CE_RX_POST * CE_RX_SZ)
-#define CE_RX_PAGE	(CE2_RX_OFF + CE_RX_POST * CE_RX_SZ)
+/* page2 was exactly full at the CE2 pool end; CE4's src ring (2048*16,
+ * host_ce_config_wlan CE4 src_nentries, sz_max 256) extends the one allocation. */
+#define CE4_RING_OFF	(CE2_RX_OFF + CE_RX_POST * CE_RX_SZ)
+#define CE_RX_PAGE	(CE4_RING_OFF + 2048 * 16)
 
 static uint8_t *ce_rx_page;	/* page2, allocated once like page1 */
 
@@ -672,6 +676,36 @@ ce_init_pipes(void)
 		    (unsigned long long)phys, rd(pipe + 0x14), rd(pipe + 0x18), rd(pipe + 0x50));
 	}
 
+	/* CE4: host->target HTT, 2048 src entries sz_max 256 DIS_INTR
+	 * (host_ce_config_wlan, snoc.c) on page2 -- ath10k_ce_init_src_ring's
+	 * order as CE0/CE3 above. HTT rx replies arrive on CE1 (service map:
+	 * HTT_DATA_MSG dl_pipe=1), so CE4 has no dst ring. */
+	{
+		uint32_t pipe = WCN3990_CE_BASE + WCN3990_CE0 + 4 * 0x1000;
+		uint32_t ctrl1, wm;
+		uint64_t phys = kvtophys((vm_offset_t)(ce_rx_page + CE4_RING_OFF));
+
+		memset(ce_rx_page + CE4_RING_OFF, 0, 2048 * 16);
+		ce4_ring = ce_rx_page + CE4_RING_OFF;
+		wr(pipe + 0x00, (uint32_t)phys);
+		wr(pipe + 0x04, (uint32_t)(phys >> 32) & 0x1f);
+		wr(pipe + 0x08, 2048);
+		ctrl1 = rd(pipe + 0x18);
+		ctrl1 = (ctrl1 & ~0xffffu) | 256;	/* dmax = src_sz_max */
+		wr(pipe + 0x18, ctrl1);
+		ctrl1 = rd(pipe + 0x18);
+		ctrl1 &= ~(1u << 17);	/* src byte-swap: 0, as mainline */
+		wr(pipe + 0x18, ctrl1);
+		wm = rd(pipe + 0x4c);
+		wm &= ~(0xffffu << 16);	/* src lowmark: 0 */
+		wr(pipe + 0x4c, wm);
+		wm = rd(pipe + 0x4c);
+		wm = (wm & ~0xffffu) | 2048;	/* src highmark */
+		wr(pipe + 0x4c, wm);
+		say("wifi3990: ce4 srcbase %#llx size %#x ctrl1 %#x wm %#x (ring zeroed, page2)\n",
+		    (unsigned long long)phys, rd(pipe + 8), rd(pipe + 0x18), rd(pipe + 0x4c));
+	}
+
 	/* ath10k_snoc_rx_post (snoc.c), the hif_start step (snoc.c:945): post a buffer
 	 * into every free dst slot we have pool for, CE1 and CE2 alike, before the
 	 * firmware is asked anything -- the HTC ready message lands in one of these. */
@@ -688,19 +722,19 @@ ce_init_pipes(void)
 	ce_tx_slot = ce_ring_page + CE_TX_OFF;
 	ce_tx_phys = kvtophys((vm_offset_t)ce_tx_slot);
 	ce_rri = (uint32_t *)(ce_ring_page + CE_RRI_OFF);
-	ce_wr_index[0] = ce_wr_index[3] = 0;
+	ce_wr_index[0] = ce_wr_index[3] = ce_wr_index[4] = 0;
 	wr(WCN3990_CE_BASE + 0x0024c004, (uint32_t)kvtophys((vm_offset_t)ce_rri));
 	wr(WCN3990_CE_BASE + 0x0024c008, (uint32_t)(kvtophys((vm_offset_t)ce_rri) >> 32) & 0x1f);
-	for (unsigned i = 0; i < 4; i++) {
-		static const unsigned programmed[4] = { 0, 1, 2, 3 };
+	for (unsigned i = 0; i < 5; i++) {
+		static const unsigned programmed[5] = { 0, 1, 2, 3, 4 };
 		uint32_t pipe = WCN3990_CE_BASE + WCN3990_CE0 + programmed[i] * 0x1000;
 		uint32_t ctrl1 = rd(pipe + 0x18);
 
 		wr(pipe + 0x18, ctrl1 | (1u << 19));	/* ctrl1 upd: use the DDR read index */
 	}
-	say("wifi3990: ce rri %#llx (ddr read indices; upd on ce0 ce1 ce2 ce3)\n",
+	say("wifi3990: ce rri %#llx (ddr read indices; upd on ce0 ce1 ce2 ce3 ce4)\n",
 	    (unsigned long long)kvtophys((vm_offset_t)ce_rri));
-	say("wifi3990: htif: armed ce0 ce3\n");
+	say("wifi3990: htif: armed ce0 ce3 ce4\n");
 	return ce_dst[0].posted > 0 && ce_dst[1].posted > 0;
 }
 
@@ -716,17 +750,17 @@ ce_init_pipes(void)
  * half, toeplitz word 0 -- both cache lines are flushed to the point of coherence
  * (kernel.h's FlushPoC_DcacheRegion; the wicering round's deferred flush lands here),
  * and the doorbell is the shadow write index: wcn3990's shadow_reg_support puts the
- * new src write index at membase + 0x32000 (CE0) / + 0x3200c (CE3)
+ * new src write index at membase + 0x32000 (CE0) / + 0x3200c (CE3) / + 0x32010 (CE4)
  * (shadow_sr_wr_ind_addr, ce.c; snoc write32 is membase-relative). Space is judged
  * against the pipe's DDR read index, mainline's rri_on_ddr poll source.
  */
 static const char *
 htif_send(unsigned pipe_id, const void *buf, unsigned length)
 {
-	static const struct { unsigned pipe, nentries, shadow_off; } src[2] = {
-		{ 0, 16, 0x32000 }, { 3, 32, 0x3200c },
+	static const struct { unsigned pipe, nentries, shadow_off, maxlen; } src[3] = {
+		{ 0, 16, 0x32000, 2048 }, { 3, 32, 0x3200c, 2048 }, { 4, 2048, 0x32010, 256 },
 	};
-	const struct { unsigned pipe, nentries, shadow_off; } *s = NULL;
+	const struct { unsigned pipe, nentries, shadow_off, maxlen; } *s = NULL;
 	uint8_t *ring;
 	uint32_t *desc;
 	unsigned mask, idx, next;
@@ -734,7 +768,7 @@ htif_send(unsigned pipe_id, const void *buf, unsigned length)
 	if (ce_ring_page == NULL || ce_tx_slot == NULL) {
 		return "the CE rings are not programmed";
 	}
-	for (unsigned i = 0; i < 2; i++) {
+	for (unsigned i = 0; i < 3; i++) {
 		if (src[i].pipe == pipe_id) {
 			s = &src[i];
 		}
@@ -742,7 +776,10 @@ htif_send(unsigned pipe_id, const void *buf, unsigned length)
 	if (s == NULL) {
 		return "not a host-to-target CE pipe";
 	}
-	if (length == 0 || length > 2048) {	/* src_sz_max, host_ce_config_wlan */
+	if (pipe_id == 4 && ce4_ring == NULL) {
+		return "the CE4 ring is not programmed";
+	}
+	if (length == 0 || length > s->maxlen) {	/* src_sz_max, host_ce_config_wlan */
 		return "the length is outside the ring's max";
 	}
 	mask = s->nentries - 1;
@@ -750,7 +787,7 @@ htif_send(unsigned pipe_id, const void *buf, unsigned length)
 	if (((idx + 1) & mask) == (ce_rri[pipe_id] & mask)) {	/* DDR src read index */
 		return "the CE ring is full";
 	}
-	ring = ce_ring_page + (pipe_id == 0 ? 0 : 256);	/* CE0 ring, then CE3 (ce_init_pipes) */
+	ring = pipe_id == 4 ? ce4_ring : ce_ring_page + (pipe_id == 0 ? 0 : 256);
 	memcpy(ce_tx_slot, buf, length);
 	desc = (uint32_t *)(ring + idx * 16);	/* 16 = sizeof ce_desc_64 */
 	desc[0] = (uint32_t)ce_tx_phys;
@@ -768,9 +805,10 @@ htif_send(unsigned pipe_id, const void *buf, unsigned length)
 
 /*
  * The HTC/WMI exchange, poll-only (ath10k core.c's ath10k_core_start order for the
- * NON_BMI firmware, minus HTT -- the HTT connect (ath10k_htt_connect) and the pktlog
- * connect inside ath10k_htc_start are the data plane, next task):
+ * NON_BMI firmware; the pktlog connect inside ath10k_htc_start is skipped):
  *   htc_wait_target   -- the target's HTC READY (message 1) on EP0, CE2 in
+ *   htt_connect       -- CONNECT_SERVICE HTT_DATA_MSG (0x300) on EP0/CE0
+ *   htt_setup         -- after unified-ready: version req, frag bank, rx ring (CE4)
  *   wmi_connect       -- CONNECT_SERVICE WMI_CONTROL (0x100) on EP0/CE0, resp eid
  *   htc_start         -- SETUP_COMPLETE_EX (msg 5) on EP0/CE0 (SNOC: flags 0)
  *   wait svc ready    -- WMI event 1 (service ready, TLV) on the WMI eid, CE2 in
@@ -827,6 +865,10 @@ struct htc_ctx {
 	uint8_t mac[6];
 	uint32_t ready_status;
 	unsigned ce1_seen, dropped;
+	bool htt_conn_resp, htt_ver;
+	unsigned htt_eid, htt_major, htt_minor, htt_rx_ind, htt_tx_compl, htt_other;
+	bool scan_done;
+	unsigned scan_events;
 };
 static struct htc_ctx htc_ctx;
 static uint8_t htc_seq[9];	/* per-endpoint HTC seq_no (ath10k_htc_prepare_tx_skb) */
@@ -1022,13 +1064,22 @@ htc_rx_ce2(const uint8_t *buf, unsigned nbytes)
 			say("wifi3990: htc: ready credits %u size %u eps %u\n",
 			    htc_ctx.credit_count, htc_ctx.credit_size, htc_ctx.max_ep);
 		} else if (msg == 3 && plen >= 8) {	/* HTC_MSG_CONNECT_SERVICE_RESP */
-			htc_ctx.conn_svc = get16(payload + 2);
-			htc_ctx.conn_status = payload[4];
-			htc_ctx.wmi_eid = payload[5];
-			htc_ctx.conn_max = get16(payload + 6);
-			htc_ctx.conn_resp = true;
-			say("wifi3990: htc: connect svc %#x status %u eid %u max %u\n",
-			    htc_ctx.conn_svc, htc_ctx.conn_status, htc_ctx.wmi_eid, htc_ctx.conn_max);
+			unsigned svc = get16(payload + 2);
+
+			if (svc == 0x300) {	/* HTT_DATA_MSG: separate fields */
+				htc_ctx.htt_eid = payload[5];
+				htc_ctx.htt_conn_resp = payload[4] == 0;
+				say("wifi3990: htc: htt connect status %u eid %u max %u\n",
+				    payload[4], payload[5], get16(payload + 6));
+			} else {
+				htc_ctx.conn_svc = svc;
+				htc_ctx.conn_status = payload[4];
+				htc_ctx.wmi_eid = payload[5];
+				htc_ctx.conn_max = get16(payload + 6);
+				htc_ctx.conn_resp = true;
+				say("wifi3990: htc: connect svc %#x status %u eid %u max %u\n",
+				    htc_ctx.conn_svc, htc_ctx.conn_status, htc_ctx.wmi_eid, htc_ctx.conn_max);
+			}
 		} else {
 			say("wifi3990: htc: ep0 msg %u len %u (ignored)\n", msg, plen);
 		}
@@ -1059,18 +1110,45 @@ htc_rx_ce2(const uint8_t *buf, unsigned nbytes)
 	say("wifi3990: htc: rx eid %u len %u (not connected, dropped)\n", eid, plen);
 }
 
+/* CE1 carries the HTT endpoint (dl_pipe=1, service map): HTC-framed HTT
+ * target->host messages. Version-conf (type 0: minor, major) completes the
+ * htt_setup wait; rx-ind (1) and tx-compl (7) are counted this round. */
 static void
 ce1_drain(void)
 {
 	const uint8_t *buf;
+	unsigned n;
 
-	while (ce_rx_next(&ce_dst[0], &buf) > 0) {
-		htc_ctx.ce1_seen++;	/* counted only: HTT is not connected yet */
+	while ((n = ce_rx_next(&ce_dst[0], &buf)) > 0) {
+		htc_ctx.ce1_seen++;
+		if (htc_ctx.htt_conn_resp && n >= 9 && buf[0] == htc_ctx.htt_eid) {
+			unsigned len = get16(buf + 2);
+			unsigned trailer = (buf[1] & 2) ? buf[4] : 0;
+
+			if (len >= 1 && get16(buf + 2) + 8 <= n && trailer <= len) {
+				const uint8_t *p = buf + 8;
+				unsigned plen = len - trailer;
+
+				if (plen >= 1 && p[0] == 0 && plen >= 3) {
+					htc_ctx.htt_minor = p[1];
+					htc_ctx.htt_major = p[2];
+					htc_ctx.htt_ver = true;
+					say("wifi3990: htt: version %u.%u\n", p[2], p[1]);
+				} else if (plen >= 1 && p[0] == 1) {
+					htc_ctx.htt_rx_ind++;
+				} else if (plen >= 1 && p[0] == 7) {
+					htc_ctx.htt_tx_compl++;
+				} else {
+					htc_ctx.htt_other++;
+				}
+			}
+		}
 		ce_rx_post(&ce_dst[0]);
 	}
 }
 
-enum htc_wait { WAIT_HTCREADY, WAIT_CONNRESP, WAIT_SVCRDY, WAIT_WMIREADY };
+enum htc_wait { WAIT_HTCREADY, WAIT_CONNRESP, WAIT_SVCRDY, WAIT_WMIREADY,
+    WAIT_HTTRESP, WAIT_HTTPVER, WAIT_SCANDONE };
 
 static bool
 htc_wait(enum htc_wait what, unsigned ms)
@@ -1096,6 +1174,15 @@ htc_wait(enum htc_wait what, unsigned ms)
 			break;
 		case WAIT_WMIREADY:
 			if (htc_ctx.ready) return true;
+			break;
+		case WAIT_HTTRESP:
+			if (htc_ctx.htt_conn_resp) return true;
+			break;
+		case WAIT_HTTPVER:
+			if (htc_ctx.htt_ver) return true;
+			break;
+		case WAIT_SCANDONE:
+			if (htc_ctx.scan_done) return true;
 			break;
 		}
 		if (i >= ms) {
@@ -1255,6 +1342,137 @@ wmi_build_init(void)
 }
 
 static void
+put64(uint8_t *p, uint64_t v)
+{
+	put32(p, (uint32_t)v);
+	put32(p + 4, (uint32_t)(v >> 32));
+}
+
+/* HTT setup (ath10k_htt_setup, htt.c; LL/64 tx ops for SNOC): version req,
+ * frag-desc bank cfg, rx ring cfg, aggr cfg. Buffers are allocated once and
+ * never freed (the rings' rule): the frag bank is 1056 ext descs of 72 B
+ * (htt_msdu_ext_desc_64), the rx ring 2048 paddrs + 2048 buffers of 2048 B
+ * (HTT_RX_RING_SIZE / HTT_RX_BUF_SIZE). ponytail: no refill logic -- the
+ * ring is filled once; fw-written entries surface as rx-ind counts on CE1. */
+static uint64_t htt_frag_phys;
+static uint64_t htt_rxring_phys, htt_rxbufs_phys, htt_rxidx_phys;
+static bool htt_setup_done;
+
+static const char *
+htt_setup(void)
+{
+	uint8_t msg[64];
+	vm_offset_t page = 0;
+	unsigned i;
+	const char *problem;
+
+	if (htt_setup_done) {
+		return NULL;
+	}
+	/* ath10k_htt_h2t_ver_req_msg: hdr type 0 + ver_req pad = 4 B on CE4 */
+	bzero(msg, sizeof(msg));
+	problem = htc_send_msg(htc_ctx.htt_eid, 4, msg, 4);
+	if (problem != NULL) {
+		return problem;
+	}
+	if (!htc_wait(WAIT_HTTPVER, 3000)) {
+		return "no HTT version response";
+	}
+	if (htc_ctx.htt_major != 2 && htc_ctx.htt_major != 3) {
+		return "the HTT version is unsupported";
+	}
+	if (kmem_alloc_contig(kernel_map, &page, 76032, 0, 0, 0,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
+	    page == 0 || kvtophys(page) == 0) {
+		return "the HTT frag bank could not be allocated";
+	}
+	htt_frag_phys = kvtophys(page);
+	/* ath10k_htt_send_frag_desc_bank_cfg_64: type 6, 1 bank, desc 72 B,
+	 * ids 0..1055 (max_num_pending_tx-1), q_state zero (no peer-flow-control
+	 * alloc, htt_tx.c) except record_size 1. */
+	bzero(msg, sizeof(msg));
+	msg[0] = 6;
+	msg[2] = 1;
+	msg[3] = 72;
+	put64(msg + 4, htt_frag_phys);
+	put16(msg + 36, 0);
+	put16(msg + 38, 1055);
+	msg[60] = 1;
+	problem = htc_send_msg(htc_ctx.htt_eid, 4, msg, 64);
+	if (problem != NULL) {
+		return problem;
+	}
+	/* ath10k_htt_rx_alloc + _send_rx_ring_cfg_64 */
+	page = 0;
+	if (kmem_alloc_contig(kernel_map, &page, 2048 * 2048, 0, 0, 0,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
+	    page == 0 || kvtophys(page) == 0) {
+		return "the HTT rx buffers could not be allocated";
+	}
+	htt_rxbufs_phys = kvtophys(page);
+	{
+		uint8_t *bufs = (uint8_t *)page;
+		vm_offset_t ring = 0;
+
+		if (kmem_alloc_contig(kernel_map, &ring, 2048 * 8, 0, 0, 0,
+		    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
+		    ring == 0 || kvtophys(ring) == 0) {
+			return "the HTT rx ring could not be allocated";
+		}
+		htt_rxring_phys = kvtophys(ring);
+		for (i = 0; i < 2048; i++) {
+			put64((uint8_t *)ring + i * 8, htt_rxbufs_phys + i * 2048);
+		}
+		FlushPoC_DcacheRegion(bufs, 2048 * 2048);
+		FlushPoC_DcacheRegion(ring, 2048 * 8);
+	}
+	page = 0;
+	if (kmem_alloc_contig(kernel_map, &page, 4096, 0, 0, 0,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
+	    page == 0 || kvtophys(page) == 0) {
+		return "the HTT rx index could not be allocated";
+	}
+	htt_rxidx_phys = kvtophys(page);
+	/* rx_ring_setup_64: type 2, 1 ring, len 2048, bufsize 2048, all flags,
+	 * fw_idx init 0, wcn3990 desc offsets in 4-byte words (htt.c get_offsets) */
+	bzero(msg, sizeof(msg));
+	msg[0] = 2;
+	msg[1] = 1;
+	put64(msg + 4, htt_rxidx_phys);
+	put64(msg + 12, htt_rxring_phys);
+	put16(msg + 20, 2048);
+	put16(msg + 22, 2048);
+	put16(msg + 24, 0xffff);
+	put16(msg + 26, 74);	/* mac80211_hdr (rx_hdr_status) */
+	put16(msg + 28, 90);	/* msdu_payload */
+	put16(msg + 30, 27);	/* ppdu_start */
+	put16(msg + 32, 37);	/* ppdu_end */
+	put16(msg + 34, 4);	/* mpdu_start */
+	put16(msg + 36, 26);	/* mpdu_end */
+	put16(msg + 38, 7);	/* msdu_start */
+	put16(msg + 40, 12);	/* msdu_end */
+	put16(msg + 42, 1);	/* rx_attention */
+	put16(msg + 44, 2);	/* frag_info */
+	problem = htc_send_msg(htc_ctx.htt_eid, 4, msg, 48);
+	if (problem != NULL) {
+		return problem;
+	}
+	/* ath10k_htt_h2t_aggr_cfg_msg_v2: type 5, ampdu 64, amsdu 3 (defaults) */
+	bzero(msg, sizeof(msg));
+	msg[0] = 5;
+	msg[1] = 64;
+	msg[2] = 3;
+	problem = htc_send_msg(htc_ctx.htt_eid, 4, msg, 4);
+	if (problem != NULL) {
+		return problem;
+	}
+	htt_setup_done = true;
+	say("wifi3990: htt: setup done (frag bank %#llx, rx ring %#llx)\n",
+	    (unsigned long long)htt_frag_phys, (unsigned long long)htt_rxring_phys);
+	return NULL;
+}
+
+static void
 htif_cause_token(void)
 {
 	uint32_t raw = rd(WCN3990_CE_BASE + 0x0024c000);
@@ -1276,6 +1494,25 @@ htc_wmi_exchange(void)
 	/* ath10k_htc_wait_target: 1 s (ATH10K_HTC_WAIT_TIMEOUT_HZ), polled here */
 	if (!htc_wait(WAIT_HTCREADY, 1000)) {
 		problem = "no HTC ready from the firmware";
+		goto out;
+	}
+	/* ath10k_htt_connect (core.c order: HTT before WMI): CONNECT_SERVICE
+	 * HTT_DATA_MSG (SVC(3,0)=0x300); flags = DISABLE_CREDIT_FLOW_CTRL only
+	 * (tx_alloc 0 for non-WMI services, htc.c) */
+	bzero(msg, sizeof(msg));
+	put16(msg, 2);
+	put16(msg + 2, 0x300);
+	put16(msg + 4, 1u << 3);
+	problem = htc_send_msg(0, 0, msg, 8);
+	if (problem != NULL) {
+		goto out;
+	}
+	if (!htc_wait(WAIT_HTTRESP, 1000)) {
+		problem = "no HTC connect response for HTT";
+		goto out;
+	}
+	if (htc_ctx.htt_eid >= 9) {
+		problem = "the HTC HTT connect was refused";
 		goto out;
 	}
 	/* ath10k_wmi_connect: CONNECT_SERVICE for WMI_CONTROL (SVC(1,0)=0x100) on
@@ -1324,10 +1561,12 @@ htc_wmi_exchange(void)
 	    htc_ctx.abi0 >> 24, htc_ctx.abi0 & 0xffffff, htc_ctx.abi1 >> 16, htc_ctx.abi1 & 0xffff,
 	    htc_ctx.svc_count, htc_ctx.mac[0], htc_ctx.mac[1], htc_ctx.mac[2], htc_ctx.mac[3],
 	    htc_ctx.mac[4], htc_ctx.mac[5], htc_ctx.ready_status);
+	problem = htt_setup();	/* ath10k_htt_setup: version + frag bank + rx ring */
 out:
 	htif_cause_token();
-	say("wifi3990: ce1 drained %u packets (counted only), ce2 dropped %u\n",
-	    htc_ctx.ce1_seen, htc_ctx.dropped);
+	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u other %u), ce2 dropped %u\n",
+	    htc_ctx.ce1_seen, htc_ctx.htt_rx_ind, htc_ctx.htt_tx_compl, htc_ctx.htt_other,
+	    htc_ctx.dropped);
 	return problem;
 }
 
