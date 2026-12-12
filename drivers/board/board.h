@@ -214,9 +214,11 @@ struct hakios_board {
 		uint32_t tx_macro, va_macro;    /* the codec macros for capture */
 		uint32_t tx_swr, tx_swr_hctl;   /* the SoundWire master of the capture side, and its hardware control register */
 		uint32_t lpi, lpi_slew;         /* the subsystem's own pins, and their slew rates */
+		uint32_t lpi_slew2;            /* optional (soc lpass): the second slew register (pins >= 16); 0 = lpi_slew + 4 */
 		uint8_t swr_tx_pin_count;
 		uint8_t swr_tx_pins[4];         /* the TX SoundWire's pins among them: its clock, then its data lines */
 		uint8_t swr_tx_slew[4];         /* ... each one's field (two bits) in the slew register */
+		uint8_t swr_tx_function[4];    /* ... each one's function on its LPASS pin (0: mic.c legacy states) */
 	} lpass;
 
 	/* the way to the SoC's other processors (soc: ipc { }) */
