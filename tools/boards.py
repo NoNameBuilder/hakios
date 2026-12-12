@@ -176,7 +176,7 @@ BOARD_SCHEMA = {
     'touch_i2c': {'sda': (int, True), 'scl': (int, True), 'interrupt': (int, True), 'reset': (int, True),
                   'address': (int, True), 'contacts': (int, True), 'coordinates': ([int], True),
                   'io_supply': (str, False), 'analog_supply': (str, False), 'analog_millivolts': (int, False),
-                  'analog_enable': (int, False), 'dvdd': (int, False)},
+                  'analog_enable': (int, False), 'dvdd': (int, False), 'glove': (int, False)},
     'bluetooth': {'serial_engine': (int, True), 'wrapper': (int, True), 'clocks': ([int], True),
                   'clock_source': (int, True), 'vote_register': (int, True), 'votes': ([int], True),
                   'uart_pins': ([int], True), 'uart_function': (int, True), 'enable_ppid': (int, True),
@@ -1413,6 +1413,7 @@ def table_text(socs, boards):
                 f'.analog_enable = {wired.get("analog_enable", -1)}, .dvdd = {wired.get("dvdd", 0):#06x},',
                 f'\t\t\t{supplies.strip() + " " if supplies else ""}.analog_mv = {wired.get("analog_millivolts", 0)},',
                 f'\t\t\t.max_x = {wired["coordinates"][0]}, .max_y = {wired["coordinates"][1]},',
+                f'			.glove = {wired.get("glove", 0)},',
                 '\t\t},',
             ]
         amps = board.get('speaker')

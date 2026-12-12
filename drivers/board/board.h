@@ -334,6 +334,7 @@ struct hakios_board {
 		                                 * this driver's to switch (always on, or switched by the pin above) */
 		uint16_t analog_mv;             /* what the analog supply is asked for, in millivolts; 0 without one */
 		uint32_t max_x, max_y;          /* the largest coordinates the controller reports */
+		uint8_t glove;                   /* sec_ts only: set its glove sensing bit at bring-up; 0: untouched */
 	} touch_i2c;
 
 	/* Bluetooth H4 wiring (board: bluetooth { }); GCC offsets are explicit, including the RCG. */

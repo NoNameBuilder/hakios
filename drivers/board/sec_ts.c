@@ -825,6 +825,30 @@ command(uint8_t reg)
 	return answered;
 }
 
+/* the touch-function bitmask (register 0x30, two bytes): the glove bit set into what the chip
+ * has, the rest kept (the vendor's sec_ts_set_touch_function, sec_ts.c there) */
+static bool
+glove_enable(void)
+{
+	uint8_t functions[2];
+	bool answered;
+
+	if (!regs_read(SEC_TS_CMD_SET_TOUCHFUNCTION, functions, sizeof(functions))) {
+		return false;
+	}
+	functions[0] |= SEC_TS_BIT_SETFUNC_GLOVE;
+	if (!bus_take()) {
+		return false;
+	}
+	i2c_gpio_start(&i2c_bus);
+	answered = i2c_gpio_write(&i2c_bus, (uint8_t)(ADDRESS << 1)) &&
+		i2c_gpio_write(&i2c_bus, SEC_TS_CMD_SET_TOUCHFUNCTION) &&
+		i2c_gpio_write(&i2c_bus, functions[0]) && i2c_gpio_write(&i2c_bus, functions[1]);
+	i2c_gpio_stop(&i2c_bus);
+	bus_give_back();
+	return answered;
+}
+
 /* ---- touches ------------------------------------------------------------------------------------------- */
 
 static struct { bool down; uint32_t x, y, kind; } contact[10];
@@ -941,6 +965,9 @@ status(const uint8_t *event)
 	if (stype == SEC_TS_STYPE_INFO && event[1] == SEC_TS_ACK_BOOT_COMPLETE && event[2] == 0x20) {
 		say("sec_ts: the chip completed a boot: every finger is released, sense-on again\n");
 		release_all();
+		if (WIRED->glove) {
+			(void)glove_enable();
+		}
 		(void)command(SEC_TS_CMD_SENSE_ON);
 	}
 }
@@ -1219,6 +1246,13 @@ sec_ts_thread(__unused void *parameter, __unused wait_result_t result)
 	}
 	power_on();
 	ready = identify_any_order(IDENTITY_TRIES);
+	if (ready && WIRED->glove) {
+		if (glove_enable()) {
+			say("sec_ts: touch: glove on\n");
+		} else {
+			say("sec_ts: touch: glove bit could not be written: continuing without it\n");
+		}
+	}
 	if (ready && !command(SEC_TS_CMD_SENSE_ON)) {
 		say("sec_ts: the sense-on command was not acknowledged\n");
 		ready = false;
