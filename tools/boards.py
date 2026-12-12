@@ -132,7 +132,8 @@ SOC_SCHEMA = {
               'sdhc1': (int, False), 'sdhc1_size': (int, False),
               'gcc_sdcc2_ahb_cbcr': (int, False), 'gcc_sdcc2_apps_cbcr': (int, False), 'gcc_sdcc2_apps_src': (int, False),
               'gcc_sdcc1_ahb_cbcr': (int, False), 'gcc_sdcc1_apps_cbcr': (int, False), 'gcc_sdcc1_apps_src': (int, False),
-              'bus_width': (int, False), 'hc_irq': (int, False), 'cd_gpio': (int, False)},
+              'bus_width': (int, False), 'hc_irq': (int, False), 'cd_gpio': (int, False),
+              'io_supply': (str, False)},
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
                 'domains': ([int], False), 'domain_cores': ([int], True)},
@@ -754,6 +755,9 @@ def load_soc(path, problems):
             if isinstance(sdhci.get(key), int) and (sdhci[key] & 3 or not 0 <= sdhci[key] < 0x1f0000):
                 problems.add(f'{shown(path)} [sdhci]', f'{key} is a register\'s offset in GCC: a multiple of 4 '
                              'below 0x1f0000 (the size the sdhci driver maps of GCC)')
+        if 'io_supply' in sdhci and not sdhci['io_supply']:
+            problems.add(f'{shown(path)} [sdhci]', 'io_supply, when named, is its regulator\'s command-database '
+                             'name (the SDCC2 IO rail, asked at the 1.8V switch); absent asks for nothing')
     smmu = data.get('smmu')
     if isinstance(smmu, dict):
         for key in ('audio_stream', 'wifi_stream', 'camera_stream'):
@@ -1247,6 +1251,7 @@ def table_text(socs, boards):
                        f'.gcc_aggre_usb3_cbcr = {usb.get("gcc_aggre_usb3_cbcr", 0):#x} }},')
         sdhci = soc.get('sdhci')
         if sdhci:
+            io_supply = f', .io_supply = {c_string(sdhci["io_supply"])}' if 'io_supply' in sdhci else ''
             out.append(f'\t\t.sdhci = {{ .sdhc2 = {sdhci["sdhc2"]:#010x}, .sdhc2_size = {sdhci.get("sdhc2_size", 0):#x}, '
                        f'.gcc_sdcc2_ahb_cbcr = {sdhci.get("gcc_sdcc2_ahb_cbcr", 0):#x}, '
                        f'.gcc_sdcc2_apps_cbcr = {sdhci.get("gcc_sdcc2_apps_cbcr", 0):#x}, '
@@ -1256,7 +1261,7 @@ def table_text(socs, boards):
                        f'.gcc_sdcc1_apps_cbcr = {sdhci.get("gcc_sdcc1_apps_cbcr", 0):#x}, '
                        f'.gcc_sdcc1_apps_src = {sdhci.get("gcc_sdcc1_apps_src", 0):#x}, '
                        f'.bus_width = {sdhci.get("bus_width", 0)}, .hc_irq = {sdhci.get("hc_irq", 0)}, '
-                       f'.cd_gpio = {sdhci.get("cd_gpio", 0)} }},')
+                       f'.cd_gpio = {sdhci.get("cd_gpio", 0)}{io_supply} }},')
         scmi = soc.get('scmi_perf')
         if scmi:
             out.append(f'\t\t.scmi_perf = {{ .shmem = {scmi["shmem"]:#010x}, .mailbox = {scmi["mailbox"]:#010x}, '

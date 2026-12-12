@@ -528,6 +528,7 @@ struct hakios_board {
 		uint32_t gcc_sdcc2_ahb_cbcr, gcc_sdcc2_apps_cbcr, gcc_sdcc2_apps_src;
 		uint32_t gcc_sdcc1_ahb_cbcr, gcc_sdcc1_apps_cbcr, gcc_sdcc1_apps_src;
 		uint32_t bus_width, hc_irq, cd_gpio;
+		const char *io_supply;	/* SDCC2 IO rail RPMh name (sdmmc=7 1.8V switch); 0 = unsourced; sourced fallback ldoc6@0x41700 */
 	} sdhci;
 
 	/* CPU performance mailbox (soc: scmi-perf { }). */

@@ -164,6 +164,7 @@
 
 #include "kernel.h"
 #include "board.h"
+#include "regulator.h"	/* hakios_regulator_on(): the SDCC2 IO rail vote (sdmmc=7) */
 #include "log.h"
 #include "sdhci.h"				/* hakios_sdhci_read_sectors(): the read API */
 
@@ -319,6 +320,9 @@ static vm_offset_t tlmm;
 #define SDHCI_INT_DATA_END	0x00000002u
 #define SD_BLOCK_LEN		512u
 #define SD_CMD41_APP_OP_COND	41	/* SD_APP_OP_COND, R3 */
+#define SD_CMD11_SWITCH_VOLTAGE	11	/* SD_SWITCH_VOLTAGE, R1 ac (sd.h:16) */
+#define SD_OCR_S18R		(1u << 24)	/* 1.8V switching request/accepted (sd.h:40-41) */
+#define SDHCI_PRESENT_DAT0	(1u << 20)	/* PRESENT_STATE DAT0 level (sdhci.h:98) */
 #define SD_CMD55_APP_CMD	55	/* MMC_APP_CMD, R1 */
 #define SD_R1_APP_CMD		(1u << 5)
 #define SD_OCR_BUSY		0x80000000u	/* MMC_CARD_BUSY */
@@ -1487,6 +1491,90 @@ sdhc_write_test(void)
 	return true;
 }
 
+/* sdmmc=7: the 1.8 V signal-voltage switch, mainline's
+ * mmc_set_uhs_voltage() (core.c:1210-1273) in this driver's idiom:
+ * CMD11 (arg 0, R1|CRC|INDEX as MMC_RSP_R1|MMC_CMD_AC there), 1 ms,
+ * the card must hold DAT0 low (card_busy, core.c:1243-1248); then the
+ * IO rail vote, the HC2 1.8 V bit with the clock gated (the host
+ * switch keeps it gated >=10 ms, core.c:1195-1206; the msm host
+ * waits 5 ms for the rail and reads the bit back, sdhci-msm.c:
+ * 2369-2377); 1 ms more, DAT0 must be high again (core.c:1259-1265).
+ * There is no CMD48 in mainline -- the DAT0 level polls are the
+ * check. CMD11 is one-way: once sent the card expects 1.8 V, so the
+ * rail must be named before it is sent, and a failure after it
+ * leaves the card needing a power cycle (mainline power-cycles,
+ * core.c:1268-1272) -- the restore here clears the HC2 bit and votes
+ * the rail back to 2950 mV and says so. */
+static uint32_t sd_io_supply_asked;
+static bool
+sdhc_sd_voltage_switch(vm_offset_t sdhc, vm_offset_t gcc,
+		       const struct hakios_board *board)
+{
+	const char *rail = board->sdhci.io_supply;
+	uint32_t resp[4], word;
+	bool cmd11_sent = false, voted = false;
+
+	if (rail == NULL || rail[0] == '\0') {
+		say("sdmmc: 1.8v switch failed: no IO rail named in the "
+		    "profile (io_supply unsourced): refused before CMD11\n");
+		return false;
+	}
+	/* at the identification clock, gated for the switch */
+	rcgr_set_ident(gcc, board->sdhci.gcc_sdcc2_apps_src);
+	sdhc_clock_on(sdhc);
+	wr(sdhc + SDHCI_CLOCK_RESET, rd(sdhc + SDHCI_CLOCK_RESET) & ~0xffffu);
+	cmd11_sent = sdhc_cmd(sdhc, SD_CMD11_SWITCH_VOLTAGE, 0,
+			      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC |
+			      SDHCI_CMD_INDEX, 0, resp) &&
+		     (resp[0] & MMC_R1_ERRORS) == 0;
+	delay(1000);	/* 1 ms (core.c:1240) */
+	if (!cmd11_sent || (rd(sdhc + SDHCI_PRESENT_STATE) &
+			    SDHCI_PRESENT_DAT0) != 0) {
+		say("sdmmc: 1.8v switch failed: CMD11/DAT0-low check "
+		    "(present %#x)\n", rd(sdhc + SDHCI_PRESENT_STATE));
+		goto restore;
+	}
+	voted = hakios_regulator_on(rail, 1800, &sd_io_supply_asked, false);
+	if (!voted) {
+		say("sdmmc: 1.8v switch failed: IO rail %s vote at "
+		    "1800 mV refused\n", rail);
+		goto restore;
+	}
+	word = rd(sdhc + SDHCI_HOST_CONTROL2_WORD);
+	wr(sdhc + SDHCI_HOST_CONTROL2_WORD, word | SDHCI_HC2_VOLTAGE_180);
+	delay(5000);	/* rail settle (sdhci-msm.c:2369-2371) */
+	if ((rd(sdhc + SDHCI_HOST_CONTROL2_WORD) &
+	     SDHCI_HC2_VOLTAGE_180) == 0) {
+		say("sdmmc: 1.8v switch failed: HC2 1.8V bit did not stick\n");
+		goto restore;
+	}
+	delay(10000);	/* clock gated >=10 ms (core.c:1202) */
+	rcgr_set_ident(gcc, board->sdhci.gcc_sdcc2_apps_src);
+	sdhc_clock_on(sdhc);
+	delay(1000);	/* >=1 ms (core.c:1258) */
+	if ((rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_PRESENT_DAT0) == 0) {
+		say("sdmmc: 1.8v switch failed: DAT0 still low after "
+		    "1.8V (present %#x)\n", rd(sdhc + SDHCI_PRESENT_STATE));
+		goto restore;
+	}
+	say("sdmmc: 1.8v switch ok: IO rail %s at 1800 mV, HC2 bit set\n",
+	    rail);
+	return true;
+
+restore:
+	word = rd(sdhc + SDHCI_HOST_CONTROL2_WORD);
+	wr(sdhc + SDHCI_HOST_CONTROL2_WORD, word & ~SDHCI_HC2_VOLTAGE_180);
+	if (sd_io_supply_asked != 0) {
+		hakios_regulator_on(rail, 2950, &sd_io_supply_asked, false);
+	}
+	rcgr_set_ident(gcc, board->sdhci.gcc_sdcc2_apps_src);
+	sdhc_clock_on(sdhc);
+	say("sdmmc: 1.8v switch failed%s: HC2 bit cleared, rail back to "
+	    "2950 mV if voted; card may need a power cycle\n",
+	    cmd11_sent ? " after CMD11" : "");
+	return false;
+}
+
 /* the vendor DLL helpers live below with the HS200 attempt; the UHS
  * attempt (SDR104) uses the same ones */
 static bool sdhc_dll_init(vm_offset_t sdhc, bool tassadar, unsigned rung);
@@ -1521,7 +1609,8 @@ static bool sdhc_dll_phase(vm_offset_t sdhc, unsigned phase);
  * back to 0. */
 static void
 sdhc_sd_uhs_attempt(vm_offset_t sdhc, vm_offset_t gcc,
-		    const struct hakios_board *board, uint32_t rca, bool ccs)
+		    const struct hakios_board *board, uint32_t rca, bool ccs,
+		    bool volt180, bool s18a)
 {
 	uint8_t scr[8], status[64], pattern[64];
 	uint32_t resp[4], word, major, minor;
@@ -1562,6 +1651,22 @@ sdhc_sd_uhs_attempt(vm_offset_t sdhc, vm_offset_t gcc,
 	    (status[13] & SD_MODE_UHS_SDR50) ? "yes" : "no");
 	function = (status[13] & SD_MODE_UHS_SDR104) ?
 		SD_UHS_SDR104_SPEED : SD_UHS_SDR50_SPEED;
+	/* sdmmc>=7: the voltage switch lands here, after the support
+	 * check reads (SCR/CMD6 CHECK at 3.3 V) and before CMD6 SET --
+	 * mainline switches during identify, before any speed switch
+	 * (sd.c:892-894); the SET below is the first speed command.
+	 * =6 keeps the HC2-bit-only attempt (96f6f9d9). */
+	if (volt180) {
+		if (!s18a) {
+			say("sdmmc: 1.8v switch failed: card did not accept "
+			    "S18A at ACMD41: refused untouched\n");
+			return;
+		}
+		if (!sdhc_sd_voltage_switch(sdhc, gcc, board)) {
+			say("sdmmc: uhs failed, default restored\n");
+			return;
+		}
+	}
 
 	/* CMD6 SET group 0 (mode 1) to the chosen function */
 	ok = sdhc_data_block(sdhc, SD_CMD6_SWITCH_FUNC,
@@ -1668,6 +1773,11 @@ restore:
 	word = rd(sdhc + SDHCI_HOST_CONTROL2_WORD);
 	word &= ~(SDHCI_HC2_UHS_MASK | SDHCI_HC2_VOLTAGE_180);
 	wr(sdhc + SDHCI_HOST_CONTROL2_WORD, word);
+	if (volt180 && board->sdhci.io_supply != NULL &&
+	    sd_io_supply_asked != 0) {
+		hakios_regulator_on(board->sdhci.io_supply, 2950,
+				    &sd_io_supply_asked, false);
+	}
 	sdhc_data_block(sdhc, SD_CMD6_SWITCH_FUNC, (1u << 24), status, 64,
 			false);
 	say("sdmmc: uhs failed, default restored\n");
@@ -1684,7 +1794,7 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 {
 	vm_offset_t gcc, sdhc;
 	uint32_t size, resp[4], ocr_arg, rca = 0, sectors = 0, csd_struct;
-	bool sd2 = false, ccs = false, inserted;
+	bool sd2 = false, ccs = false, inserted, s18a = false;
 	bool read_block0 = level >= 3;
 
 	if (board->clocks.gcc == 0 || board->sdhci.gcc_sdcc2_ahb_cbcr == 0 ||
@@ -1787,6 +1897,11 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 	 * 10 ms period (mmc_send_app_op_cond() + mmc_wait_for_app_cmd());
 	 * CMD55 must answer with the application-command bit set. */
 	ocr_arg = SD_OCR_VOLTAGE_32_34 | (ccs ? SD_OCR_CCS : 0);
+	/* sdmmc>=7 asks for the 1.8 V switch (sd.c:871: the host
+	 * supports UHS); =1..6 request nothing, byte-identical */
+	if (level >= 7) {
+		ocr_arg |= SD_OCR_S18R;
+	}
 	for (unsigned tries = 0; ; tries++) {
 		if (!sdhc_cmd(sdhc, SD_CMD55_APP_CMD, 0,
 			      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX, 0, resp) ||
@@ -1811,6 +1926,10 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 		delay(10000);
 	}
 	ccs = (resp[0] & SD_OCR_CCS) != 0;	/* the card's own capacity status */
+	s18a = (resp[0] & SD_OCR_S18R) != 0;	/* SD_ROCR_S18A (sd.h:41) */
+	if (level >= 7) {
+		say("sdmmc: S18A %s\n", s18a ? "accepted" : "not offered");
+	}
 
 	/* CMD2: the CID, all cards, said raw (mmc_send_cid()) */
 	if (!sdhc_cmd(sdhc, SD_CMD2_SEND_CID, 0,
@@ -1883,7 +2002,8 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
 	 * whatever speed the attempt leaves. =1..5 are unchanged;
 	 * the attempt's failure restores default timing. */
 	if (level >= 6) {
-		sdhc_sd_uhs_attempt(sdhc, gcc, board, rca, ccs);
+		sdhc_sd_uhs_attempt(sdhc, gcc, board, rca, ccs, level >= 7,
+				    s18a);
 	}
 	if (!read_block0) {
 		return;
