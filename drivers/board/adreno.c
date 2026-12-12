@@ -839,7 +839,7 @@ measure_quietly(uint32_t select)
 static bool
 measure_clocks(void)
 {
-	static const struct {
+	struct {
 		const char *name;
 		uint32_t select;
 	} clocks[] = {
