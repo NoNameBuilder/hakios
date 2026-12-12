@@ -2482,6 +2482,7 @@ rail_vote(uint32_t level, const uint16_t *rail, unsigned rail_levels, const uint
 static struct block gpu = { "gpu", 0, 0x40000 };                        /* soc: adreno { } gpu */
 #define GPU_WORD(n)             (4u * (n))
 #define RBBM_INT_0_STATUS       GPU_WORD(0x0201)
+#define RBBM_INT_0_MASK         GPU_WORD(0x0038)   /* a6xx.xml:2658; mainline writes A6XX_INT_MASK in hw_init (a6xx_gpu.c:1129) */
 #define RBBM_STATUS             GPU_WORD(0x0210)
 #define RBBM_CLOCK_CNTL         GPU_WORD(0x00ae)
 #define CP_RB_BASE              GPU_WORD(0x0800)
@@ -3200,6 +3201,7 @@ step_core_start(void)
 		put(&gpu, "cp_sqe_stat_addr", CP_SQE_STAT_ADDR, 1);
 		printf("gpu: sqe opcode error %#x\n", rd(gpu.base + CP_SQE_STAT_DATA));
 	}
+	printf("gpu: rbbm int mask %#x\n", rd(gpu.base + RBBM_INT_0_MASK));	/* (never written here: the poll model; named so the boot value is on record) */
 	get(&smmu, "sgfsr", SMMU_SGFSR);
 	get(&smmu, "sgfsynr0", SMMU_SGFSR + 8);
 	get(&smmu, "sgfsynr1", SMMU_SGFSR + 12);
