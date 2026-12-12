@@ -399,12 +399,22 @@ Exact first-boot sequence, token to print (audited against the code, varboot rou
    once and marks `/private/var/.hakios-var-moved` (`init.c:1586-1593`); later boots see
    the marker and keep the volume as left (`init.c:1548`).
 
-Known cosmetic residue: stock launchd's internal `mount_apfs` job still stalls matching
-`AppleAPFSVolume` (section 4); stage0's native mount above bypasses it for Data. A candidate
-mask-bind in `flash_root` (`init.c`, bind an empty file over
-`/System/Library/Filesystems/apfs.fs/mount_apfs` post-switch) is identified but not landed --
-no file-bind precedent exists in this tree (`bind_dir`, `init.c:97-107`, is directory-only) --
-to be settled on the device visit.
+Stock launchd's internal `mount_apfs` job is masked in `flash_root` (maskbind round,
+hakios `ba62a8b3`): after the HAL bind and before switch-root, `bind_file` mounts this
+image's `etc/motd` (0644) over `/flash/System/Library/Filesystems/apfs.fs/mount_apfs`
+(`init.c` `bind_file`, beside `bind_dir` at `init.c:97-107`), expected token
+`init: mount_apfs masked`. XNU audit behind it: bindfs builds its root node with the
+lower vnode's type (`bsd/miscfs/bindfs/bind_subr.c` `bind_getnewvnode`) and forwards
+open/read/pagein (`bind_vnops.c`), mount updates are refused (`bind_vfsops.c:135`), and
+`mount_common` imposes no directory requirement on the covered vnode
+(`bsd/vfs/vfs_syscalls.c`). The bind runs inside `flash_root`, so it is gated by the
+`root_apfs=` token alone and precedes `run_rc` → `exec /sbin/launchd` by construction --
+no race with launchd's internal jobs. Fail-soft: a failed bind prints and counts one
+failed check; boot continues unmasked, as before. On the `launchd.darwin` system-image
+path (`init.c:231-243`) nothing is masked -- that image replaces launchd wholesale.
+First device boot with `root_apfs=`: expect `[ ok ] init: mount_apfs masked`; a FAIL
+there means the file bind did not take (see `bindfs … on …` line above it) and the old
+stall behaviour is unchanged.
 
 ## Why not the microSD slot
 
