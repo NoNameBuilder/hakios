@@ -748,17 +748,57 @@ pll2_khz(void)
 	return CAMERA.pll2_config[0] * XO_KHZ;
 }
 
-/* n of the M/N 1/n that makes a 24 MHz MCLK of PLL2 after a divider of 10; 0 (and said why) when none does */
-static uint32_t
-mclk_24mhz_n(void)
+/*
+ * Is this SoC file's pll2-config an Agera PLL's (SM7150's camcc_pll2), not a Zonda's (SM7325's)?
+ * ponytail: the discriminator is the word pattern of the two known profiles, not a probe of the
+ * silicon: Agera's profile leaves the fourth word (a Zonda's config_ctl_u1, nonzero on SM7325)
+ * at 0 and carries its config_ctl's bit 29. Zeroed configs (no camera profile) read as Zonda,
+ * so the legacy path below stays byte-identical for every board that has one.
+ */
+static bool
+pll2_agera(void)
 {
+	return CAMERA.pll2_config[3] == 0 && (CAMERA.pll2_config[1] & 0x20000000u) != 0;
+}
+
+/*
+ * The M/N plan for a 24 MHz MCLK from PLL2: Zonda's early output divided by 10 and a whole 1/n
+ * (n as before), or Agera's aux output -- PLL2 over the post-divider its user_ctl says
+ * (clk_alpha_2bit_div_table: field 0, 1, 3 give 1, 2, 4) -- divided by 1 (the RCG's divider
+ * field 0) and a whole 1/n (SM7150: 1920 MHz / 4 / 20, camcc-sm7150.c's ftbl_cam_cc_mclk0_clk_src).
+ * False (and said why) when PLL2 makes no 24 MHz that way.
+ */
+static bool
+mclk_24mhz_plan(uint32_t *n_out, uint32_t *hid_out)
+{
+	if (pll2_agera()) {
+		static const uint32_t div2bit[] = { 1, 2, 0, 4 };
+		uint32_t div = div2bit[(CAMERA.pll2_config[4] >> 8) & 3];
+		uint32_t aux, n;
+
+		if (!div) {
+			say("camera: PLL2's Agera post-divider field %#x is not a divider\n", (CAMERA.pll2_config[4] >> 8) & 3);
+			return false;
+		}
+		aux = pll2_khz() / div;
+		n = aux / 24000;
+		if (n < 2 || n > 255 || n * 24000 != aux) {
+			say("camera: PLL2 (Agera) aux at %u kHz (the SoC file's pll2-config) makes no 24 MHz by a whole 1/n\n", aux);
+			return false;
+		}
+		*n_out = n;
+		*hid_out = 0;
+		return true;
+	}
 	uint32_t n = pll2_khz() / 10 / 24000;
 
 	if (n < 2 || n > 255 || n * 10 * 24000 != pll2_khz()) {
 		say("camera: PLL2 at %u kHz (the SoC file's pll2-config) makes no 24 MHz by 10 and a whole 1/n\n", pll2_khz());
-		return 0;
+		return false;
 	}
-	return n;
+	*n_out = n;
+	*hid_out = 19;
+	return true;
 }
 
 static void
@@ -845,8 +885,41 @@ pll2_up(void)
 		return false;
 	}
 	pll2_switched = true;
+	const uint32_t *config = CAMERA.pll2_config;      /* L, config, config_u, config_u1/zonda-only, user */
+	if (pll2_agera()) {
+		/*
+		 * clk_agera_pll_configure() then the generic clk_alpha_pll_enable() (clk-alpha-pll.c):
+		 * Agera has no opmode register (the Zonda sequence's 0x28 is not one on it) and its
+		 * config/user registers sit where the Zonda's do, so only the bring-up differs: out of
+		 * bypass, 5 us, out of reset, PLL_LOCK_DET (mode bit 31), the outputs on through mode.
+		 * The profile carries no alpha or test_ctl values for this PLL, so none are written.
+		 * ponytail: an FSM-voted PLL (mode bit 20, which the guard above already refuses as
+		 * "voted for") is not voted for here, as on the Zonda path.
+		 */
+		if (!camcc_put(PLL2_BASE + PLL2_L_VAL, config[0], ~0u) ||
+		    !camcc_put(PLL2_BASE + PLL2_USER_CTL, config[4], ~0u) ||
+		    !camcc_put(PLL2_BASE + PLL2_CONFIG_CTL, config[1], ~0u) ||
+		    !camcc_put(PLL2_BASE + PLL2_CONFIG_CTL_U, config[2], ~0u) ||
+		    !camcc_put(PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) | 2u, 2)) {
+			return false;
+		}
+		spin_us(5);
+		if (!camcc_put(PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) | 4u, 4)) {
+			return false;
+		}
+		if (!wait_bits(PLL2_BASE + PLL2_MODE, 1u << 31, 1u << 31, 1000)) {
+			say("camera: camcc's PLL2 (Agera) does not lock (mode %#x)\n", rd(camcc + PLL2_BASE + PLL2_MODE));
+			give_up("a PLL that does not lock");
+			return false;
+		}
+		if (!camcc_put(PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) | 1u, 1)) {
+			return false;
+		}
+		say("camera: camcc's PLL2 (Agera) locked at %u MHz (mode %#x, user_ctl %#x)\n", pll2_khz() / 1000,
+		    rd(camcc + PLL2_BASE + PLL2_MODE), rd(camcc + PLL2_BASE + PLL2_USER_CTL));
+		return true;
+	}
 	/* clk_zonda_pll_configure() */
-	const uint32_t *config = CAMERA.pll2_config;      /* L, config, config_u, config_u1, user */
 
 	if (!camcc_put(PLL2_BASE + PLL2_L_VAL, config[0], ~0u) || !camcc_put(PLL2_BASE + PLL2_CONFIG_CTL, config[1], ~0u) ||
 	    !camcc_put(PLL2_BASE + PLL2_CONFIG_CTL_U, config[2], ~0u) || !camcc_put(PLL2_BASE + PLL2_CONFIG_CTL_U1, config[3], ~0u) ||
@@ -887,6 +960,15 @@ pll2_down(void)
 	if (!pll2_switched) {
 		return;
 	}
+	if (pll2_agera()) {
+		/* clk_alpha_pll_disable(): outputs off, 1 us, back into reset and bypass */
+		wr(camcc + PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) & ~1u);
+		spin_us(1);
+		wr(camcc + PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) & ~(2u | 4u));
+		pll2_switched = false;
+		say("camera: camcc's PLL2 (Agera) off (mode %#x)\n", rd(camcc + PLL2_BASE + PLL2_MODE));
+		return;
+	}
 	wr(camcc + PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) & ~1u);
 	wr(camcc + PLL2_BASE + PLL2_USER_CTL, rd(camcc + PLL2_BASE + PLL2_USER_CTL) & ~0xfu);
 	wr(camcc + PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) & ~6u);
@@ -900,9 +982,9 @@ static bool
 mclk_on(uint32_t khz)
 {
 	bool pll = khz == 24000;
-	uint32_t n = pll ? mclk_24mhz_n() : 0;
+	uint32_t n = 0, hid = 0;
 
-	if (pll && n == 0) {
+	if (pll && !mclk_24mhz_plan(&n, &hid)) {
 		give_up("an MCLK the PLL cannot make");
 		return false;
 	}
@@ -926,7 +1008,7 @@ mclk_on(uint32_t khz)
 		}
 	}
 	mclk_switched = true;
-	if (!camcc_put(MCLK_CFG_RCGR, (found_mclk_cfg_rcgr & ~0x371fu) | (pll ? (uint32_t)CAMERA.pll2_source << 8 | 2u << 12 | 19u : 0u << 8 | 1u), 0x371f) ||
+	if (!camcc_put(MCLK_CFG_RCGR, (found_mclk_cfg_rcgr & ~0x371fu) | (pll ? (uint32_t)CAMERA.pll2_source << 8 | 2u << 12 | hid : 0u << 8 | 1u), 0x371f) ||
 	    !camcc_put(MCLK_CMD_RCGR, rd(camcc + MCLK_CMD_RCGR) | CMD_UPDATE, 0)) {
 		return false;
 	}
@@ -1713,7 +1795,8 @@ rails(bool on)
 	return done;
 }
 
-/* camcc's PLL0 (Lucid; where it is: the SoC file's camera { } pll0): the registers of clk-alpha-pll.c's Lucid layout */
+/* camcc's PLL0 (Lucid, or Fabia where the SoC file's pll0-config is Fabia-shaped -- pll0_fabia();
+ * where it is: the SoC file's camera { } pll0): the registers of clk-alpha-pll.c's Lucid layout */
 #define PLL0                    (CAMERA.pll0)
 #define PLL_MODE                0x00            /* [0] outputs, [2] out of reset, [23] update bypass, [31] locked */
 #define PLL_L_VAL               0x04
@@ -1726,6 +1809,13 @@ rails(bool on)
 #define PLL_CONFIG_CTL_U1       0x20
 #define PLL_OPMODE              0x38            /* 0 standby, 1 run */
 #define PLL_ALPHA_VAL           0x40
+/* Fabia's different places for the same things (clk-alpha-pll.c's Fabia layout) */
+#define PLL_FRAC_VAL            0x38            /* the fraction; Lucid keeps it at PLL_ALPHA_VAL */
+#define PLL_FABIA_CONFIG_LO     0x14
+#define PLL_FABIA_CONFIG_HI     0x18
+#define PLL_FABIA_TEST_CTL      0x1c
+#define PLL_FABIA_TEST_CTL_U    0x20
+#define PLL_FABIA_OPMODE        0x2c            /* 0 standby, 1 run */
 
 static bool pll_on;
 
@@ -1747,6 +1837,20 @@ pll0_output_khz(bool odd)
 	uint32_t field = (CAMERA.pll0_config[6] >> (odd ? 12 : 8)) & 0xf;
 
 	return pll0_khz() / (odd ? (field ? field : 1) : field + 1);
+}
+
+/*
+ * Is this SoC file's pll0-config a Fabia PLL's (SM7150's camcc_pll0), not a Lucid's (SM7325's)?
+ * ponytail: the discriminator is the word pattern of the two known profiles, not a probe of the
+ * silicon: Fabia's cal_l is clk-alpha-pll.c's fixed 0x3f (word 1, where a Lucid profile carries
+ * its cal_l), its config words are absent (words 3 and 5, 0 where a Lucid's are nonzero), and
+ * its test_ctl is word 4. Zeroed configs read as Lucid, so the legacy path stays byte-identical.
+ */
+static bool
+pll0_fabia(void)
+{
+	return CAMERA.pll0_config[1] == 0x3f && CAMERA.pll0_config[3] == 0 && CAMERA.pll0_config[5] == 0 &&
+	       CAMERA.pll0_config[4] == 0x40000000u;
 }
 
 static bool
@@ -1774,6 +1878,54 @@ pll0_up(void)
 	if (rd(camcc + PLL0 + PLL_MODE) & 1) {
 		give_up("camcc's PLL0 is running already (somebody else's)");
 		return false;
+	}
+	if (pll0_fabia()) {
+		/*
+		 * clk_fabia_pll_configure() then clk_fabia_pll_enable(), in those orders, over the
+		 * profile's words as the SoC file documents them (L, cal_l, frac, config_hi, test_ctl,
+		 * test_ctl_hi, post_div, user_ctl_hi, config_lo): cal_l is Fabia's fixed 0x3f at 0x08,
+		 * the fraction at 0x38 (not Lucid's alpha at 0x40), config and test words at Fabia's
+		 * places, the post-divided bits [15:8] of user_ctl updated in place, zero words skipped
+		 * as clk_fabia_pll_configure() skips them. Then: hw-update bypass, out of reset; outputs
+		 * off, standby (0x2c), out of reset, run, PLL_LOCK_DET (mode bit 31), user_ctl's outputs
+		 * on, mode's outputs on. ponytail: Fabia's power-on self-calibration at a calibration
+		 * frequency (clk_fabia_pll_prepare()) is not replayed; bringing it out of reset at its
+		 * own L is what this sequence does, and calibration is the hardware's on that edge.
+		 * An FSM-voted PLL (mode bit 20) is likewise not voted for, as on the Lucid path.
+		 */
+		const uint32_t *c = CAMERA.pll0_config;
+
+		if ((c[0] && !camcc_any(PLL0 + PLL_L_VAL, c[0], ~0u)) || !camcc_any(PLL0 + PLL_CAL_L_VAL, c[1], ~0u) ||
+		    (c[2] && !camcc_any(PLL0 + PLL_FRAC_VAL, c[2], ~0u)) ||
+		    (c[8] && !camcc_any(PLL0 + PLL_FABIA_CONFIG_LO, c[8], ~0u)) ||
+		    (c[3] && !camcc_any(PLL0 + PLL_FABIA_CONFIG_HI, c[3], ~0u)) ||
+		    !camcc_any(PLL0 + PLL_USER_CTL, (rd(camcc + PLL0 + PLL_USER_CTL) & ~0xff00u) | (c[6] & 0xff00u), 0xff00) ||
+		    (c[4] && !camcc_any(PLL0 + PLL_FABIA_TEST_CTL, c[4], ~0u)) ||
+		    (c[5] && !camcc_any(PLL0 + PLL_FABIA_TEST_CTL_U, c[5], ~0u)) ||
+		    (c[7] && !camcc_any(PLL0 + PLL_USER_CTL_U, c[7], ~0u))) {
+			return false;
+		}
+		pll_on = true;
+		if (!camcc_any(PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) | 1u << 23, 1u << 23) ||
+		    !camcc_any(PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) | 1u << 2, 1u << 2) ||
+		    !camcc_any(PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) & ~1u, 1) ||
+		    !camcc_any(PLL0 + PLL_FABIA_OPMODE, 0, 1) ||
+		    !camcc_any(PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) | 1u << 2, 1u << 2) ||
+		    !camcc_any(PLL0 + PLL_FABIA_OPMODE, 1, 1)) {
+			return false;
+		}
+		if (!wait_bits(PLL0 + PLL_MODE, 1u << 31, 1u << 31, 1000)) {
+			say("camera: camcc's PLL0 (Fabia) does not lock (mode %#x)\n", rd(camcc + PLL0 + PLL_MODE));
+			give_up("a PLL that does not lock");
+			return false;
+		}
+		if (!camcc_any(PLL0 + PLL_USER_CTL, rd(camcc + PLL0 + PLL_USER_CTL) | 7, 7) ||
+		    !camcc_any(PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) | 1, 1)) {
+			return false;
+		}
+		say("camera: camcc's PLL0 (Fabia) locked at %u MHz (mode %#x, user_ctl %#x)\n", pll0_khz() / 1000,
+		    rd(camcc + PLL0 + PLL_MODE), rd(camcc + PLL0 + PLL_USER_CTL));
+		return true;
 	}
 	for (unsigned i = 0; i < sizeof(config) / sizeof(config[0]); i++) {
 		if (!camcc_any(PLL0 + config[i], CAMERA.pll0_config[i], ~0u)) {
@@ -1809,6 +1961,15 @@ static void
 pll0_down(void)
 {
 	if (!pll_on) {
+		return;
+	}
+	if (pll0_fabia()) {
+		/* clk_fabia_pll_disable(): outputs off, user_ctl's outputs off, standby (no reset) */
+		wr(camcc + PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) & ~1u);
+		wr(camcc + PLL0 + PLL_USER_CTL, rd(camcc + PLL0 + PLL_USER_CTL) & ~7u);
+		wr(camcc + PLL0 + PLL_FABIA_OPMODE, 0);
+		pll_on = false;
+		say("camera: camcc's PLL0 (Fabia) off (mode %#x)\n", rd(camcc + PLL0 + PLL_MODE));
 		return;
 	}
 	/* alpha_pll_lucid_disable(), then back into reset as it was found */
