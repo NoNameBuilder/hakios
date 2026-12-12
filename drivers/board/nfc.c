@@ -475,6 +475,20 @@ nfc_init_tail(const uint8_t *frame, int length, unsigned *ctrl_max)
 	return true;
 }
 
+/* Status byte of a CORE-group response (40 <oid> <status>...): the token-then-check
+ * shape every other command site in this file already uses inline (DISCOVER_MAP,
+ * DISCOVER, SELECT, DEACTIVATE, SET_POWER). CORE_INIT was the one site folding the
+ * status into its guard, so a refusal read as a generic not-understood. */
+static bool
+nfc_rsp_status(const uint8_t *frame, int length, uint8_t oid, unsigned *status)
+{
+	if (length < 4 || (frame[0] & 0xe0) != 0x40 || frame[1] != oid) {
+		return false;
+	}
+	*status = frame[3];
+	return true;
+}
+
 /* nfc=2: CORE_RESET, then CORE_INIT or the reset notification, as Android's in-kernel check does
  * (nq-nci.c nfcc_hw_check :927-1060, get_nfcc_hw_info :816-925): ven 10 ms three ways round,
  * reset command 20 00 01 00 (keep-config), the irq-polled response, and the hw tail that check
@@ -490,7 +504,7 @@ nci_look(unsigned *slave_out)
 	static uint8_t frame[64];
 	bool taken;
 	unsigned slave = W->address, other = (W->address == 0x28 ? 0x2b : 0x28);
-	unsigned plen, total, manufact, nci_ver = 0, feat = 0, num_if = 0, rst_status = 0, cfgstat = 0, ctrl_max = 0;
+	unsigned plen, total, manufact, nci_ver = 0, feat = 0, num_if = 0, rst_status = 0, cfgstat = 0, ctrl_max = 0, init_status = 0;
 	int length;
 
 	bus.sda = W->sda;
@@ -539,8 +553,16 @@ nci_look(unsigned *slave_out)
 			return false;
 		}
 		length = read_frame(slave, frame, sizeof(frame));
-		if (length < 6 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x01 || frame[3] != 0) {
+		if (length < 6 || !nfc_rsp_status(frame, length, 0x01, &init_status)) {
 			say("nfc: NCI look: init response not understood (len %d)\n", length);
+			if (length > 0) {
+				say_hex(frame, length);
+			}
+			return false;
+		}
+		cnt_status = init_status;
+		say("nfc: CORE_INIT rsp status %02x\n", init_status);
+		if (init_status != 0) {
 			if (length > 0) {
 				say_hex(frame, length);
 			}
