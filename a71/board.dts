@@ -121,7 +121,10 @@
 	// it only if a visit dump proves TZ expects a container base). Still refuses to start until
 	// ipc.ipcc and rpmh cmd-db are harvested (soc.dtsi): the disabled token, unchanged.
 	adsp {
-		firmware = "fw-audio-a71";
+		// "fw", not fw-audio-a71: userland/build.sh installs adsp.mdt/adsp.bNN into fw/ at every
+		// site (root/fw with ADSP=1, flashboot/fw, sysroot/fw), and adsp.c's root fallback
+		// (/<firmware>/adsp.mdt) and fastrpc.c's /fw/sensors both key off this name.
+		firmware = "fw";
 		memory = <0x93c00000>;
 		memory-size = <0x02800000>;
 	};
