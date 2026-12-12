@@ -3653,8 +3653,9 @@ chan_vcf_ok(unsigned center, unsigned bw)
 
 /* Usable local-cap half, computed-only: cfg80211_chandef_usable
  * (chan.c:1133) width-switch checks on LOCAL sband caps;
- * per-subchan flags loop (chan.c:1296) NOT modeled (see
- * vdev_chan_cand header). ath10k constructions: ht_supported
+ * per-subchan flags loop (chan.c:1296) + downgrade loop
+ * modeled in usable_mirror/usable_downgrade_cand below.
+ * ath10k constructions: ht_supported
  * iff WMI_HT_CAP_ENABLED (mac.c:4955), SUP_WIDTH_20_40 always
  * set and 40MHZ_INTOLERANT never set (mac.c:4962, grep 0 in
  * mac.c) so cap40==cap20; vht_supported=1 whenever the 5GHz
@@ -3721,8 +3722,9 @@ usable_cap_bits(void)
  * construction here; HT20 narrower<=20 always compatible
  * (chan.c:579); HT40 needs primary-40(VHT)==HT center
  * (chan.c:582 via chandef_primary :468), else HT retained.
- * usable() downgrade loop (mlme.c:918) NOT modeled:
- * per-subchan regdomain flags need rd->rules table;
+ * usable() downgrade loop modeled as token
+ * (usable_downgrade_cand): rd->rules from the ath
+ * world regdoms (regd.c:30-215) via rd_regdmn;
  * fw eeprom_rd stored from tag33 @0 (mainline rd
  * source mac.c:9937: WRDD-acpi else eeprom; ath10k
  * has no regchan event, regchan grep 0 in its tree).
