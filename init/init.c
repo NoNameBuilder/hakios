@@ -106,6 +106,20 @@ bind_dir(const char *from, const char *to)
 	return ok;
 }
 
+/* One file of this image shown in place of one of the volume's: bindfs over a file.
+ * bindfs builds its root node with the lower vnode's type (bind_subr.c bind_getnewvnode)
+ * and forwards open/read/pagein to it, so a regular file can be covered the same way. */
+static int
+bind_file(const char *from, const char *to)
+{
+	int ok = mount("bindfs", to, MNT_RDONLY, (void *)from) == 0;
+
+	if (!ok) {
+		printf("  bindfs %s on %s: %s\n", from, to, strerror(errno));
+	}
+	return ok;
+}
+
 /* An empty directory that is not on the volume, for a mount point (sysctl kern.apfs_synthetic). */
 static int
 synthetic_dir(const char *path)
@@ -248,6 +262,16 @@ flash_root(const char *dev)
 	    bind_dir(in_image("/xpc"), "/flash/System/Library/xpc"), "our launchd jobs, not Darwin's");
 	check(bind_dir(in_image("/hal"), "/flash/System/Library/Audio/Plug-Ins/HAL"),
 	    "our audio device, not Apple's plug-ins");
+	/*
+	 * Stock launchd spawns its internal mount job (/sbin/mount_apfs) before any plist
+	 * is read, and that program waits for an AppleAPFSVolume class this kernel never
+	 * creates (the volume arrives by mount(2), not IOKit). Cover the real file with
+	 * this image's etc/motd (0644: execve fails at once instead of stalling), so the
+	 * job dies fast; stage0 mounts the data volume itself. Fail-soft: a failed bind
+	 * is a failed check here and the boot goes on as it did without the mask.
+	 */
+	check(bind_file(in_image("/etc/motd"), "/flash/System/Library/Filesystems/apfs.fs/mount_apfs"),
+	    "init: mount_apfs masked");
 	if (stat("/fw", &fw_st) == 0) {
 		/* the audio DSP's firmware and the speakers' configuration, from the RAM image as in a RAM boot */
 		check(synthetic_dir("/flash/fw") && bind_dir("/fw", "/flash/fw"), "the firmware on /fw (adsp=1, sound=N)");
