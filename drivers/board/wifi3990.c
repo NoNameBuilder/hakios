@@ -938,6 +938,7 @@ struct htc_ctx {
 	 * IE parse first, see report) */
 	uint32_t phy_capab, num_rf_chains, fw_ht_cap, fw_vht_cap, fw_vht_mcs;
 	uint32_t hal_modes, hal_low2, hal_high2, hal_low5, hal_high5;
+	uint32_t eeprom_rd;
 	unsigned num_mem_reqs, svc_words, svc_count;
 	uint32_t svc_bmap[128];
 	struct { uint32_t req_id, unit_size, num_unit_info, num_units; } reqs[WMI_MAX_REQS];
@@ -1114,10 +1115,14 @@ wmi_parse_svc_ready(const uint8_t *p, unsigned len)
 			break;
 		case 33:	/* WMI_TLV_TAG_STRUCT_HAL_REG_CAPABILITIES (36 B) */
 			if (tlen >= 36) {
-				/* hal_reg_capabilities (wmi.h): wireless_modes
-				 * @16, chan ranges @20/@24 (2 GHz), @28/@32 (5 GHz).
+				/* hal_reg_capabilities (wmi.h): eeprom_rd @0
+				 * (mainline pull copies reg->eeprom_rd,
+				 * wmi-tlv.c:1372; rd fallback mac.c:9946),
+				 * wireless_modes @16, chan ranges @20/@24
+				 * (2 GHz), @28/@32 (5 GHz).
 				 * Token only: mainline's pull requires this tag
 				 * (-EPROTO absent); we stay fail-soft as before. */
+				htc_ctx.eeprom_rd = get32(v);
 				htc_ctx.hal_modes = get32(v + 16);
 				htc_ctx.hal_low2 = get32(v + 20);
 				htc_ctx.hal_high2 = get32(v + 24);
@@ -1143,11 +1148,12 @@ wmi_parse_svc_ready(const uint8_t *p, unsigned len)
 		}
 	}
 	htc_ctx.svc_ready = true;
-	say("wifi3990: wmi: service ready fw-build %#x abi %#x/%u mem-reqs %u services %u ht %#x vht %#x/%#x phy %#x rf %u modes %#x chan %u-%u/%u-%u\n",
+	say("wifi3990: wmi: service ready fw-build %#x abi %#x/%u mem-reqs %u services %u ht %#x vht %#x/%#x phy %#x rf %u modes %#x chan %u-%u/%u-%u rd %#x\n",
 		htc_ctx.fw_build, htc_ctx.abi0, htc_ctx.abi1, htc_ctx.num_mem_reqs, htc_ctx.svc_count,
 		htc_ctx.fw_ht_cap, htc_ctx.fw_vht_cap, htc_ctx.fw_vht_mcs,
 		htc_ctx.phy_capab, htc_ctx.num_rf_chains, htc_ctx.hal_modes,
-		htc_ctx.hal_low2, htc_ctx.hal_high2, htc_ctx.hal_low5, htc_ctx.hal_high5);
+		htc_ctx.hal_low2, htc_ctx.hal_high2, htc_ctx.hal_low5,
+		htc_ctx.hal_high5, htc_ctx.eeprom_rd);
 	return true;
 }
 
@@ -3247,8 +3253,13 @@ chan_vcf_ok(unsigned center, unsigned bw)
  * (chan.c:579); HT40 needs primary-40(VHT)==HT center
  * (chan.c:582 via chandef_primary :468), else HT retained.
  * usable() downgrade loop (mlme.c:918) NOT modeled:
- * per-subchan regdomain flags, country and local ext-nss
- * tx_highest are not stored (chan.c:1133, loop :1296).
+ * per-subchan regdomain flags need rd->rules table;
+ * fw eeprom_rd stored from tag33 @0 (mainline rd
+ * source mac.c:9937: WRDD-acpi else eeprom; ath10k
+ * has no regchan event, regchan grep 0 in its tree).
+ * ext_nss_cap=0 constant for WCN3990: hw_params entry
+ * has no vht160 fields (core.c:714), tx_highest stays
+ * 0 (mac.c:4940), so usable supp disjunct 3 is dead.
  * bcf1/bcf2 units: MHz. */
 static void
 vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
