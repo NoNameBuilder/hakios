@@ -1039,6 +1039,293 @@ htc_send_msg(unsigned eid, unsigned pipe, const uint8_t *payload, unsigned len)
 	return htif_send(pipe, htc_tx_buf, len + 8);
 }
 
+/* EEPROM rd -> alpha2, generated verbatim from ath regd tables
+ * (regd_common.h allCountries/regDomainPairs + regd.h CountryCode,
+ * linux-6.12.119). Mirrors __ath_regd_init alpha2 assignment
+ * (regd.c:683): rd masked ~WORLDWIDE_ROAMING_FLAG (regd.c:205),
+ * COUNTRY_ERD_FLAG values are country codes, others direct
+ * regdmn; invalid rd (is_eeprom_valid regd.c:551) -> "??" token
+ * marker (mainline fails init there). Token-only. */
+struct rd_country { uint16_t cc, rd; char iso[3]; };
+static const struct rd_country rd_countries[] = {
+	{511, 0x00, "DB"},
+	{0, 0x10, "CO"},
+	{8, 0x37, "AL"},
+	{12, 0x5a, "DZ"},
+	{32, 0x3b, "AR"},
+	{51, 0x30, "AM"},
+	{533, 0x37, "AW"},
+	{36, 0x3b, "AU"},
+	{5000, 0x23, "AU"},
+	{40, 0x37, "AT"},
+	{31, 0x30, "AZ"},
+	{44, 0x3b, "BS"},
+	{48, 0x5b, "BH"},
+	{50, 0x52, "BD"},
+	{52, 0x21, "BB"},
+	{112, 0x37, "BY"},
+	{56, 0x37, "BE"},
+	{5002, 0x30, "BL"},
+	{84, 0x55, "BZ"},
+	{60, 0x3a, "BM"},
+	{68, 0x55, "BO"},
+	{70, 0x37, "BA"},
+	{76, 0x3b, "BR"},
+	{96, 0x5b, "BN"},
+	{100, 0x37, "BG"},
+	{116, 0x37, "KH"},
+	{124, 0x3a, "CA"},
+	{5001, 0x14, "CA"},
+	{152, 0x5b, "CL"},
+	{156, 0x52, "CN"},
+	{170, 0x3b, "CO"},
+	{188, 0x11, "CR"},
+	{191, 0x37, "HR"},
+	{196, 0x37, "CY"},
+	{203, 0x37, "CZ"},
+	{208, 0x37, "DK"},
+	{214, 0x10, "DO"},
+	{218, 0x11, "EC"},
+	{818, 0x36, "EG"},
+	{222, 0x11, "SV"},
+	{233, 0x37, "EE"},
+	{246, 0x37, "FI"},
+	{250, 0x37, "FR"},
+	{268, 0x30, "GE"},
+	{276, 0x37, "DE"},
+	{300, 0x37, "GR"},
+	{304, 0x37, "GL"},
+	{308, 0x3a, "GD"},
+	{316, 0x10, "GU"},
+	{320, 0x10, "GT"},
+	{332, 0x37, "HT"},
+	{340, 0x3b, "HN"},
+	{344, 0x3b, "HK"},
+	{348, 0x37, "HU"},
+	{352, 0x37, "IS"},
+	{356, 0x5b, "IN"},
+	{360, 0x03, "ID"},
+	{364, 0x52, "IR"},
+	{372, 0x37, "IE"},
+	{376, 0x36, "IL"},
+	{380, 0x37, "IT"},
+	{388, 0x3b, "JM"},
+	{392, 0x40, "JP"},
+	{393, 0x41, "JP"},
+	{394, 0x48, "JP"},
+	{395, 0x43, "JP"},
+	{396, 0x4a, "JP"},
+	{397, 0x4b, "JP"},
+	{4006, 0x4c, "JP"},
+	{4007, 0x80, "JP"},
+	{4008, 0x81, "JP"},
+	{4009, 0x82, "JP"},
+	{4010, 0x83, "JP"},
+	{4011, 0x84, "JP"},
+	{4012, 0x85, "JP"},
+	{4013, 0x86, "JP"},
+	{4014, 0x87, "JP"},
+	{4015, 0x88, "JP"},
+	{4016, 0x89, "JP"},
+	{4017, 0x8a, "JP"},
+	{4018, 0x8b, "JP"},
+	{4019, 0x8c, "JP"},
+	{4020, 0x8d, "JP"},
+	{4021, 0x8e, "JP"},
+	{4022, 0x8f, "JP"},
+	{4023, 0x90, "JP"},
+	{4024, 0x91, "JP"},
+	{4025, 0xf0, "JP"},
+	{4026, 0xf1, "JP"},
+	{4027, 0xf2, "JP"},
+	{4028, 0xf4, "JP"},
+	{4029, 0xf5, "JP"},
+	{4030, 0xf8, "JP"},
+	{4031, 0xf9, "JP"},
+	{4032, 0xfa, "JP"},
+	{4033, 0xfb, "JP"},
+	{4034, 0xf6, "JP"},
+	{4035, 0xf7, "JP"},
+	{4036, 0xf3, "JP"},
+	{4037, 0xfc, "JP"},
+	{4038, 0xfd, "JP"},
+	{4039, 0xfe, "JP"},
+	{4040, 0xff, "JP"},
+	{4041, 0xd0, "JP"},
+	{4042, 0xd1, "JP"},
+	{4043, 0xd2, "JP"},
+	{4044, 0xd3, "JP"},
+	{4045, 0xd4, "JP"},
+	{4046, 0xd5, "JP"},
+	{4047, 0xd6, "JP"},
+	{4048, 0xd7, "JP"},
+	{4049, 0xd8, "JP"},
+	{4050, 0xd9, "JP"},
+	{4051, 0xda, "JP"},
+	{4052, 0xdb, "JP"},
+	{4053, 0xdc, "JP"},
+	{4054, 0xdd, "JP"},
+	{4057, 0xde, "JP"},
+	{4058, 0x92, "JP"},
+	{4059, 0x93, "JP"},
+	{400, 0x35, "JO"},
+	{398, 0x03, "KZ"},
+	{404, 0x52, "KE"},
+	{408, 0x5e, "KP"},
+	{410, 0x5e, "KR"},
+	{411, 0x45, "K2"},
+	{412, 0x5e, "K3"},
+	{413, 0x5f, "K4"},
+	{414, 0x36, "KW"},
+	{428, 0x37, "LV"},
+	{422, 0x03, "LB"},
+	{438, 0x37, "LI"},
+	{440, 0x37, "LT"},
+	{442, 0x37, "LU"},
+	{446, 0x21, "MO"},
+	{807, 0x37, "MK"},
+	{458, 0x11, "MY"},
+	{470, 0x37, "MT"},
+	{480, 0x37, "MU"},
+	{484, 0x10, "MX"},
+	{492, 0x30, "MC"},
+	{499, 0x37, "ME"},
+	{504, 0x42, "MA"},
+	{524, 0x52, "NP"},
+	{528, 0x37, "NL"},
+	{530, 0x37, "AN"},
+	{554, 0x3f, "NZ"},
+	{558, 0x3a, "NI"},
+	{578, 0x37, "NO"},
+	{512, 0x3b, "OM"},
+	{586, 0x03, "PK"},
+	{591, 0x10, "PA"},
+	{598, 0x11, "PG"},
+	{600, 0x3b, "PY"},
+	{604, 0x3b, "PE"},
+	{608, 0x3b, "PH"},
+	{616, 0x37, "PL"},
+	{620, 0x37, "PT"},
+	{630, 0x10, "PR"},
+	{634, 0x52, "QA"},
+	{642, 0x37, "RO"},
+	{643, 0x3d, "RU"},
+	{682, 0x03, "SA"},
+	{688, 0x37, "RS"},
+	{891, 0x37, "CS"},
+	{702, 0x3b, "SG"},
+	{703, 0x37, "SK"},
+	{705, 0x37, "SI"},
+	{710, 0x3b, "ZA"},
+	{724, 0x37, "ES"},
+	{144, 0x3b, "LK"},
+	{752, 0x37, "SE"},
+	{756, 0x37, "CH"},
+	{760, 0x03, "SY"},
+	{158, 0x50, "TW"},
+	{834, 0x52, "TZ"},
+	{764, 0x3b, "TH"},
+	{780, 0x3b, "TT"},
+	{788, 0x36, "TN"},
+	{792, 0x36, "TR"},
+	{800, 0x3b, "UG"},
+	{804, 0x3e, "UA"},
+	{784, 0x03, "AE"},
+	{826, 0x37, "GB"},
+	{840, 0x3a, "US"},
+	{841, 0x3a, "US"},
+	{843, 0x3a, "US"},
+	{842, 0x12, "PS"},
+	{858, 0x3b, "UY"},
+	{860, 0x3a, "UZ"},
+	{862, 0x56, "VE"},
+	{704, 0x03, "VN"},
+	{887, 0x03, "YE"},
+	{716, 0x37, "ZW"},
+};
+static const uint16_t rd_domains[] = {
+	0x00, 0x03, 0x07, 0x08, 0x10, 0x11, 0x12, 0x13,
+	0x14, 0x20, 0x21, 0x22, 0x23, 0x30, 0x31, 0x32,
+	0x34, 0x35, 0x36, 0x37, 0x39, 0x3a, 0x3b, 0x3d,
+	0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x45, 0x47,
+	0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x50, 0x52,
+	0x55, 0x56, 0x58, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e,
+	0x5f, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66,
+	0x67, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x80, 0x81,
+	0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+	0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91,
+	0x92, 0x93, 0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5,
+	0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd,
+	0xde, 0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6,
+	0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe,
+	0xff,
+};
+
+static const struct rd_country *
+rd_find_cc(unsigned cc)
+{
+	unsigned i;
+
+	for (i = 0; i < sizeof(rd_countries) / sizeof(rd_countries[0]); i++) {
+		if (rd_countries[i].cc == cc) {
+			return &rd_countries[i];
+		}
+	}
+	return NULL;
+}
+
+static const struct rd_country *
+rd_find_rd(unsigned rd)
+{
+	unsigned i;
+
+	for (i = 0; i < sizeof(rd_countries) / sizeof(rd_countries[0]); i++) {
+		if (rd_countries[i].rd == rd) {
+			return &rd_countries[i];
+		}
+	}
+	return NULL;
+}
+
+static void
+rd_alpha2(unsigned raw, char out[3])
+{
+	unsigned r = raw & 0xffff & ~0x4000u;
+	unsigned i, valid = 0;
+	unsigned cc = 0;
+	const struct rd_country *c;
+
+	if (r & 0x8000) {
+		valid = rd_find_cc(r & ~0x8000u) != NULL;
+	} else {
+		for (i = 0; i < sizeof(rd_domains) / sizeof(rd_domains[0]); i++) {
+			if (rd_domains[i] == r) {
+				valid = 1;
+			}
+		}
+	}
+	if (!valid) {
+		out[0] = '?';
+		out[1] = '?';
+		out[2] = 0;
+		return;
+	}
+	if ((r & 0x8000) && rd_find_cc(r & ~0x8000u) != NULL) {
+		cc = r & ~0x8000u;
+	}
+	if (cc == 0 && r == 0) {
+		cc = 840;
+	}
+	if (cc == 0) {
+		c = rd_find_rd(r);
+	} else {
+		c = rd_find_cc(cc);
+	}
+	out[0] = c ? c->iso[0] : '0';
+	out[1] = c ? c->iso[1] : '0';
+	out[2] = 0;
+}
+
 /* the service-ready payload (after the 4-byte WMI cmd header, still TLVs):
  * ath10k_wmi_tlv_op_pull_svc_rdy_ev (wmi-tlv.c) -- tag 32 the svc-ready struct
  * (fw_build, abi, capabilities, num_mem_reqs at offset 72), tag 16 first the
@@ -1048,6 +1335,7 @@ wmi_parse_svc_ready(const uint8_t *p, unsigned len)
 {
 	bool have_ev = false, have_bmap = false;
 	unsigned off = 0;
+	char a2[3];
 
 	htc_ctx.nreqs = 0;
 	while (off + 4 <= len) {
@@ -1148,12 +1436,13 @@ wmi_parse_svc_ready(const uint8_t *p, unsigned len)
 		}
 	}
 	htc_ctx.svc_ready = true;
-	say("wifi3990: wmi: service ready fw-build %#x abi %#x/%u mem-reqs %u services %u ht %#x vht %#x/%#x phy %#x rf %u modes %#x chan %u-%u/%u-%u rd %#x\n",
+	rd_alpha2(htc_ctx.eeprom_rd, a2);
+	say("wifi3990: wmi: service ready fw-build %#x abi %#x/%u mem-reqs %u services %u ht %#x vht %#x/%#x phy %#x rf %u modes %#x chan %u-%u/%u-%u rd %#x ctry %s\n",
 		htc_ctx.fw_build, htc_ctx.abi0, htc_ctx.abi1, htc_ctx.num_mem_reqs, htc_ctx.svc_count,
 		htc_ctx.fw_ht_cap, htc_ctx.fw_vht_cap, htc_ctx.fw_vht_mcs,
 		htc_ctx.phy_capab, htc_ctx.num_rf_chains, htc_ctx.hal_modes,
 		htc_ctx.hal_low2, htc_ctx.hal_high2, htc_ctx.hal_low5,
-		htc_ctx.hal_high5, htc_ctx.eeprom_rd);
+		htc_ctx.hal_high5, htc_ctx.eeprom_rd, a2);
 	return true;
 }
 
