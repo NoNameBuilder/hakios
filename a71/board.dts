@@ -82,6 +82,7 @@
 	// Our UEFI's GOP framebuffer (sec_log: FrameBufferBase:0x9C000000). The loader tells boards apart by it.
 	loader {
 		fb-base = <0x9C000000>;
+		log-other-cpu; // keep notes + live kernel log in the log partition while the kernel runs on another core
 	};
 
 	// The audio DSP, for the feature "adsp": its reserved memory is from the tree; the directory with
