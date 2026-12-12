@@ -141,6 +141,7 @@
 		ife = <0x0acc4000>;
 		csid = <0x0acc8000>;
 		csiphy = <0x0ace0000>;
+		cci = <0x0ac4a000>;
 		top-gdsc = <0xc1c4>;
 		pll0 = <0x0000>;
 		pll2 = <0x2000>;

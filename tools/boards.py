@@ -101,7 +101,7 @@ SOC_SCHEMA = {
     'pins': {'tlmm': (int, True)},
     'smmu': {'apps': (int, True), 'audio_stream': ([int], False), 'wifi_stream': ([int], False),
              'camera_stream': ([int], False)},
-    'camera': {'camcc': (int, True), 'ife': (int, True), 'csid': (int, True), 'csiphy': (int, True),
+    'camera': {'camcc': (int, True), 'ife': (int, True), 'csid': (int, True), 'csiphy': (int, True), 'cci': (int, False),
                **{key: (int, True) for key in CAMCC_OFFSETS + CAMCC_SOURCES},
                **{key: ([int], True) for key in CAMCC_LISTS + tuple(CAMCC_PLLS)}},
     # the capture (TX) lpass fields are optional: a playback-only lpass (rx/wsa, e.g. sm7150 whose TX pins are
@@ -1171,7 +1171,7 @@ def table_text(socs, boards):
         if camera:
             out += ['\t\t.camera = {',
                     f'\t\t\t.camcc = {camera["camcc"]:#010x}, .ife = {camera["ife"]:#010x}, '
-                    f'.csid = {camera["csid"]:#010x}, .csiphy = {camera["csiphy"]:#010x},',
+                    f'.csid = {camera["csid"]:#010x}, .csiphy = {camera["csiphy"]:#010x}, .cci = {camera.get("cci", 0):#010x},',
                     '\t\t\t' + ', '.join(f'.{key} = {camera[key]:#x}' for key in CAMCC_OFFSETS) + ',',
                     f'\t\t\t.mclk_count = {len(camera["mclk_rcg"])}, .csiphy_count = {len(camera["csiphy_branch"])},',
                     *(f'\t\t\t.{key} = {{ {", ".join(f"{v:#x}" for v in camera[key])} }},' for key in CAMCC_LISTS + tuple(CAMCC_PLLS)),
