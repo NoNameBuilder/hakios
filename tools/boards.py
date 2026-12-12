@@ -164,6 +164,7 @@ BOARD_SCHEMA = {
     'bt_wcn6750': {'serial_engine': (int, True), 'wrapper': (int, True)},
     'speaker': {'sda': (int, True), 'scl': (int, True), 'addresses': ([int], True), 'interrupts': ([int], True),
                 'sound_pins': ([int], True), 'sound_function': (int, True), 'tdm': (int, False)},
+    'speaker_wsa': {'shutdown': ([int], True)},
     'buttons': {'pon': (int, True), 'volume_up': (int, True), 'pon_name': (str, False), 'volume_up_name': (str, False)},
     'rtc': {'peripheral': (int, True), 'name': (str, False)},
     'adsp': {'firmware': (str, True), 'memory': (int, True), 'memory_size': (int, True),
@@ -206,7 +207,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'touch-goodix': ('pins', 'clocks', 'rpmh'), 'touch-ft3658u': ('pins', 'clocks', 'rpmh'),
                  'touch-ft5x06': ('pins',),      # (and rpmh, if its touch_i2c names a supply: feature_needs())
                  'touch-sec-ts': ('pins', 'spmi'),
-                 'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
+                 'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'speaker-wsa88xx': ('pins', 'lpass'), 'haptic-aw86927': ('pins',),
                  'imu-lsm6dso': ('pins',), 'imu-bmi160': ('pins',),
                  'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass'),
                  'wifi-wcn3990': ('rpmh',),   # its wifi { } supplies are RPMh names (board.dts); no driver needs ipc/smmu for a SNOC radio
@@ -254,7 +255,7 @@ PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'vibr
 # ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'vibrator-pm6150': 'vibrator',
-                          'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
+                          'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'speaker-wsa88xx': 'speaker_wsa', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
                           'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'touch-sec-ts': 'touch_i2c',
                           'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
                           'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750', 'panel-s6e3fa9': 'panel'}
@@ -1263,6 +1264,9 @@ def table_text(socs, boards):
                        f'.interrupt = {{ {amps["interrupts"][0]}, {amps["interrupts"][1]} }},\n\t\t\t'
                        f'.sound_pin = {{ {", ".join(str(pin) for pin in amps["sound_pins"])} }}, '
                        f'.sound_function = {amps["sound_function"]}, .tdm = {amps.get("tdm", 0)} }},')
+        wsa = board.get('speaker_wsa')
+        if wsa:
+            out.append(f'\t\t.speaker_wsa = {{ .shutdown = {{ {wsa["shutdown"][0]}, {wsa["shutdown"][1]} }} }},')
         torch = board.get('torch')
         if torch:
             out.append(f'\t\t.torch = {{ .flash = {torch["flash"]:#05x}, .temp_alarm = {torch["alarm"]:#05x} }},')

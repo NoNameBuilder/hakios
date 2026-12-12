@@ -9,7 +9,7 @@
 
 	// The SEC Y771's driver is written and held to a model of the chip on the host; it is listed here
 	// so that the next boot can be asked for it (touchscreen=1), the way porting.md has it.
-	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "vibrator-pm6150", "bluetooth-wcn-uart";
+	features = "touch-sec-ts", "display-scan", "wifi-wcn3990", "panel-s6e3fa9", "modem-sm7150", "battery-uefi", "buttons-pmic", "torch-pm8350c", "adsp", "vibrator-pm6150", "bluetooth-wcn-uart", "speaker-wsa88xx";
 
 	backlight {
 		type = "dcs";                   // the panel takes MIPI DCS 0x51 (qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs")
@@ -127,6 +127,14 @@
 		firmware = "fw";
 		memory = <0x93c00000>;
 		memory-size = <0x02800000>;
+	};
+
+	// The WSA speaker amplifiers, for the feature "speaker-wsa88xx": the two wsa881x parts on the
+	// WSA macro's SoundWire master (soc.dtsi lpass{}: wsa-macro/swr0, and rx-macro for sound=3), each
+	// with its own shutdown pin (high: the amplifier runs). spkr_1_sd_n/spkr_2_sd_n in the stock tree
+	// (live.dts: pins gpio51/gpio52, function gpio; active: output-high, the driver restores that).
+	speaker-wsa {
+		shutdown = <51 52>;          // the two amplifiers' shutdown pins, in order
 	};
 
 	// The Wi-Fi radio (WCN3990, SNOC: docs/hardware-baseline.md, WLAN): qcom,icnss@18800000,
