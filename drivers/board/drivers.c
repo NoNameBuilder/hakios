@@ -155,6 +155,9 @@ hakios_drivers_init(void)
 	if (CONFIG_HAPTIC) {
 		hakios_haptic_init();  /* boot-arg haptic=N: the vibration motor */
 	}
+	if (CONFIG_VIBRATOR) {
+		hakios_vibrator_init();  /* boot-arg vibrator=N: the vibration motor, the PMIC's vibrator LDO */
+	}
 	if (CONFIG_IMU_LSM6DSO) {
 		hakios_imu_init();  /* boot-arg sensors=N: the motion sensor, the phone's orientation */
 	}

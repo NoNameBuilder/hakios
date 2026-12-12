@@ -122,6 +122,10 @@ T:	workbench/buttons_driver_test.c
 T:	workbench/input_queue_test.c
 K:	buttons-pmic; buttons=
 
+VIBRATION MOTOR (PMIC LDO)
+F:	drivers/board/vibrator.c
+K:	vibrator-pm6150; vibrator=
+
 CAMERA AND FLASHLIGHT
 F:	drivers/board/camera.c
 F:	drivers/board/torch.c

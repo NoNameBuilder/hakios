@@ -178,6 +178,13 @@ config TORCH
 	help
 	  The PMIC's flash LED module as a torch Darwin switches (board/torch.c, torch=).
 
+config VIBRATOR
+	bool "The vibration motor's LDO on the PMIC"
+	default y
+	select QCOM_SPMI
+	help
+	  A PMIC's vibrator LDO as a motor burst at the board's voltage (board/vibrator.c, vibrator=).
+
 endmenu
 
 menu "Parts of particular chips and phones"

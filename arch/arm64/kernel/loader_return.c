@@ -62,6 +62,7 @@ extern void hakios_fts_quiesce(void);
 extern void hakios_ft5x06_quiesce(void);
 extern void hakios_sec_ts_quiesce(void);
 extern void hakios_torch_quiesce(void);
+extern void hakios_vibrator_quiesce(void);
 extern void hakios_bt_wcn6750_quiesce(void);
 extern void hakios_backlight_quiesce(void);
 extern void hakios_display_quiesce(void);   /* iokit/Kernel/MiniIOMobileFramebuffer.cpp: flipping undone */
@@ -630,6 +631,7 @@ loader_return(void)
 	hakios_ft5x06_quiesce();       /* ... and the one on I2C, its bus's pins given back as they were found */
 	hakios_sec_ts_quiesce();       /* ... and the A71's SEC Y771, its analog supply off and its bus given back */
 	hakios_torch_quiesce();        /* the flashlight off, if it was lit */
+	hakios_vibrator_quiesce();     /* the vibrator LDO off, if a burst left it on */
 	hakios_backlight_quiesce();     /* the panel's light back where the loader expects it */
 	hakios_display_quiesce();       /* the panel back on the firmware's framebuffer, the frame on it copied there (flipping) */
 	hakios_thermal_quiesce();       /* the processors' groups back at the rows they were found at */

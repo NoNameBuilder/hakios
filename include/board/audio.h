@@ -60,6 +60,8 @@ void hakios_haptic_quiesce(void);      /* its chip back into reset: at the run's
 void hakios_haptic_pretend(uint32_t peak); /* a test's stand-in for Darwin's waveform: as if a write of this loudness came */
 void hakios_torch_init(void);          /* boot-arg torch=N: the phone's flashlight (bsd/dev/board/torch.c) */
 void hakios_torch_quiesce(void);       /* the light off: at the run's end and on a panic's way out */
+void hakios_vibrator_init(void);       /* boot-arg vibrator=N: the vibration motor on a PMIC's vibrator LDO (bsd/dev/board/vibrator.c) */
+void hakios_vibrator_quiesce(void);    /* the LDO off: at the run's end and on a panic's way out */
 void hakios_camera_init(void);         /* boot-arg cam=N: the phone's cameras (bsd/dev/board/camera.c) */
 void hakios_camera_quiesce(void);      /* whatever of them was switched on, off: at the run's end and on a panic's way out */
 

@@ -146,6 +146,7 @@ BOARD_SCHEMA = {
                   'byte_order': (('msb-first', 'lsb-first'), False)},
     'thermal': {'floor_mhz': ([int], False)},
     'torch': {'flash': (int, True), 'alarm': (int, True)},
+    'vibrator': {'peripheral': (int, True), 'voltage_uv': (int, True), 'disable_overdrive': (bool, True)},
     'haptic': {'sda': (int, True), 'scl': (int, True), 'reset': (int, True), 'interrupt': (int, True),
                'f0_calibration': (int, True)},
     'imu': {'sda': (int, True), 'scl': (int, True), 'interrupt': (int, True), 'address': (int, True),
@@ -203,7 +204,7 @@ KEY_WITH_UNDERSCORE = re.compile(r'(?<![\w.])(' + '|'.join(sorted(
      if '_' in key} | {key for key in CAMERA_SENSOR if '_' in key}, key=len, reverse=True)) + r')(?![\w(=])')
 # what a feature needs of the SoC file: a board cannot list a feature its SoC has no addresses for
 FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virtio': ('virtio',), 'cpufreq-scmi': ('scmi_perf',), 'cpufreq-epss': ('cpufreq',), 'display-scan': ('display',), 'buttons-pmic': ('spmi',),
-                 'torch-pm8350c': ('spmi',), 'ddr-rpmh': ('rpmh',),
+                 'torch-pm8350c': ('spmi',), 'vibrator-pm6150': ('spmi',), 'ddr-rpmh': ('rpmh',),
                  'camera-sm7325': ('spmi', 'pins', 'clocks', 'rpmh', 'smmu', 'camera'),
                  'gpu-a660': ('adreno', 'clocks', 'rpmh'),
                  # the part drivers that drive the SoC's pins, switch a bus's clocks on in the GCC, ask RPMh
@@ -221,7 +222,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'panel-s6e3fa9': ('pins', 'display')}
 # ... and the stream of the SMMU that a part's DMA comes in on: [stream ID, mask], from the device tree's iommus
 STREAM_OF = {'speaker-aw88261': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
-WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325', 'touch-sec-ts')    # ... these through the arbiter's channels as well
+WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'vibrator-pm6150', 'camera-sm7325', 'touch-sec-ts')    # ... these through the arbiter's channels as well
 # The boot arguments that start a feature's driver, as a porter is to try them: the level that only looks
 # first where there is one. (Documentation/boot-args.md has every argument; a test holds these names to it.)
 FEATURE_BOOTARGS = {
@@ -245,6 +246,7 @@ FEATURE_BOOTARGS = {
     'imu-lsm6dso': 'sensors=1 looks; sensors=2 follows the orientation',
     'imu-bmi160': 'sensors=1 looks; sensors=2 follows the orientation',
     'torch-pm8350c': 'torch=1 looks; torch=3 is the light for Darwin',
+    'vibrator-pm6150': 'vibrator=1 looks; vibrator=2 one burst',
     'camera-sm7325': 'cam=N',
     'wifi-wcn6750': 'wifi=1',
     'wifi-wcn3990': 'nothing yet: no driver for this radio',
@@ -255,9 +257,10 @@ FEATURE_BOOTARGS = {
     'bluetooth-wcn6750': 'bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin',
 }
 # features that are a driver of one part as one phone has it wired, by the first word of their names
-PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'camera', 'wifi', 'mic', 'modem', 'panel')
+PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'vibrator', 'camera', 'wifi', 'mic', 'modem', 'panel')
 # ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
+                          'vibrator-pm6150': 'vibrator',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'speaker-wsa88xx': 'speaker_wsa', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
                           'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'touch-sec-ts': 'touch_i2c',
                           'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
@@ -868,6 +871,16 @@ def load(problems=None):
                 if not 0 < torch[key] <= 0xfff or torch[key] & 0xff == 0:
                     problems.add(f'{rel} [torch]', f'{key} = {torch[key]:#x}: SPMI slave << 8 | the high byte of the '
                                  "peripheral's registers (0x2ee: slave 2, registers 0xee00)")
+        motor_ldo = data.get('vibrator')
+        if motor_ldo is not None:
+            # slave << 8 | peripheral: sixteen slaves on the bus, and no peripheral 0 for the LDO
+            if not 0 < motor_ldo['peripheral'] <= 0xfff or motor_ldo['peripheral'] & 0xff == 0:
+                problems.add(f'{rel} [vibrator]', f'peripheral = {motor_ldo["peripheral"]:#x}: SPMI slave << 8 | the high byte of the '
+                             "vibrator LDO's registers (0x153: slave 1, registers 0x5300)")
+            # the vendor driver's bounds (leds-qpnp-vibrator-ldo.c: QPNP_VIB_LDO_VMIN_UV/VMAX_UV)
+            if not 1504000 <= motor_ldo['voltage_uv'] <= 3544000:
+                problems.add(f'{rel} [vibrator]', f'voltage_uv = {motor_ldo["voltage_uv"]}: the vibrator LDO\'s set point in '
+                             'microvolts, 1504000 to 3544000 (the driver clamps outside this; a board should not ask it to)')
         keys = data.get('buttons')
         if keys is not None:
             for key in ('pon', 'volume_up'):
@@ -1311,6 +1324,10 @@ def table_text(socs, boards):
         torch = board.get('torch')
         if torch:
             out.append(f'\t\t.torch = {{ .flash = {torch["flash"]:#05x}, .temp_alarm = {torch["alarm"]:#05x} }},')
+        vib = board.get('vibrator')
+        if vib:
+            out.append(f'\t\t.vibrator = {{ .peripheral = {vib["peripheral"]:#05x}, .voltage_uv = {vib["voltage_uv"]}, '
+                       f'.disable_overdrive = {int(vib["disable_overdrive"])} }},')
         adsp = board.get('adsp')
         if adsp:
             out.append(f'\t\t.adsp = {{ .firmware = {c_string(adsp["firmware"])}, .memory = {adsp["memory"]:#010x}, '
@@ -1716,7 +1733,7 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
         out.comment(*title)
         out.node(node, commented)
         for key, value in values:
-            out.prop(boardfile.property_line(key, value, lambda v: f'{v:#05x}' if node in ('buttons', 'torch', 'rtc') else
+            out.prop(boardfile.property_line(key, value, lambda v: f'{v:#05x}' if node in ('buttons', 'torch', 'vibrator', 'rtc') else
                                                      f'{v:#010x}' if v >= 0x10000 else str(v)))
         out.end()
 

@@ -359,6 +359,13 @@ beside the code, so the file named in each heading has the full explanation.
 | `torch_max_s` | Limits, whatever asks: Android's current at most; with the boot-arg torch_max_s=N (1 to 3600), the light on for N s at a time at most, after which it stays off until it is asked for anew (0, then more). |
 | `torch_secs` | The light on once at Android's torch current for torch_secs (default 2), then off, every write read back |
 
+### `bsd/dev/board/vibrator.c`
+
+| Argument | What the source says |
+| --- | --- |
+| `vibrator` | The PMIC's vibrator LDO: vibrator=1 a look, reading only (the arbiter's channel, type/subtype (expected values UNKNOWN), status, enable, voltage); vibrator=2 one burst at the board's voltage, then off, every write read back |
+| `vibrator_ms` | The burst's length for vibrator=2 (default 500; clamped to the vendor driver's 50 to 15000 ms). With overdrive not disabled in the profile, the first 30 ms are at twice the voltage, capped at the LDO's maximum, as the vendor driver does |
+
 ### `bsd/dev/board/virtio_sound.c`
 
 | Argument | What the source says |

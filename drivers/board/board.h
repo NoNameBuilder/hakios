@@ -53,6 +53,7 @@ enum {
 	HAKIOS_HAS_SPEAKER_WSA88XX = 1u << 27,  /* WSA-macro SoundWire speaker amplifiers (board/speaker.c, WSA section) */
 	HAKIOS_HAS_HAPTIC_AW86927  = 1u << 8,   /* an Awinic AW86927 vibration motor driver (board/haptic.c) */
 	HAKIOS_HAS_TORCH_PM8350C   = 1u << 9,   /* the flash LED module of a PM8350C (board/torch.c) */
+	HAKIOS_HAS_VIBRATOR_PM6150 = 1u << 28,  /* the vibrator LDO of a PM6150 (board/vibrator.c) */
 	HAKIOS_HAS_CAMERA_SM7325   = 1u << 10,  /* cameras on an SM7325's camera blocks, powered by a PM8008, wired as
 	                                         * the board's camera { } says (board/camera.c) */
 	HAKIOS_HAS_WIFI_WCN6750    = 1u << 11,  /* a WCN6750 radio on the SoC's own Wi-Fi DSP (board/wifi.c) */
@@ -371,6 +372,13 @@ struct hakios_board {
 		uint16_t flash;                 /* the flash LED module */
 		uint16_t temp_alarm;            /* that PMIC's temperature alarm, which the driver watches while the light is on */
 	} torch;
+
+	/* the vibration motor's LDO on the PMIC (board: vibrator { }); a peripheral as in buttons { } */
+	struct {
+		uint16_t peripheral;            /* the vibrator LDO */
+		uint32_t voltage_uv;            /* qcom,vib-ldo-volt-uv: the burst's voltage, in microvolts */
+		bool disable_overdrive;         /* qcom,disable-overdrive: never the 30 ms overdrive bump */
+	} vibrator;
 
 	/* the audio DSP (board: adsp { }) */
 	struct {
