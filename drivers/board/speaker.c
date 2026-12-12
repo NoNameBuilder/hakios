@@ -1864,21 +1864,21 @@ wsa_pcm_session(void)
 }
 
 /* sound=4: the live PCM session behind /dev/hakios-speaker. The probe above (sound=3) opens,
- * runs and closes a session with no samples; here the same session (2, stream 1) is kept up:
- * periods are mapped for the DSP from the one memory the DSP can see (hakios_audio_dsp_memory(),
- * board/sound.c -- the slice behind sound.c's periods, the same slice board/mic.c maps for its
- * reads: ponytail: session 2 and that slice are also the microphones'; sound=4 and a mic=4
- * recording cannot both run, their opens refuse or drop -- unshare the slice when both must),
+ * runs and closes a session with no samples; here our own session (2, stream 1; board/mic.c's recording is 3, board/sound.c's is 1) is kept up:
+ * periods are mapped for the DSP from the second half of the one slice the DSP can see
+ * (hakios_audio_dsp_memory_speaker(), board/sound.c -- behind sound.c's periods and board/mic.c's
+ * half, so sound=4 and a mic=4 recording can run at once, full duplex),
  * ASM write packets are board/sound.c's period_write() verbatim in shape (address, map handle,
  * bytes, period), and the DSP's write-done events are sound.c events()'s, taken through the
- * events-second slot (board/mic.c's) while this session is up. sound=5 adds the two legs the
+ * events-third slot (board/adsp.c; board/mic.c's reads are the second's) while
+ * this session is up. sound=5 adds the two legs the
  * probe/sound=4 lack, in board/sound.c's playback order with board/mic.c's codec-DMA port:
  * an ADM playback device path to the WSA DMA RX port (0xB000: mainline q6afe.c's
  * AFE_PORT_ID_WSA_CODEC_DMA_RX_0), the ASM session matrix-routed to its COPP, then the AFE
  * port configured (CODEC_DMA_CONFIG: 48 kHz, 16 bits, 2 channels, mask 3) and started;
  * their closes are in wsa_pcm_session_close() below, in mic.c dsp_off()'s order. Session 2
- * stays shared with the microphones': no session allocator idiom exists in this tree
- * (board/sound.c hardcodes 1, board/mic.c 2), so a distinct id waits until both can run.
+ * is this stream's own (board/sound.c hardcodes 1, board/mic.c 3): no allocator idiom exists
+ * in this tree, and none is needed while the three stay distinct.
  *
  * /dev/hakios-speaker (board/mic.c's node, board/torch.c's one-word read): write() takes whole
  * s16le stereo frames at 48 kHz (the format set below), copies them into 20 ms periods and sends
@@ -2191,9 +2191,9 @@ wsa_pcm_session_close(void)
 			sizeof(handle), 0, NULL);
 		wsa_pcm_mapped = false;
 	}
-	hakios_adsp_apr_events_second(NULL);
+	hakios_adsp_apr_events_third(NULL);
 	if (wsa_pcm_taken) {
-		hakios_audio_dsp_memory_put();
+		hakios_audio_dsp_memory_speaker_put();
 		wsa_pcm_taken = false;
 	}
 	wsa_pcm_live = false;
@@ -2251,7 +2251,7 @@ wsa_pcm_session_live(bool with_port)
 			"saying up (the apr_audio_svc channel closed, or its core service's state is not 1); blocker: the DSP itself\n");
 		return false;
 	}
-	if (!hakios_audio_dsp_memory(&wsa_pcm_memory, &wsa_pcm_address, &bytes) || bytes < WSA_PCM_PERIODS * 4096) {
+	if (!hakios_audio_dsp_memory_speaker(&wsa_pcm_memory, &wsa_pcm_address, &bytes) || bytes < WSA_PCM_PERIODS * 4096) {
 		say("speaker-wsa: REFUSED, no live PCM session: no memory the DSP can see\n");
 		return false;
 	}
@@ -2262,7 +2262,7 @@ wsa_pcm_session_live(bool with_port)
 	map.low = (uint32_t)wsa_pcm_address;
 	map.high = (uint32_t)(wsa_pcm_address >> 32);
 	map.size = WSA_PCM_PERIODS * 4096;
-	hakios_adsp_apr_events_second(wsa_pcm_events);
+	hakios_adsp_apr_events_third(wsa_pcm_events);
 	ok = wsa_command("our periods for the speaker, mapped for the DSP", WSA_APR_SVC_ASM, 0,
 		WSA_ASM_CMD_SHARED_MEM_MAP_REGIONS, &map, sizeof(map), WSA_ASM_CMDRSP_SHARED_MEM_MAP_REGIONS, &answer);
 	if (ok) {

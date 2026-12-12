@@ -2543,6 +2543,7 @@ static bool audio_up;                   /* the core service has said that the au
 static uint32_t apr_waited_for;         /* the token a question waits for the answer to; 0: none */
 static hakios_apr_events_t apr_events; /* the sound's (board/sound.c): what nobody waits for */
 static hakios_apr_events_t apr_events_second;  /* the microphones' (board/mic.c) */
+static hakios_apr_events_t apr_events_third;  /* the WSA speaker's (board/speaker.c) */
 static LCK_MTX_DECLARE(apr_lock, &adsp_lock_group);     /* one question at a time */
 
 /* A packet from the DSP's audio services. From the link's thread. */
@@ -2576,6 +2577,11 @@ apr_input(const uint8_t *data, uint32_t length)
 			return;
 		}
 		events = apr_events_second;
+		if (events != NULL && events(header.from_service, header.from_port, header.opcode, header.token, words,
+		    payload < sizeof(words) ? payload : sizeof(words))) {
+			return;
+		}
+		events = apr_events_third;
 		if (events != NULL && events(header.from_service, header.from_port, header.opcode, header.token, words,
 		    payload < sizeof(words) ? payload : sizeof(words))) {
 			return;
@@ -2691,6 +2697,12 @@ void
 hakios_adsp_apr_events_second(hakios_apr_events_t handler)
 {
 	apr_events_second = handler;
+}
+
+void
+hakios_adsp_apr_events_third(hakios_apr_events_t handler)
+{
+    apr_events_third = handler;
 }
 
 /* A command to one of the DSP's services, and its answer waited for: true, and the answer in apr_answer, if it came. */

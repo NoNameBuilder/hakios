@@ -143,8 +143,12 @@ void hakios_sound_quiesce(void);       /* on a panic's way out: the amplifiers o
 /* the microphones' part of the memory the DSP sees (board/sound.c): false if it cannot be had; given back with _put() */
 bool hakios_audio_dsp_memory(uintptr_t *memory, uint64_t *dsp_address, uint32_t *bytes);
 void hakios_audio_dsp_memory_put(void);
+bool hakios_audio_dsp_memory_speaker(uintptr_t *memory, uint64_t *dsp_address, uint32_t *bytes); /* the WSA speaker's half (board/speaker.c) */
+void hakios_audio_dsp_memory_speaker_put(void);
 /* a second handler of the DSP's events (the microphones'), asked when the first does not take one */
 void hakios_adsp_apr_events_second(hakios_apr_events_t handler);
+/* a third handler (the WSA speaker's, board/speaker.c), so a recording and a playback can both be up */
+void hakios_adsp_apr_events_third(hakios_apr_events_t handler);
 /* boot-arg rec_sound_mic=1: the recording (rec_sound=N) has what the microphone hears (given with hakios_audio_record_fed()),
  * unless rec_sound_fed=1 is given too: that one comes first */
 bool hakios_audio_recording_mic(void);

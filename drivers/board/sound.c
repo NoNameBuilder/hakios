@@ -493,7 +493,7 @@ static struct block apps_smmu_context = { "apps smmu, the audio context", 0, 0x1
 #define PERIOD_FRAMES           960             /* 20 ms */
 #define PERIOD_BYTES            (PERIOD_FRAMES * 4)
 #define BUFFER_BYTES            (PERIODS * 4096)        /* a page each */
-#define MIC_BYTES               (16 * 4096)             /* the microphones' (board/mic.c), behind the periods */
+#define MIC_BYTES               (16 * 4096)             /* the microphones' (board/mic.c) first half, the WSA speaker's (board/speaker.c) second, behind the periods */
 #define SHARED_BYTES            (BUFFER_BYTES + MIC_BYTES)
 
 static struct {
@@ -685,7 +685,8 @@ space_off(void)
 /*
  * The DSP's view of our memory is one: the sound's periods and the microphones' buffers behind them
  * (board/mic.c), through the same stream and context. Whoever comes first sets it up, whoever
- * leaves last takes it down. user: 0 the sound, 1 the microphones. With hakios_smmu_lock held.
+ * leaves last takes it down. user: 0 the sound, 1 the microphones, 2 the WSA speaker (the second half of
+ * the microphones' 16 pages: board/mic.c maps 8, board/speaker.c 8). With hakios_smmu_lock held.
  */
 static uint32_t space_users;
 
@@ -754,6 +755,32 @@ hakios_audio_dsp_memory_put(void)
 	lck_mtx_lock(&hakios_smmu_lock);
 	shared_put(1);
 	lck_mtx_unlock(&hakios_smmu_lock);
+}
+
+/* the WSA speaker's part of the same memory (board/speaker.c): the second half of the
+ * microphones' slice, user 2, so its periods are not the microphones' pages (both map 8) */
+bool
+hakios_audio_dsp_memory_speaker(uintptr_t *memory, uint64_t *dsp_address, uint32_t *bytes)
+{
+    bool ok;
+
+    lck_mtx_lock(&hakios_smmu_lock);
+    ok = shared_get(2);
+    lck_mtx_unlock(&hakios_smmu_lock);
+    if (ok) {
+        *memory = buffer + BUFFER_BYTES + MIC_BYTES / 2;
+        *dsp_address = buffer_address + BUFFER_BYTES + MIC_BYTES / 2;
+        *bytes = MIC_BYTES / 2;
+    }
+    return ok;
+}
+
+void
+hakios_audio_dsp_memory_speaker_put(void)
+{
+    lck_mtx_lock(&hakios_smmu_lock);
+    shared_put(2);
+    lck_mtx_unlock(&hakios_smmu_lock);
 }
 
 /* ---- ADM and ASM: the path and the stream --------------------------------------------------------------- */

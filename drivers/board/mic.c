@@ -1484,8 +1484,9 @@ va_mic_off(void)
 #define ASM_SHMEM_4K_POOL                       3
 #define MIC_SESSION                             3               /* (sound.c playback is 1, the WSA speaker's is 2;
 	 * ASM sessions run 1..8: mainline q6asm.h MAX_SESSIONS 8, q6asm.c:583 rejects above it.
-	 * The DSP-memory slice and the events-second slot are still the speaker's too, so a
-	 * recording and a playback cannot both run; unshare those when both must) */
+	 * The DSP-memory slice (its second half, board/sound.c user 2) and the events slot
+	 * (the third, board/adsp.c) are the WSA speaker's own now, so a recording and
+	 * the WSA playback can run at once) */
 #define MIC_STREAM_PORT                         (MIC_SESSION << 8 | 1)
 #define READ_TOKEN                              0x40000000u     /* | the period */
 #define PCM_CHANNEL_FC                          3
