@@ -1550,18 +1550,24 @@ wsa_clocks_on(void)
 static void
 wsa_clocks_off(void)
 {
-	if (!wsa_dsp_held) {
-		if (wsa_npl_clock) {
-			(void)wsa_afe_clock("the WSA macro's NPL clock, off", WSA_CLOCK_NPL, false);
-			wsa_npl_clock = false;
-		}
-		if (wsa_core_clock) {
-			(void)wsa_afe_clock("the WSA macro's core clock, off", WSA_CLOCK_CORE, false);
-			wsa_core_clock = false;
-		}
-		wsa_devote(WSA_LPASS_HW_DCODEC_BLOCK);
-		wsa_devote(WSA_LPASS_HW_MACRO_BLOCK);
+	/* (aud: unwind clocks: board/mic.c clocks_off() gives back unconditionally, and the
+	 * counted devote/clock-off in board/adsp.c release a take that was not given
+	 * without sending, so an unanswered vote -- dsp_held, no handle -- releases only
+	 * its failed count; skipping all of it here leaked a first vote that WAS given
+	 * when the second went unanswered) */
+	if (wsa_dsp_held) {
+		say("speaker-wsa: aud: unwind clocks (a vote went unanswered: failed takes release only, nothing is sent for them)\n");
 	}
+	if (wsa_npl_clock) {
+		(void)wsa_afe_clock("the WSA macro's NPL clock, off", WSA_CLOCK_NPL, false);
+		wsa_npl_clock = false;
+	}
+	if (wsa_core_clock) {
+		(void)wsa_afe_clock("the WSA macro's core clock, off", WSA_CLOCK_CORE, false);
+		wsa_core_clock = false;
+	}
+	wsa_devote(WSA_LPASS_HW_DCODEC_BLOCK);
+	wsa_devote(WSA_LPASS_HW_MACRO_BLOCK);
 }
 
 /* ---- sound=3: the RX macro's clocks, and a PCM session opened and closed --------------------------------
