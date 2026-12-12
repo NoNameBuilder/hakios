@@ -23,7 +23,9 @@
  *              and its firmware in its own flash start it when DVDD comes up
  *   firmware   NOTHING IS UPLOADED. The vendor driver uploads a firmware image when the chip's version
  *              differs; this driver only reads, so a chip whose flash holds the A71's firmware is what
- *              it works on. A chip that comes up in boot mode (0x10) is said to and not used
+ *              it works on. At identify the firmware versions (img/core/para), the boot
+ *              status and the touch status are tokened; a chip in boot mode (0x10) or in
+ *              app mode but flash system mode is refused the same way, said and not used
  *
  * Timings: 10 ms after the supplies before the first read, then an identity read every 100 ms for a
  * second; the interrupt line is looked at 125 times a second, and the event stack is read when the
@@ -75,10 +77,15 @@ HAKIOS_DEFINE_SAY(!__atomic_load_n(&leaving, __ATOMIC_SEQ_CST) && ml_get_interru
 #define SEC_TS_READ_ID                  0x52
 #define SEC_TS_READ_PANEL_INFO          0x23
 #define SEC_TS_READ_BOOT_STATUS         0x55
+#define SEC_TS_READ_FW_VERSION          0xa3    /* core version, 4 bytes (sec_ts_fw.c save_version_of_ic) */
+#define SEC_TS_READ_PARA_VERSION        0xa4    /* config version, 4 bytes */
+#define SEC_TS_READ_IMG_VERSION         0xa5    /* image version, 4 bytes */
+#define SEC_TS_READ_TS_STATUS           0xaf    /* 4 bytes; byte 1 is the system mode */
 #define SEC_TS_READ_ONE_EVENT           0x60
 #define SEC_TS_CMD_CLEAR_EVENT_STACK    0x62
 #define SEC_TS_STATUS_BOOT_MODE         0x10
 #define SEC_TS_STATUS_APP_MODE          0x20
+#define SEC_TS_TOUCH_SYSTEM_MODE_FLASH  4       /* ts-status byte 1: TOUCH is 2 (sec_ts.h's enum) */
 #define SEC_TS_EVENT_BUFF_SIZE          16
 #define SEC_TS_MAX_EVENTS               31
 #define SEC_TS_COORDINATE_EVENT         0
@@ -922,6 +929,18 @@ read_events(void)
 	return true;
 }
 
+static void
+hex4(const uint8_t *bytes, char out[9], bool ok)
+{
+	static const char digits[] = "0123456789abcdef";
+
+	for (unsigned i = 0; i < 4; i++) {
+		out[2 * i] = ok ? digits[bytes[i] >> 4] : '?';
+		out[2 * i + 1] = ok ? digits[bytes[i] & 0xf] : '?';
+	}
+	out[8] = '\0';
+}
+
 /* The chip asked what it is: its identity, then whether its own firmware is running. */
 static bool
 identify(unsigned tries)
@@ -978,10 +997,35 @@ identify(unsigned tries)
 		say("sec_ts: its boot status could not be read\n");
 		return false;
 	}
-	if (boot == SEC_TS_STATUS_BOOT_MODE) {
-		say("sec_ts: the chip is in boot mode (0x%02x), not running its firmware 0x%02x: nothing is uploaded here\n", boot,
-		    SEC_TS_STATUS_APP_MODE);
-		return false;
+	/* Firmware versions and touch status, tokened only (the vendor reads the same
+	 * registers in save_version_of_ic / read_information and downloads when boot is
+	 * 0x10, or app mode with ts-status byte 1 FLASH -- sec_ts_fw.c, sec_ts.c there).
+	 * ponytail: no upload -- it needs the fw blob in the kernel image; add when a
+	 * blob path exists. Until then both states are refused below, said. A version
+	 * read that fails prints ???????? and stops nothing. */
+	{
+		uint8_t img[4] = { 0 }, core[4] = { 0 }, para[4] = { 0 }, tsst[4] = { 0 };
+		char img_s[9], core_s[9], para_s[9];
+		bool img_ok = regs_read(SEC_TS_READ_IMG_VERSION, img, sizeof(img));
+		bool core_ok = regs_read(SEC_TS_READ_FW_VERSION, core, sizeof(core));
+		bool para_ok = regs_read(SEC_TS_READ_PARA_VERSION, para, sizeof(para));
+		bool ts_ok = regs_read(SEC_TS_READ_TS_STATUS, tsst, sizeof(tsst));
+
+		hex4(img, img_s, img_ok);
+		hex4(core, core_s, core_ok);
+		hex4(para, para_s, para_ok);
+		say("sec_ts: touch: fw img %s core %s para %s boot 0x%02x ts-status %02x %02x %02x %02x\n",
+			img_s, core_s, para_s, boot, tsst[0], tsst[1], tsst[2], tsst[3]);
+		if (boot == SEC_TS_STATUS_BOOT_MODE) {
+			say("sec_ts: the chip is in boot mode (0x%02x), not running its firmware 0x%02x: nothing is uploaded here\n", boot,
+			    SEC_TS_STATUS_APP_MODE);
+			return false;
+		}
+		if (ts_ok && boot == SEC_TS_STATUS_APP_MODE && tsst[1] == SEC_TS_TOUCH_SYSTEM_MODE_FLASH) {
+			say("sec_ts: the chip's firmware is in flash mode (ts-status byte 1 = %u), not touch mode: nothing is uploaded here\n",
+			    tsst[1]);
+			return false;
+		}
 	}
 	say("sec_ts: its boot status is 0x%02x%s\n", boot, boot == SEC_TS_STATUS_APP_MODE ? " (its firmware runs)" : "");
 	return true;
