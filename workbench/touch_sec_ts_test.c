@@ -1511,11 +1511,11 @@ static int
 touch_functions_tokened_with_glove_bit(void)
 {
 	phone("phone-sec");
-	device.reg[0x30] = 0x69;
+	device.reg[0x30] = 0xe9;
 	device.reg[0x31] = 0x00;
 	stage_one_finger();
 	begin();
-	CHECK(logged("touch: functions 6900, glove bit 1"), "the functions token: %s", log_text);
+	CHECK(logged("touch: functions e900, glove bit 1, prox bit 1"), "the functions token: %s", log_text);
 	WAIT_FOR(posts >= 3, 3000);
 	CHECK(posts == 3, "%u posts: reading the bitmask stopped nothing", posts);
 	quiesce();
