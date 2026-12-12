@@ -3495,9 +3495,17 @@ static const struct { uint32_t chip; const char *name; } known_chips[] = {
 
 	size = sizeof(info);
 	if (IOConnectCallStructMethod(gpu, kMsmGemInfo, &info, sizeof(info), &info,
-				      &size) == KERN_SUCCESS) {
-		_iova = info.value;
+				      &size) != KERN_SUCCESS) {
+		/* as the plugin's Gpu::newBo does (gpu.cpp): a buffer with no GPU address is no buffer -- handed
+		 * back non-nil it kept _iova 0, which no allocator here ever hands out (addresses start at
+		 * 0x20000000, adreno.c), so anything naming it by that address faulted in the SMMU rather than
+		 * being refused here where the failure is known. [self release] closes the handle (see -dealloc). */
+		rw_print("the kernel allocated %lu bytes but would not name their GPU address\n",
+		         (unsigned long)length);
+		[self release];
+		return nil;
 	}
+	_iova = info.value;
 
 	/* and the address this processor will see: the mapping is as the memory is made,
 	 * write-combined, exactly as Mesa takes it */
@@ -3505,11 +3513,15 @@ static const struct { uint32_t chip; const char *name; } known_chips[] = {
 	mach_vm_size_t mapped = 0;
 
 	if (IOConnectMapMemory64(gpu, _handle, mach_task_self(), &address, &mapped,
-				 kIOMapAnywhere) == KERN_SUCCESS) {
-		_contents = (void *)(uintptr_t)address;
-	} else {
+				 kIOMapAnywhere) != KERN_SUCCESS) {
+		/* as Gpu::newBo again: contents is written through without a NULL check by this driver's
+		 * encoders (memset/word writes on [buffer contents]), so a buffer handed back unmapped is a
+		 * NULL dereference there; refuse it here, where the failure is known. */
 		rw_print("buffer %u is allocated but could not be mapped\n", _handle);
+		[self release];
+		return nil;
 	}
+	_contents = (void *)(uintptr_t)address;
 	return self;
 }
 
