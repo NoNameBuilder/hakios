@@ -3215,6 +3215,9 @@ chan_freq_mhz(unsigned chan, unsigned band5)
  * Enc3 supp 0/3: ccf1=0 (util.c:2983 default) -> center2=0
  * -> cfg80211_chandef_valid fails (chan.c:389) -> HT chandef
  * retained (mlme.c:284): leaves HT width/bcf1 untouched below.
+ * Enc3 supp1/2 seg1=0 -> cf1=0 -> same center2=0 valid()
+ * failure -> HT retained; adjacent centers (abs diff 80,
+ * chan.c:392) likewise invalid -> HT retained.
  * bcf1/bcf2 units: MHz. */
 static void
 vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
@@ -3277,15 +3280,11 @@ vdev_chan_cand(unsigned *mode, unsigned *bcf1, unsigned *bcf2)
 			*bcf1 = cf0;
 			*bcf2 = 0;
 		} else if (cf0 != 0 && cf1 != 0 && htc_ctx.ap_vhtop[0] == 3 &&
-			(supp == 1 || supp == 2)) {
-			width = 4;	/* 80+80: AP supp 1/2 -> ccf1=seg1 */
+			(supp == 1 || supp == 2) && cf0 != cf1 + 80 &&
+			cf1 != cf0 + 80) {
+			width = 4;	/* 80+80: AP supp 1/2, centers non-adjacent */
 			*bcf1 = cf0;
 			*bcf2 = cf1;
-		} else if (cf0 != 0 && htc_ctx.ap_vhtop[0] == 3 &&
-			(supp == 1 || supp == 2)) {
-			width = 3;	/* supp1/2 seg1=0: keep 80 */
-			*bcf1 = cf0;
-			*bcf2 = 0;
 		}
 	}
 	if (band5) {
