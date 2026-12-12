@@ -156,8 +156,9 @@
 		cmd-db-size = <0>;          // TODO harvest: locator le32 @0x0c3f000c+4, before nonzero
 		rsc = <0x18220000>;         // apps_rsc drv-id 2, reg[0]
 		tcs-offset = <0xd00>;       // reg[1] 0x18220d00 - rsc
-		fallback-names = "rfclka1", "ldoa9", "ldoc1", "ldoc2", "ldoc10", "MC0", "SH0", "ACV", "ldoa10";
-		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00 0x50000 0x5003c 0x5000c 0x41e00>;   // paired with fallback-names, in order
+		fallback-names = "rfclka1", "ldoa9", "ldoc1", "ldoc2", "ldoc10", "MC0", "SH0", "ACV", "ldoa10", "cx.lvl", "mx.lvl", "gfx.lvl", "lcx.lvl", "lmx.lvl";
+		fallback-addrs = <0x43100 0x41d00 0x42400 0x40900 0x41a00 0x50000 0x5003c 0x5000c 0x41e00 0x30000 0x30010 0x30050 0x30030 0x30040>;   // paired with fallback-names, in order
+		fallback-levels = <>, <>, <>, <>, <>, <>, <>, <>, <>, <0 16 64 128 192 256 384>, <0 16 192 320 384>, <0 16 64 128 192 256 320 384 416>, <0 16 64 128 256 384>, <0 16 128 256 384>;   // per name, in order (empty: address only); lvl rows from TWRP dump tmp/cmddb_dump_twrp.txt (cx.lvl 0x30000, mx.lvl 0x30010, gfx.lvl 0x30050, lcx.lvl 0x30030, lmx.lvl 0x30040)
 	};
 
 	// The way to the other processors, for the feature "adsp": A71 values from its live tree
