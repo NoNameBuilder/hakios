@@ -41,7 +41,7 @@
  *   register the card with; the 400 kHz clock is only ever raised less,
  *   never to a data rate, until then.
  *
- * emmc=1/2/3/4/5 the SDCC1 host's eMMC, identification only and read-only: the
+ * emmc=1/2/3/4/5/6 the SDCC1 host's eMMC, read-only probe paths: the
  *            GCC SDCC1 clocks on at the 400 kHz identification rate, host
  *            reset, power on, then CMD0/CMD1 (sector mode)/CMD2/CMD3
  *            (RCA 1)/CMD9/CMD7(/CMD16) as mmc_attach_mmc()/mmc_init_card()
@@ -83,14 +83,21 @@
  *            the 400 kHz identification rate, switches HS_TIMING and
  *            the bus width back, and says the legacy restore -- the
  *            card is never left half-switched.
+ *            At emmc=6 the write-capable bounds are said and dry-checked
+ *            by compare only (a past-end lba refused); no probe path
+ *            ever issues CMD24 -- eMMC writes exist only inside
+ *            hakios_emmc_write_sectors(), called by a driver, armed
+ *            by that identification. GPT and user areas are untouched
+ *            by every probe here.
  *   ponytail: 1.8 V signaling is the HC2 bit only (the IO regulator
  *   level is the bootloader's, as stock's HS200_1p8v mode implies);
  *   the HS400/DDR steps and clock rates above 192 MHz wait for a
  *   consumer. Data reads stay read-only.
  *            Read-only, as everywhere here.
  *   ponytail: HS200/HS400 speeds, bus width and tuning wait for a consumer
- *   above identification (the eMMC's fast modes are 1.8 V work). No writes
- *   to the eMMC ever: CMD24 is used only on the SDCC2 card, by sdmmc=6.
+ *   above identification (the eMMC's fast modes are 1.8 V work). The
+ *   probes issue no eMMC writes: CMD24 on SDCC1 lives only in
+ *   hakios_emmc_write_sectors(), armed at emmc=6 (above).
  *
  * Why probe only: there is no MMC/SD core in this tree -- no mmc host API,
  * no block layer under it, nothing for a card init (CMD0/CMD8/ACMD41) to
@@ -118,9 +125,10 @@
  * version registers (sdhci.h).
  *
  * Nothing here is done unless sdmmc=1 (probe), =2 (identification), =3
- * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1/2/3/4/5
+ * (block 0), =4 (MBR), =5 (GPT), =6 (write test) or emmc=1/2/3/4/5/6
  * (the eMMC's identification, =2 adding the EXT_CSD read, =3 the GPT
- * parse, =4 the boot1 read, =5 the HS200 attempt)
+ * parse, =4 the boot1 read, =5 the HS200 attempt, =6 the write-bounds
+ * probe: bounds said, nothing written)
  * asks for it, and every
  * failure is said and left there:
  * the boot carries on.
@@ -232,6 +240,9 @@ static vm_offset_t tlmm;
 #define MMC_CMD13_SEND_STATUS	13	/* MMC_SEND_STATUS, R1 */
 #define MMC_SWITCH_MODE_WRITE_BYTE	0x03u	/* set the byte to value (mmc.h:432) */
 #define MMC_R1_SWITCH_ERROR	(1u << 7)	/* R1_SWITCH_ERROR (mmc.h:156) */
+#define MMC_R1_READY_FOR_DATA	(1u << 8)	/* R1_READY_FOR_DATA (mmc.h:155) */
+#define MMC_R1_STATE_TRAN	4u	/* R1_CURRENT_STATE field value (mmc.h:159,166-176) */
+#define MMC_R1_ERRORS		((1u << 31) | (1u << 30) | (1u << 29) | (1u << 26) | (1u << 21) | (1u << 20) | (1u << 19))	/* CMD_ERRORS (block.c:1335-1345; bits mmc.h:137-147) */
 #define EXT_CSD_BUS_WIDTH	183	/* R/W (mmc.h:279) */
 #define EXT_CSD_HS_TIMING	185	/* R/W (mmc.h:281) */
 #define EXT_CSD_GENERIC_CMD6_TIME	248	/* RO, 10 ms units (mmc.h:310) */
@@ -503,15 +514,20 @@ sdhc_halt(vm_offset_t sdhc, const char *what, uint32_t status)
 
 
 
-/* one single-block PIO read (CMD17) of sector lba into buf, the
- * sdhci_read_block_pio() shape (drivers/mmc/host/sdhci.c:536-573): the
- * block size and count go in first (sdhci_set_block_info() :1103-1121,
- * DMA boundary 0 as the MSM probe sets host->sdma_boundary), the command
- * carries the data-present bit (sdhci_send_command() :1723), and each
- * word is taken from the data port (SDHCI_BUFFER) only while
- * PRESENT_STATE says data is available (sdhci_transfer_pio() :623-645
- * polls exactly that bit per block; here it is polled per word, which
- * the 400 kHz clock makes cheap). The argument follows the card's
+/* one single-block PIO transfer (CMD17 read, or CMD24 when wr) of len
+ * bytes, the sdhci_read_block_pio()/sdhci_write_block_pio() shape
+ * (drivers/mmc/host/sdhci.c:536-613): the block size and count go in
+ * first (sdhci_set_block_info() :1103-1121, DMA boundary 0 as the MSM
+ * probe sets host->sdma_boundary), the command carries the data-present
+ * bit (sdhci_send_command() :1723), and the transfer mode sets READ
+ * only for reads (sdhci_set_transfer_mode() :1490-1491). Each word is
+ * taken from / put to the data port (SDHCI_BUFFER) only while
+ * PRESENT_STATE says data is available (sdhci_transfer_pio() :623-645,
+ * reads) or space is available (writes, :624-628); here polled per
+ * word. A write is additionally refused on CMD_ERRORS bits in its R1
+ * (block.c mmc_blk_status_error()). The SD write path keeps its own
+ * sdhc_write_sector() below, untouched; this shared fn serves the
+ * SDCC1 side (CMD17/CMD8/CMD21 reads and the eMMC CMD24). The argument follows the card's
  * addressing, as mmc_blk_rw_rq_prep() forms it (drivers/mmc/core/
  * block.c:1700-1702): a block-addressed (CCS) card takes sector
  * addresses, a byte-addressed SDSC takes lba * SD_BLOCK_LEN; block 0 is
@@ -525,7 +541,7 @@ sdhc_halt(vm_offset_t sdhc, const char *what, uint32_t status)
  * on the CMD18 multi-block path, and falls back to per-sector CMD17
  * reads itself, mmc_blk_read_single() :1791). */
 static bool
-sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, unsigned len)
+sdhc_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *buf, unsigned len, bool wr)
 {
 	uint32_t resp[4], status, word;
 	unsigned w;
@@ -543,7 +559,11 @@ sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *b
 	}
 	if (!sdhc_cmd(sdhc, opcode, arg,
 		      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX | SDHCI_CMD_DATA,
-		      SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_READ, resp)) {
+		      wr ? SDHCI_TRNS_BLK_CNT_EN : (SDHCI_TRNS_BLK_CNT_EN | SDHCI_TRNS_READ), resp)) {
+		return false;
+	}
+	if (wr && (resp[0] & MMC_R1_ERRORS)) {
+		say("emmc: CMD%u R1 error bits %#x\n", opcode, resp[0] & MMC_R1_ERRORS);
 		return false;
 	}
 	for (unsigned off = 0; off < len; off += 4) {
@@ -552,7 +572,7 @@ sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *b
 			if (status & SDHCI_INT_ERROR_MASK) {
 				return false;
 			}
-			if (rd(sdhc + SDHCI_PRESENT_STATE) & SDHCI_DATA_AVAILABLE) {
+			if (rd(sdhc + SDHCI_PRESENT_STATE) & (wr ? SDHCI_SPACE_AVAILABLE : SDHCI_DATA_AVAILABLE)) {
 				break;
 			}
 			delay(100);
@@ -560,11 +580,17 @@ sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *b
 		if (w > 100000) {
 			return false;
 		}
-		word = rd(sdhc + SDHCI_BUFFER_PORT);
-		buf[off] = (uint8_t)word;
-		buf[off + 1] = (uint8_t)(word >> 8);
-		buf[off + 2] = (uint8_t)(word >> 16);
-		buf[off + 3] = (uint8_t)(word >> 24);
+		if (wr) {
+			word = (uint32_t)buf[off] | ((uint32_t)buf[off + 1] << 8) |
+			       ((uint32_t)buf[off + 2] << 16) | ((uint32_t)buf[off + 3] << 24);
+			wr(sdhc + SDHCI_BUFFER_PORT, word);
+		} else {
+			word = rd(sdhc + SDHCI_BUFFER_PORT);
+			buf[off] = (uint8_t)word;
+			buf[off + 1] = (uint8_t)(word >> 8);
+			buf[off + 2] = (uint8_t)(word >> 16);
+			buf[off + 3] = (uint8_t)(word >> 24);
+		}
 	}
 	for (w = 0; w <= 100000; w += 100) {
 		status = rd(sdhc + SDHCI_INT_STATUS);
@@ -580,7 +606,7 @@ sdhc_read_data_block(vm_offset_t sdhc, unsigned opcode, uint32_t arg, uint8_t *b
 }
 
 /* one sector by CMD17: the argument is the lba (sector-addressed) or
- * lba*512 (byte-addressed), as sdhc_read_data_block()'s caller forms it */
+ * lba*512 (byte-addressed), as sdhc_data_block()'s caller forms it */
 static bool
 sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
 {
@@ -588,13 +614,13 @@ sdhc_read_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, uint8_t *buf)
 		if (lba > 0xffffffffull) {
 			return false;
 		}
-		return sdhc_read_data_block(sdhc, SD_CMD17_READ_SINGLE, (uint32_t)lba, buf, SD_BLOCK_LEN);
+		return sdhc_data_block(sdhc, SD_CMD17_READ_SINGLE, (uint32_t)lba, buf, SD_BLOCK_LEN, false);
 	}
 	if (lba > 0xffffffffull / SD_BLOCK_LEN) {
 		return false;
 	}
-	return sdhc_read_data_block(sdhc, SD_CMD17_READ_SINGLE,
-				    (uint32_t)(lba * SD_BLOCK_LEN), buf, SD_BLOCK_LEN);
+	return sdhc_data_block(sdhc, SD_CMD17_READ_SINGLE,
+				    (uint32_t)(lba * SD_BLOCK_LEN), buf, SD_BLOCK_LEN, false);
 }
 
 
@@ -680,6 +706,60 @@ sdhc_write_sector(vm_offset_t sdhc, uint64_t lba, bool ccs, const uint8_t *buf)
 	return false;
 }
 
+/* one eMMC sector by CMD24 through the generalized sdhc_data_block()
+ * (write direction), then the ready-for-data poll mainline's write
+ * path does (mmc_blk_card_busy(), block.c:2050-2061: CMD13 via
+ * mmc_send_status(), mmc_ops.c:69-95, until mmc_ready_for_data() --
+ * R1_READY_FOR_DATA bit 8 and CURRENT_STATE == TRAN (4), mmc.h:155,
+ * 166-176 -- bounded by MMC_BLK_TIMEOUT_MS 10 s (block.c:78), here
+ * 1000 x 10 ms). The argument follows the card's addressing as the
+ * read side forms it (block.c:1700-1702). False on any failure
+ * (already said where it matters); the caller halts. This is the
+ * ONLY CMD24 on SDCC1 in the tree: no probe path calls it, only
+ * hakios_emmc_write_sectors() below does. */
+static bool
+sdhc_emmc_write_sector(vm_offset_t sdhc, uint64_t lba, bool sector_mode,
+		       const uint8_t *buf)
+{
+	uint32_t arg, resp[4];
+
+	if (sector_mode) {
+		if (lba > 0xffffffffull) {
+			return false;
+		}
+		arg = (uint32_t)lba;
+	} else {
+		if (lba > 0xffffffffull / SD_BLOCK_LEN) {
+			return false;
+		}
+		arg = (uint32_t)(lba * SD_BLOCK_LEN);
+	}
+	/* the cast: the write direction of sdhc_data_block() never stores */
+	if (!sdhc_data_block(sdhc, SD_CMD24_WRITE_SINGLE, arg, (uint8_t *)buf,
+			     SD_BLOCK_LEN, true)) {
+		return false;
+	}
+	for (unsigned w = 0; w < 1000; w++) {
+		if (!sdhc_cmd(sdhc, MMC_CMD13_SEND_STATUS, MMC_RCA_EMMC << 16,
+			      SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX,
+			      0, resp)) {
+			return false;
+		}
+		if (resp[0] & MMC_R1_ERRORS) {
+			say("emmc: CMD13 status R1 error bits %#x after CMD24\n",
+			    resp[0] & MMC_R1_ERRORS);
+			return false;
+		}
+		if ((resp[0] & MMC_R1_READY_FOR_DATA) &&
+		    (((resp[0] >> 9) & 0xfu) == MMC_R1_STATE_TRAN)) {
+			return true;
+		}
+		delay(10000);
+	}
+	say("emmc: CMD24: card never ready-for-data (10 s poll)\n");
+	return false;
+}
+
 /* what a successful identification (sdmmc>=2) leaves behind for the read
  * API: the mapped host, the card's RCA/CCS and its sector count from the
  * CSD decode. ready is the API's gate -- no identified card, no reads. */
@@ -690,6 +770,19 @@ static struct {
 	bool ccs;
 	bool ready;
 } sd_state;
+
+/* the eMMC write API's gate, left behind only by an emmc>=6
+ * identification (the probe paths at =1..5 power the card off as
+ * before and arm nothing): the mapped SDCC1 host and its addressing,
+ * held ready at whatever timing that identification ended at
+ * (legacy, or HS200 if =5 switched -- the API itself never switches
+ * timing). emmc_sectors is the winning capacity, as before. */
+static struct {
+	vm_offset_t sdhc;
+	bool sector_mode;
+	bool ready;
+} emmc_state;
+static uint32_t emmc_sectors;
 
 /* read count 512-byte sectors starting at lba into buf (caller-owned, no
  * alignment or contiguity need: PIO fills it word by word; no count cap
@@ -801,6 +894,57 @@ uint32_t
 hakios_emmc_sector_count(void)
 {
 	return emmc_sectors;
+}
+
+/* write count eMMC sectors from buf at lba, CMD24 per sector (no
+ * CMD25/CMD12, as the SD side loops CMD24; the card is ready-polled
+ * after each sector by sdhc_emmc_write_sector()). The SD write API's
+ * contract mirrored: 0 on success, -1 said and refused for no
+ * identified card / bad argument / past-end (against
+ * hakios_emmc_sector_count()) / unnameable lba (card left powered on
+ * refusals; halted, powered off and closed on hardware failure).
+ * Writes run at the timing the arming identification left (legacy or
+ * HS200): this API never switches timing. General by design -- which
+ * LBAs may be written is the caller's policy. SAFETY: no probe path
+ * calls this; emmc=6 only says the bounds (below). */
+int
+hakios_emmc_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf)
+{
+	uint32_t sectors = hakios_emmc_sector_count();
+
+	if (!emmc_state.ready) {
+		say("emmc: write refused: no card identified (emmc>=6 first, write API armed)\n");
+		return -1;
+	}
+	if (buf == NULL || count == 0) {
+		say("emmc: write refused: bad argument (buf %p, count %u)\n", buf, count);
+		return -1;
+	}
+	if (sectors != 0 &&
+	    (lba >= sectors || (uint64_t)count > sectors - lba)) {
+		say("emmc: write refused: lba %llu count %u past card end (%u sectors)\n",
+		    lba, count, sectors);
+		return -1;
+	}
+	if (emmc_state.sector_mode ? (lba + count - 1 > 0xffffffffull) :
+	    (lba + count - 1 > 0xffffffffull / SD_BLOCK_LEN)) {
+		say("emmc: write refused: lba %llu count %u unnameable in a CMD24 argument\n",
+		    lba, count);
+		return -1;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		if (!sdhc_emmc_write_sector(emmc_state.sdhc, lba + i,
+					    emmc_state.sector_mode,
+					    buf + (uint64_t)i * SD_BLOCK_LEN)) {
+			say("emmc: halt: write sector %llu failed (INT_STATUS %#x): "
+			    "card power off, write API closed\n",
+			    lba + i, rd(emmc_state.sdhc + SDHCI_INT_STATUS));
+			sdhc_power(emmc_state.sdhc, false);
+			emmc_state.ready = false;
+			return -1;
+		}
+	}
+	return 0;
 }
 
 /* say a sector-0 buffer as an MBR: the signature word at 510, then the
@@ -1061,10 +1205,9 @@ sdhc_gpt_say(uint8_t *buf)
  * ponytail in the header) and 512 bytes is a needless stack guest */
 static uint8_t sd_block0[SD_BLOCK_LEN];
 
-/* the eMMC's winning sector count (SEC_COUNT at emmc=2, else the CSD's)
- * and its EXT_CSD block: static, as sd_block0 is -- half a KiB on stack
- * in a kernel thread is not missed, but the precedent is the static. */
-static uint32_t emmc_sectors;
+/* the eMMC's EXT_CSD block: static, as sd_block0 is -- half a KiB on
+ * stack in a kernel thread is not missed, but the precedent is the
+ * static. (emmc_sectors lives with emmc_state above.) */
 static uint8_t sd_ext_csd[SD_BLOCK_LEN];
 
 /* the sdmmc=6 write-test's readback landing pad (the pattern stays in
@@ -1410,6 +1553,10 @@ sdhci_card_init(const struct hakios_board *board, unsigned level)
  * the read-only boot1 excursion last, with the user-area restore and
  * its sector-0 signature proof; sd_ext_csd[] is retained from the
  * EXT_CSD read for PARTITION_CONFIG / BOOT_MULT / switch time.
+ * wr_capable (emmc=6) adds only the write-bounds say after EXT_CSD
+ * (compare-only, no CMD24) and, at the end, leaves the card powered
+ * with emmc_state armed for hakios_emmc_write_sectors() instead of
+ * the usual power-off.
  * ext_csd (emmc=2) adds the CMD8 read between select and the sector-0
  * proof; emmc=1 leaves the CSD figure as the accessor's answer.
  * The read API's state is left untouched: sd_state stays the microSD
@@ -1654,8 +1801,8 @@ sdhci_emmc_hs200(vm_offset_t gcc, const struct hakios_board *board,
 	if (ok) {
 		for (phase = 0; phase < 16 && ok; phase++) {
 			ok = sdhc_dll_phase(sdhc, phase);
-			if (ok && sdhc_read_data_block(sdhc, MMC_CMD21_SEND_TUNING_BLOCK,
-						       0, sd_ext_csd, 64)) {
+			if (ok && sdhc_data_block(sdhc, MMC_CMD21_SEND_TUNING_BLOCK,
+						       0, sd_ext_csd, 64, false)) {
 				good_mask |= 1u << phase;
 			}
 		}
@@ -1680,8 +1827,8 @@ sdhci_emmc_hs200(vm_offset_t gcc, const struct hakios_board *board,
 		} else {
 			phase = best_lo + best_len / 2;
 			ok = sdhc_dll_phase(sdhc, phase) &&
-			     sdhc_read_data_block(sdhc, MMC_CMD21_SEND_TUNING_BLOCK,
-						  0, sd_ext_csd, 64);
+			     sdhc_data_block(sdhc, MMC_CMD21_SEND_TUNING_BLOCK,
+						  0, sd_ext_csd, 64, false);
 			if (ok) {
 				say("emmc: hs200: tuned phase %u (good mask %#x)\n",
 				    phase, good_mask);
@@ -1733,7 +1880,7 @@ sdhci_emmc_hs200(vm_offset_t gcc, const struct hakios_board *board,
 
 static void
 sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
-		bool boot, bool hs200)
+		bool boot, bool hs200, bool wr_capable)
 {
 	vm_offset_t gcc, sdhc;
 	uint32_t size, resp[4], ocr_arg, rocr = 0, sectors = 0, csd_struct, capacity, blkbits;
@@ -1866,7 +2013,7 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 	if (ext_csd) {
 		uint32_t sec_count = 0;
 
-		if (!sdhc_read_data_block(sdhc, MMC_CMD8_SEND_EXT_CSD, 0, sd_ext_csd, SD_BLOCK_LEN)) {
+		if (!sdhc_data_block(sdhc, MMC_CMD8_SEND_EXT_CSD, 0, sd_ext_csd, SD_BLOCK_LEN, false)) {
 			sdhc_halt(sdhc, "CMD8 (EXT_CSD) data phase failed",
 				  rd(sdhc + SDHCI_INT_STATUS));
 			emmc_sectors = 0;
@@ -1885,6 +2032,20 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 		}
 	} else {
 		say("emmc: ext_csd not read (emmc=2 adds it): CSD capacity stands\n");
+	}
+
+	/* emmc=6: write-capable say + bounds dry-check, compare only.
+	 * The first past-end lba (sectors, since sectors run 0..n-1) with
+	 * count 1 is tested against the winning capacity inline and
+	 * refused on paper; hakios_emmc_write_sectors() is NOT called and
+	 * no CMD24 is issued -- GPT and user areas stay untouched. */
+	if (wr_capable) {
+		uint64_t past_lba = emmc_sectors;
+
+		say("emmc: write-capable sectors %u\n", emmc_sectors);
+		say("emmc: write bounds dry-check: lba %llu count 1 %s (%u sectors): no CMD24 issued\n",
+		    past_lba, past_lba + 1 > emmc_sectors ? "refused past end" : "accepted",
+		    emmc_sectors);
 	}
 
 	/* the read-only proof: sector 0 once, by the same PIO read the SD side
@@ -1993,8 +2154,18 @@ sdhci_emmc_init(const struct hakios_board *board, bool ext_csd, bool gpt,
 	if (hs200) {
 		sdhci_emmc_hs200(gcc, board, sdhc, sector_mode, user_sig);
 	}
-	say("emmc: identification done: sector 0 read once by PIO; power off, no writes issued\n");
-	sdhc_power(sdhc, false);
+	if (wr_capable) {
+		/* armed for a driver's hakios_emmc_write_sectors() call, at
+		 * the timing left by the steps above; the probe itself
+		 * issued no write */
+		emmc_state.sdhc = sdhc;
+		emmc_state.sector_mode = sector_mode;
+		emmc_state.ready = true;
+		say("emmc: identification done: sector 0 read once by PIO; left powered, write API armed (emmc>=6), no writes issued by probe\n");
+	} else {
+		say("emmc: identification done: sector 0 read once by PIO; power off, no writes issued\n");
+		sdhc_power(sdhc, false);
+	}
 }
 
 void
@@ -2006,18 +2177,19 @@ hakios_sdhci_init(void)
 	vm_offset_t gcc, sdhc;
 	uint32_t size, version;
 
-	/* emmc=1..5 first: it describes a different host (SDCC1, the eMMC) and
+	/* emmc=1..6 first: it describes a different host (SDCC1, the eMMC) and
 	 * leaves the sdmmc state alone, so the two never share a run. =2 adds
 	 * the EXT_CSD read (and with it the SEC_COUNT capacity), =3 the GPT
 	 * parse over the eMMC reader, =4 the boot1 visit + restore, =5 the
-	 * gated HS200 attempt (legacy restored on any failure). */
+	 * gated HS200 attempt (legacy restored on any failure), =6 the
+	 * write-bounds probe (said only; arms hakios_emmc_write_sectors()). */
 	if (PE_parse_boot_argn("emmc", &asked_emmc, sizeof(asked_emmc)) && asked_emmc != 0) {
 		board = hakios_board();
 		if (board == NULL || board->sdhci.sdhc1 == 0) {
 			say("emmc: disabled: the SoC file does not say where the SDCC1 host is (sdhci { } sdhc1)\n");
 			return;
 		}
-		sdhci_emmc_init(board, asked_emmc >= 2, asked_emmc >= 3, asked_emmc >= 4, asked_emmc >= 5);
+		sdhci_emmc_init(board, asked_emmc >= 2, asked_emmc >= 3, asked_emmc >= 4, asked_emmc >= 5, asked_emmc >= 6);
 		return;
 	}
 	if (!PE_parse_boot_argn("sdmmc", &asked, sizeof(asked)) || asked == 0) {

@@ -4,7 +4,8 @@
  * speaking CMD17/CMD24 itself. The contract is the one in sdhci.c's definition:
  * 0 on success, -1 said and refused otherwise, buf caller-owned at 512
  * bytes per sector, and no card identified (sdmmc>=2 has not run to
- * success) means no reads at all.
+ * success) means no reads at all. The eMMC write API below is armed
+ * only by an emmc>=6 identification; no probe path calls it.
  */
 #ifndef HAKIOS_SDHCI_H
 #define HAKIOS_SDHCI_H
@@ -16,9 +17,14 @@ int hakios_sdhci_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf)
 uint32_t hakios_sdhci_sector_count(void);
 /* the eMMC's 512-byte sectors, 0 when unidentified (emmc=1/2 has not run
  * to success): SEC_COUNT from EXT_CSD when read (emmc=2), else the CSD's.
- * Read-only identification only -- nothing wires this to the dwc3 MSC
- * gadget (that stays the microSD card's, hakios_sdhci_sector_count()):
- * eMMC-as-MSC would expose the boot-critical userdata/system areas. */
+ * Nothing wires this to the dwc3 MSC gadget (that stays the microSD
+ * card's, hakios_sdhci_sector_count()): eMMC-as-MSC would expose the
+ * boot-critical userdata/system areas. */
 uint32_t hakios_emmc_sector_count(void);
+/* the eMMC write side, same 0/-1 contract: CMD24 per sector at the
+ * timing the arming (emmc>=6) identification left. General by design:
+ * which LBAs may be written is the caller's policy -- probes never
+ * call it, and it is NOT wired to the dwc3 MSC gadget either. */
+int hakios_emmc_write_sectors(uint64_t lba, uint32_t count, const uint8_t *buf);
 
 #endif /* HAKIOS_SDHCI_H */
