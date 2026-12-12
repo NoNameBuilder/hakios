@@ -153,6 +153,12 @@ static const struct chip {
 	 * so bayer/gain are unsourced placeholders (0) and the ID read below prints the raw
 	 * word with no match table (no IMX616 ID value is sourced on disk). */
 	{ "IMX616", "camera-imx616.tab", REGS_SMIA, 0, 0, false, 0, 0 },
+	/* A71 rear main, dual-sourced per unit (stock cam_sysfs_init.c, CONFIG_SEC_A71_PROJECT;
+	 * IDs 0x0971/0x0682 in stock cam_sensor_util.h). Probe-only: no module file on disk, so
+	 * bayer/regs/gain are unsourced placeholders (0) until a sensormodule harvest gives them;
+	 * the probe below refuses (the DTBO rear node carries no slave address). */
+	{ "S5KGW1", "camera-s5kgw1.tab", REGS_SMIA, 0, 0, false, 0, 0 },
+	{ "IMX682", "camera-imx682.tab", REGS_SMIA, 0, 0, false, 0, 0 },
 };
 /* a sensor as the rest of this file works on it: the board's wiring, its chip's ways, its clocks' registers */
 struct sensor_hw {
@@ -438,6 +444,10 @@ pgpio_put(uint8_t reg, uint8_t value, bool force)
 static void
 pgpio_find(void)
 {
+	if (PGPIO_ID == 0) {	/* (no reset pin: an S2MPB03 board's PMIC is not on SPMI) */
+		say("camera: no PMIC reset GPIO (pmic-reset = 0): skipped\n");
+		return;
+	}
 	for (uint32_t n = 0; n < arb.channels; n++) {
 		uint32_t map = hakios_spmi_channel_map(&arb, n), owner;
 
@@ -1548,6 +1558,70 @@ probe_front_main(void)
 		} else {
 			say("camera: front probe: no answer at slave %#x reg %#x\n", FRONT_SLAVE, id_regs[r]);
 		}
+	}
+	/* (no stream-on, no register tables: power_down() at the call site) */
+}
+
+/*
+ * The A71 rear-main probe (cam=2 on a S5KGW1/IMX682 board that has no module
+ * file): power the sensor from the board's supplies, reset and MCLK (the
+ * DTBO cam-sensor@0 wiring: vio/vdig/vana as the board profile gives them,
+ * reset released, 24 MHz MCLK), read each candidate's ID register, say which
+ * answered as that chip, and stop -- power_down() at the call site undoes it.
+ * ponytail: the slave addresses are UNKNOWN (0) and refused until a
+ * sensormodule harvest sources them (the DTBO node carries none); the ID
+ * registers are family patterns, not per-chip proof -- Samsung donors here
+ * read ID at 0x0000, Sony mainline drivers on disk (imx214, imx319) at 0x0016.
+ */
+static const struct {
+	const char *chip;
+	uint8_t slave;
+	uint16_t id_reg;
+	uint32_t id;
+} rear_probe_ids[] = {
+	{ "S5KGW1", 0, 0x0000, 0x0971 },	/* (cam_sensor_util.h's SENSOR_ID_S5KGW1) */
+	{ "IMX682", 0, 0x0016, 0x0682 },	/* (SENSOR_ID_IMX682; reg: pattern, unverified) */
+};
+
+static bool
+probe_rear_chip(void)
+{
+	return strcmp(hw->chip, rear_probe_ids[0].chip) == 0 || strcmp(hw->chip, rear_probe_ids[1].chip) == 0;
+}
+
+static void
+probe_rear_main(void)
+{
+	const struct hakios_camera_supply *order[3] = { &hw->vio, &hw->vdig, &hw->vana };
+
+	for (unsigned i = 0; i < sizeof(rear_probe_ids) / sizeof(rear_probe_ids[0]); i++) {
+		if (rear_probe_ids[i].slave == 0) {
+			say("camera: rear probe: slave addresses unsourced (no module file): not probed\n");
+			return;
+		}
+	}
+	reset_driven = true;
+	reset_pin(false);
+	sensor_delay(1000);
+	for (unsigned i = 0; i < 3; i++) {
+		if (order[i]->kind != HAKIOS_SUPPLY_NONE && !supply_on(order[i])) {
+			say("camera: rear probe: a supply did not come on\n");
+			return;
+		}
+	}
+	if (!gdsc_on() || !mclk_on(24000)) {
+		return;
+	}
+	sensor_delay(2000);
+	reset_pin(true);
+	sensor_delay(9000);
+	for (unsigned i = 0; i < sizeof(rear_probe_ids) / sizeof(rear_probe_ids[0]); i++) {
+		uint8_t where[2] = { (uint8_t)(rear_probe_ids[i].id_reg >> 8), (uint8_t)rear_probe_ids[i].id_reg }, id[2] = { 0, 0 };
+		bool answered = i2c_transfer(&cci_bus, rear_probe_ids[i].slave, where, 2, id, 2);
+
+		say("camera: rear probe: %s at slave %#x reg %#x: %s%s\n", rear_probe_ids[i].chip, rear_probe_ids[i].slave,
+		    rear_probe_ids[i].id_reg, answered ? "reads " : "no answer",
+		    answered && ((id[0] << 8 | id[1]) & 0xffff) == rear_probe_ids[i].id ? ": MATCH" : "");
 	}
 	/* (no stream-on, no register tables: power_down() at the call site) */
 }
@@ -4617,6 +4691,8 @@ camera_thread(__unused void *parameter, __unused wait_result_t result)
 			show_ldos();
 		} else if (probe_front_chip()) {
 			probe_front_main();	/* (front sensor with no module file: ID probe only) */
+		} else if (probe_rear_chip()) {
+			probe_rear_main();	/* (dual-source rear main with no module file: ID probe only) */
 		}
 		power_down();
 		look();

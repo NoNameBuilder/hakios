@@ -225,6 +225,7 @@ struct hakios_board {
 		uint8_t swr_tx_slew[4];         /* ... each one's field (two bits) in the slew register */
 		uint32_t afe_vote_macro, afe_vote_dcodec;      /* optional (soc lpass): AFE vote blocks; 0 = mic.c defaults 3, 4 */
 		uint32_t afe_clk_tx_core, afe_clk_tx_npl, afe_clk_hz; /* optional: AFE clock ids/rate; 0 = defaults 0x30c, 0x30d, 19200000 */
+		uint32_t afe_clk_rx_core, afe_clk_rx_npl; /* optional: RX macro AFE clock ids; 0 = speaker.c defaults 0x30e, 0x30f */
 	} lpass;
 
 	/* the way to the SoC's other processors (soc: ipc { }) */
@@ -425,7 +426,8 @@ struct hakios_board {
 	/* the cameras as the phone has them wired (board: camera { } and its sensor@N { }) */
 	struct {
 		uint8_t pmic_sda, pmic_scl;     /* the I2C bus of the PMIC whose regulators feed the sensors (a PM8008) */
-		uint16_t pmic_reset;            /* the PMIC GPIO its reset is on: SPMI slave << 8 | the peripheral's high byte */
+		uint16_t pmic_reset;            /* the PMIC GPIO its reset is on: SPMI slave << 8 | the peripheral's high byte;
+		                                  * 0 when the sensors' PMIC has no reset pin in SPMI (an S2MPB03: board/s2mpb03.c) */
 		uint8_t sensor_count;           /* 0: the board says nothing of its cameras */
 		uint8_t test_sensor;            /* which the driver works on by itself (cam=1..4) */
 		uint8_t darwin_sensor, darwin_front;  /* Darwin's back camera (cam=5) and its front one (0xff: none) */
