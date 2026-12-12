@@ -2716,6 +2716,11 @@ step_core_power(void)
 			get(&gmu, "gx_sptprac_power_control", GMU_GX_SPTPRAC_POWER_CONTROL),
 			get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS));
 	}
+	/* read-only: the idle level the GMU firmware settled at after boot (mainline
+	 * a6xx_gmu_check_idle_level compares GPU_GMU_CX_GMU_RPMH_POWER_STATE against its idle
+	 * level, a6xx_gmu.c:178-201; AO busy bit 23 is the stop path's slumber-done wait) */
+	printf("gpu: gmu idle state %#x busy %#x\n", rd(gmu.base + GMU_RPMH_POWER_STATE),
+	    rd(gmu.base + GMU_AO_GPU_CX_BUSY_STATUS));
 	return !space_faulted(&gmu_space);
 }
 
