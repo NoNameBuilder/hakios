@@ -1878,6 +1878,77 @@ wmi_peer_create(void)
 	return NULL;
 }
 
+/* Assoc request via HTT mgmt tx (ath10k_htt_mgmt_tx, htt_tx.c; mac80211's
+ * MLME builds this frame in mainline -- ieee80211_mgmt assoc_req is capab +
+ * listen + SSID + rates, mlme.c): capab ESS only, listen interval 5 (the
+ * mac80211 default, main.c max_listen_interval), SSID and supported/ext
+ * rates copied from the chosen AP's beacon. No auth frame precedes it this
+ * scope (roadmap: assoc submitted is the endpoint) -- the AP may drop it.
+ * Desc: type 7, msdu_paddr -> frame inside the CE4 tx slot (offset 64),
+ * desc_id 0, vdev 0, first 32 frame bytes in hdr[], rate pad zero.
+ * ponytail: seq ctl always 0, one frame. STOP after submission + poll. */
+static const char *
+htt_assoc_req(void)
+{
+	static uint8_t buf[256];
+	static uint8_t frame[128];
+	uint8_t *f = frame, *p = buf;
+	unsigned flen, idx = ce_wr_index[4];
+	const char *problem;
+	char text[33];
+
+	if (!htt_setup_done) {
+		return "HTT is not set up";
+	}
+	memset(frame, 0, sizeof(frame));
+	memcpy(f + 4, htc_ctx.ap_bssid, 6);	/* addr1 */
+	memcpy(f + 10, htc_ctx.mac, 6);		/* addr2 */
+	memcpy(f + 16, htc_ctx.ap_bssid, 6);	/* addr3 */
+	put16(f + 24, 1);			/* capab: ESS */
+	put16(f + 26, 5);			/* listen interval */
+	f += 28;
+	*f++ = 0;				/* SSID IE */
+	*f++ = (uint8_t)htc_ctx.ap_ssid_len;
+	memcpy(f, htc_ctx.ap_ssid, htc_ctx.ap_ssid_len);
+	f += htc_ctx.ap_ssid_len;
+	if (htc_ctx.ap_supp_len != 0) {
+		*f++ = 1;			/* supported rates IE */
+		*f++ = (uint8_t)htc_ctx.ap_supp_len;
+		memcpy(f, htc_ctx.ap_supp, htc_ctx.ap_supp_len);
+		f += htc_ctx.ap_supp_len;
+	}
+	if (htc_ctx.ap_ext_len != 0) {
+		*f++ = 50;			/* extended supported rates IE */
+		*f++ = (uint8_t)htc_ctx.ap_ext_len;
+		memcpy(f, htc_ctx.ap_ext, htc_ctx.ap_ext_len);
+		f += htc_ctx.ap_ext_len;
+	}
+	flen = (unsigned)(f - frame);
+	if (64 + flen > 256) {
+		return "the assoc request is too large";
+	}
+	memset(buf, 0, sizeof(buf));
+	p[0] = (uint8_t)htc_ctx.htt_eid;
+	put16(p + 2, 1 + 55 + flen);
+	p[5] = htc_seq[htc_ctx.htt_eid]++;
+	p += 8;
+	*p++ = 7;				/* HTT_H2T_MSG_TYPE_MGMT_TX */
+	put32(p + 3, (uint32_t)(ce_tx_phys + 64));	/* msdu_paddr */
+	put32(p + 11, flen);				/* len */
+	put32(p + 15, 0);				/* vdev_id */
+	memcpy(p + 19, frame, flen < 32 ? flen : 32);	/* hdr[32] */
+	p += 55;
+	memcpy(p, frame, flen);
+	p += flen;
+	problem = htif_send(4, buf, (unsigned)(p - buf));
+	if (problem != NULL) {
+		return "the assoc request could not be sent";
+	}
+	ap_ssid_text(text);
+	say("wifi3990: join submitted ssid %s assoc len %u desc %u\n", text, flen, idx);
+	return NULL;
+}
+
 static void
 htif_cause_token(void)
 {
@@ -1998,6 +2069,16 @@ htc_wmi_exchange(void)
 	if (problem != NULL) {
 		goto out;
 	}
+	problem = htt_assoc_req();
+	if (problem != NULL) {
+		goto out;
+	}
+	/* bounded poll: mgmt-tx completion (CE1) or an assoc response (CE2
+	 * mgmt-rx, counted in mgmt_rx_parse). Absence is not fatal here:
+	 * submission is the endpoint; auth/keys are the next scope. */
+	htc_wait(WAIT_ASSOCPOLL, 3000);
+	say("wifi3990: assoc poll mgmt-done %u assoc-resp %u\n",
+	    htc_ctx.htt_mgmt_done, htc_ctx.assoc_resp);
 out:
 	htif_cause_token();
 	say("wifi3990: ce1 drained %u packets (htt rx-ind %u tx-compl %u other %u), ce2 dropped %u\n",
