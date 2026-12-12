@@ -391,7 +391,7 @@ Stated plainly, so nobody finds out the hard way:
   sensor's pictures are upside down, is the board's (`camera { }` `darwin-sensor`, `darwin-front`, a sensor's
   `upside-down`); a sensor's colour tuning is found by its chip (`fw/camera-CHIP.isp`, made by
   `components/camera/tools/camtuning.py` from the phone's tuning file).
-- **Writing to the phone's storage** needs a partition of the port's own, named `darwin`, and its
+- **Writing to the phone's storage** needs a partition of the port's own (GPT name `darwin` or the stock `userdata` it keeps, recognised by GUIDs/LBAs and published under the canonical darwin names; the name is never changed on the phone), and its
   GPT entry in the board file's `storage { }`: both GUIDs, the first and last block, and the block from
   which writing is allowed. The loader serves a write only into a partition that is that entry in
   every field (`arch/arm64/boot/src/own_partition.c`), the kernel asks for one only there

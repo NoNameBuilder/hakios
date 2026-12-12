@@ -492,7 +492,7 @@ beside the code, so the file named in each heading has the full explanation.
 | `apfs_store_seed` | apfs_store_seed=N which pattern (default 1); a different seed is a different payload |
 | `apfs_subtree` | apfs_subtree=/usr walk only that part of the volume |
 | `apfs_threads` | apfs_threads=N how many, for mode 5 (default 4) |
-| `apfs_volume` | apfs_volume=ufs_darwin is the Darwin root container on the phone's flash (ufs=2 for the loader, bootcpu=7). |
+| `apfs_volume` | apfs_volume=ufs_darwin is the Darwin root container on the phone's flash (ufs=2 for the loader, bootcpu=7). The partition keeps its stock GPT name `userdata`; loader and kernel recognise it by GUIDs/LBAs and publish it as `ufs_darwin`. |
 | `apfs_volume_at` | apfs_volume_at=DIR: where apfs_volume is mounted (default /System/Volumes/Darwin) |
 | `apfs_walkers` | apfs_walkers=N: one of N walkers; a subdirectory is left on the shared stack (par_push) |
 | `apfs_write_at` | apfs_write_at=N where in the file (default 0) |
@@ -518,7 +518,7 @@ beside the code, so the file named in each heading has the full explanation.
 | `ufs_shared_pa` | page (ufs_shared_pa=) with the table of partitions, a request and an answer, and a buffer; this driver writes a request -- which partition, which blocks -- and core 0 reads them with that driver's ReadBlocks into the buffer (xnuloader/loader.c, block_poll). |
 | `ufs_var_native` | Its writes through this kernel's own driver into that window alone (ufs_var_native=0: through the loader), when the driver is in and knows darwin's unit. |
 | `ufs_workers` | ufs_workers=N: the requests that do not wait (read-ahead) served by N threads of this driver's own, up to 16 (default 4); 0: each in the thread that asks, as before. |
-| `ufs_write` | With ufs_write=1 one character device alone takes writes -- /dev/rufs_darwin, the port's own partition -- and in it only whole blocks from UFS_WRITE_FIRST on, past the Darwin volume and both cryptexes that the build writes from the computer (tools/darwin-write.py); that is where the data volume of D… |
+| `ufs_write` | With ufs_write=1 one character device alone takes writes -- /dev/rufs_darwin, the port's own partition (recognised by GUIDs/LBAs; its GPT name may be the stock `userdata`) -- and in it only whole blocks from UFS_WRITE_FIRST on, past the Darwin volume and both cryptexes that the build writes from the computer (tools/darwin-write.py); that is where the data volume of D… |
 | `var_save_ms` | at most this long on the way out (var_save_ms=N) |
 
 ### `bsd/dev/board/ufshc.c`

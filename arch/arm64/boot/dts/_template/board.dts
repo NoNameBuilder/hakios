@@ -74,7 +74,9 @@
 
 	// The port's own partition on the phone's storage: the one partition the kernel may write (ufs_write=1),
 	// and only from the block past what the build puts at its start. Leave the section out and nothing is
-	// ever written; reading the storage needs none of this. The partition is named "darwin"; these are its
+// ever written; reading the storage needs none of this. Its GPT name may be "darwin" or a stock
+// name it keeps (for example "userdata"): the name is never changed on the phone, loader and kernel
+// recognise it by the GUIDs and LBAs below and publish it under the canonical darwin names. These are its
 	// GPT entry as you made it (sgdisk -i N /dev/block/sda, or parted's "unit s print").
 	// storage {
 		// type-guid = "7c3457ef-0000-11aa-aa11-00306543ecac"; // "Partition GUID code"
