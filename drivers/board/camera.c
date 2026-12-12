@@ -1544,6 +1544,7 @@ healthy(void)
 #define RSC_TCS_COUNT           8               /* dt qcom,tcs-config: 2 active, 3 sleep, 3 wake */
 
 #include "cmd_db.h"
+#include "regulator.h"          /* the level-aware fallback lookup, while cmd_db == 0 */
 
 static const struct cmd_db_header *cmd_db;
 static vm_offset_t rsc;
@@ -1552,6 +1553,9 @@ static vm_offset_t rsc;
 static uint32_t
 rpmh_resource(const char *name, uint16_t *levels, unsigned max, unsigned *count)
 {
+	if (CMD_DB_PHYS == 0) {     /* no blob harvested: the board data's fallback levels (regulator.c) */
+		return hakios_regulator_cmd_db_levels(name, levels, max, count);
+	}
 	if (cmd_db == NULL) {
 		cmd_db = (const struct cmd_db_header *)ml_io_map_unmappable(CMD_DB_PHYS, CMD_DB_SIZE, VM_WIMG_WCOMB);
 	}
@@ -4566,7 +4570,10 @@ hakios_camera_init(void)
 		level = 0;
 		return;
 	}
-	if (hakios_board()->pins.tlmm == 0 || hakios_board()->clocks.gcc == 0 || hakios_board()->rpmh.cmd_db == 0 ||
+	if (hakios_board()->pins.tlmm == 0 || hakios_board()->clocks.gcc == 0 ||
+	    ((hakios_board()->rpmh.cmd_db == 0 || hakios_board()->rpmh.cmd_db_size == 0) &&
+	     (hakios_regulator_cmd_db_levels("cx.lvl", NULL, 0, NULL) == 0 ||
+	      hakios_regulator_cmd_db_levels("mx.lvl", NULL, 0, NULL) == 0)) ||
 	    hakios_board()->smmu.apps == 0 || hakios_board()->camera.camcc == 0 || hakios_board()->camera.ife == 0 ||
 	    hakios_board()->camera.csid == 0 || hakios_board()->camera.csiphy == 0) {
 		say("camera: disabled: the SoC file does not say where the pins, the clock controller, RPMh, the SMMU and the "
