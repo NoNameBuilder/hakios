@@ -2,12 +2,10 @@
  * A WCN3990 radio on SNOC (radio_model 2, board/board.h): its rails switched on in board order,
  * the WLFW service on the modem's QRTR spoken to (the indications asked for, the host's
  * capabilities, the MSA memory agreed and handed to the firmware, the board data sent in
- * pieces), and the firmware's "MSA ready" and "firmware ready" waited for. Nothing after that:
- * no MLME, no mission mode; the copy engines are read (ce_probe), the CE0/CE3 src and
- * CE2 dst rings allocated and programmed (ce_init_pipes, board/wifi3990.c), and a
- * send function exists uncalled (htif_send) -- this stops where the skeleton
- * stopped, three steps past it
- * (tmp/wifi3990/wifi3990_skeleton.{c,h}), before any of that exists here.
+ * pieces), and the firmware's "MSA ready" and "firmware ready" waited for. Past that the
+ * copy engines are programmed (ce_init_pipes: CE0/CE3 src, CE1/CE2 dst with rx buffers
+ * posted, board/wifi3990.c) and the HTC/WMI exchange runs poll-only to the WMI ready
+ * event (htc_wmi_exchange); no MLME, no mission mode, no scan -- that stops here.
  *
  * NOT RUN ON A PHONE, and nothing calls this yet: no drivers.c entry, no Kconfig. The message
  * descriptions are ath10k's, taken out by tools/mk-wlfw3990.sh at build time; without them
@@ -26,8 +24,8 @@
 /*
  * Power the radio the board describes (board->wifi: radio_model 2, its MSA region, the three
  * named rails and the board-data file) and run the exchange above: NULL when the firmware has
- * said it is ready, else what went wrong -- and then what was switched on is switched off
- * again in reverse. A board that does not describe this radio (another radio_model, no MSA
+ * said it (and the WMI ready event) is ready, else what went wrong -- and then what was
+ * switched on is switched off again in reverse. A board that does not describe this radio (another radio_model, no MSA
  * region, an unnamed rail -- the 3.3 V rail's name included, board/wifi3990.c) is refused
  * before anything is touched: a rail that is not named is not guessed at. Already on: said,
  * and nothing touched.
