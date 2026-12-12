@@ -44,6 +44,25 @@
 		ctl0 = <0x0ae02000>;
 	};
 
+	// The USB DWC3 controller (live.dts: ssusb@a600000 core_base <0xa600000 0x100000>, its DWC3 window
+	// <0xa600000 0xcd00>, dr_mode "otg"; the PHYs it hangs on: qusb@88e2000, ssphy@88e8000) and the GCC
+	// registers of its clocks, GDSC and core reset (gcc-sm7150.c; gcc-sdmmagpie.c has the same offsets).
+	usb {
+		dwc3 = <0x0a600000>;            // the DWC3 core (the 0xcd00 window at the SSUSB base)
+		dwc3-size = <0x00100000>;       // the core_base window (holds QSCRATCH at +0xf8800)
+		usb2-phy = <0x088e2000>;        // qcom,qusb2phy-v2 (qusb_phy_base)
+		usb3-phy = <0x088e8000>;        // qcom,usb-ssphy-qmp-dp-combo (qmp_phy_base)
+		gcc-usb30-gdscr = <0x00f004>;   // usb30_prim_gdsc.gdscr (gcc-sm7150.c; live.dts qcom,gdsc@10f004)
+		gcc-usb30-bcr = <0x00f000>;     // GCC_USB30_PRIM_BCR (gcc-sm7150.c resets)
+		gcc-usb30-master-cbcr = <0x00f010>; // gcc_usb30_prim_master_clk.halt_reg
+		gcc-usb30-master-src = <0x00f01c>;  // gcc_usb30_prim_master_clk_src.cmd_rcgr
+		gcc-usb30-mock-cbcr = <0x00f018>;   // gcc_usb30_prim_mock_utmi_clk.halt_reg
+		gcc-usb30-mock-src = <0x00f034>;    // gcc_usb30_prim_mock_utmi_clk_src.cmd_rcgr
+		gcc-usb30-sleep-cbcr = <0x00f014>;  // gcc_usb30_prim_sleep_clk.halt_reg
+		gcc-cfg-noc-usb3-cbcr = <0x00502c>; // gcc_cfg_noc_usb3_prim_axi_clk.halt_reg
+		gcc-aggre-usb3-cbcr = <0x08201c>;   // gcc_aggre_usb3_prim_axi_clk.halt_reg
+	};
+
 	// The SoC's own pins (TLMM), for the part drivers that drive them: the touch controllers', the speaker
 	// amplifier's, the haptic motor's, the cameras'.
 	pins {
