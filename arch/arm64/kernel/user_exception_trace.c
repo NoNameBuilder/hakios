@@ -247,7 +247,7 @@ ustacks_say(const char *line)
 }
 
 static void
-ustacks_task(task_t task, struct proc *proc)
+ustacks_task(task_t task, struct proc *proc, uint64_t deadline)
 {
 	static struct {
 		uint64_t tid, pc, lr, fp;
@@ -310,8 +310,6 @@ ustacks_task(task_t task, struct proc *proc)
 	    proc_name_address(proc), proc_pid(proc), count, slide, (unsigned long)secs, (unsigned)usecs / 1000, nanos / 1000);
 	ustacks_say(line);
 
-	uint64_t deadline;
-	clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
 	old_map = vm_map_switch_to(map);
 	for (unsigned i = 0; i < count; i++) {
 		if (mach_absolute_time() >= deadline) {
@@ -448,11 +446,14 @@ ustacks_fire(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	if (count == 0) {
 		printf("ustacks: no process called %s\n", ustacks_name);
 	}
+	uint64_t deadline;
+
+	clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
 	for (unsigned i = 0; i < count; i++) {
 		struct proc *proc = get_bsdtask_info(found[i]);
 
 		if (proc != NULL) {
-			ustacks_task(found[i], proc);
+			ustacks_task(found[i], proc, deadline);
 		}
 		task_deallocate(found[i]);
 	}
