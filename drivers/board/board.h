@@ -443,6 +443,7 @@ struct hakios_board {
 		const char *board_data, *regdb; /* the radio's board data and regulatory database, in fw-wifi/ */
 		const char *ssid, *psk;       /* optional (model 2): the WPA2-PSK network to join, ssid and passphrase in plaintext in the board file; "": open only */
 		uint32_t ce_irqs[2];            /* optional (model 2): GIC SPI numbers of the CE1/CE2 interrupt lines (icnss interrupts, DT index order); 0, 0: no IRQ, polling */
+		uint8_t sta_ps;				/* optional (model 2): 1 = enable STA power save after vdev-up (ath10k_mac_vif_setup_ps shape); 0: firmware default, no PS cmds */
 	} wifi;
 
 	/* the display panel (board: panel { }), for the feature "panel-s6e3fa9": its supplies by their RPMh
