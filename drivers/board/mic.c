@@ -214,11 +214,12 @@ put_bits(struct block *b, const char *name, uint32_t offset, uint32_t mask, uint
 #define AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST       0x000100f4u
 #define AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST   0x000100f5u
 #define AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST     0x000100f6u
-#define LPASS_HW_MACRO_BLOCK                    3
-#define LPASS_HW_DCODEC_BLOCK                   4
-#define CLOCK_TX_CORE                           0x30c
-#define CLOCK_TX_NPL                            0x30d
-#define CLOCK_HZ                                19200000
+/* the SoC file's lpass { } may say otherwise: 0 in a field keeps the default below */
+#define LPASS_HW_MACRO_BLOCK	(hakios_board()->lpass.afe_vote_macro ? hakios_board()->lpass.afe_vote_macro : 3)
+#define LPASS_HW_DCODEC_BLOCK	(hakios_board()->lpass.afe_vote_dcodec ? hakios_board()->lpass.afe_vote_dcodec : 4)
+#define CLOCK_TX_CORE		(hakios_board()->lpass.afe_clk_tx_core ? hakios_board()->lpass.afe_clk_tx_core : 0x30c)
+#define CLOCK_TX_NPL		(hakios_board()->lpass.afe_clk_tx_npl ? hakios_board()->lpass.afe_clk_tx_npl : 0x30d)
+#define CLOCK_HZ		(hakios_board()->lpass.afe_clk_hz ? hakios_board()->lpass.afe_clk_hz : 19200000)
 #define CLOCK_COUPLE_NO                         1
 
 static bool unanswered;                 /* the last command() had no answer (the DSP may have done it all the same) */
@@ -599,7 +600,7 @@ pins_restore(void)
 #define SWR_ROWS                        50
 #define SWR_COLUMNS                     2
 #define SWR_FRAME_SYNC_HZ               4000
-#define CODEC_TX_ID                     0x000d01170223ull       /* the tree's wcd938x-tx-slave */
+#define CODEC_TX_ID	(hakios_board()->mic.tx_slave_id ? hakios_board()->mic.tx_slave_id : 0x000d01170223ull) /* the tree's wcd938x-tx-slave */
 #define SWRS_SCP_INT_STATUS_MASK_1      0x41
 
 static bool tx_clocks_taken, master_taken;
@@ -921,8 +922,9 @@ static bool
 codec_init(void)
 {
 	uint8_t efuse = 0;
-	/* the tree's qcom,cdc-micbias1..4-mv: 2750 mV, (2750 - 1000) / 50 */
-	const uint8_t vout = (2750 - 1000) / 50;
+	/* the tree's qcom,cdc-micbias1..4-mv: 2750 mV by default, (mv - 1000) / 50 */
+	const uint16_t micbias_mv = hakios_board()->mic.micbias_mv > 1000 ? hakios_board()->mic.micbias_mv : 2750;
+	const uint8_t vout = (micbias_mv - 1000) / 50;
 
 	if (!codec_put(WCD_INTR_LEVEL_0, 0, 0xff) || !codec_put(WCD_INTR_LEVEL_0 + 1, 0, 0xff) ||
 	    !codec_put(WCD_INTR_LEVEL_0 + 2, 0, 0xff) ||
@@ -985,7 +987,8 @@ static uint32_t test_bits;              /* boot-arg mic_test=N (tests): 1 no mic
 static bool
 port_config(uint8_t bank, bool first)
 {
-	uint8_t codec_interval = main_timing ? 7 : 3, master_interval = 7;
+	uint8_t codec_interval = main_timing ? 7 : (hakios_board()->mic.swr_codec_interval ? hakios_board()->mic.swr_codec_interval : 3),
+		master_interval = hakios_board()->mic.swr_master_interval ? hakios_board()->mic.swr_master_interval : 7;
 
 	/* the codec's side (swrm_apply_port_config() first: the devices' clock halved in that bank) */
 	if (first) {
@@ -1261,7 +1264,7 @@ va_mic_off(void)
 #define AFE_PORT_CMD_SET_PARAM_V2               0x000100efu
 #define AFE_MODULE_AUDIO_DEV_INTERFACE          0x0001020cu
 #define AFE_PARAM_ID_CODEC_DMA_CONFIG           0x000102b8u
-#define MIC_PORT                                0xb037          /* TX_CDC_DMA_TX_3 */
+#define MIC_PORT	(hakios_board()->mic.tx_cdc_dma_port ? hakios_board()->mic.tx_cdc_dma_port : 0xb037) /* TX_CDC_DMA_TX_3 */
 #define ADM_CMD_DEVICE_OPEN_V5                  0x00010326u
 #define ADM_CMDRSP_DEVICE_OPEN_V5               0x00010329u
 #define ADM_CMD_DEVICE_CLOSE_V5                 0x00010327u

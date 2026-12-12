@@ -105,7 +105,11 @@ SOC_SCHEMA = {
                **{key: (int, True) for key in CAMCC_OFFSETS + CAMCC_SOURCES},
                **{key: ([int], True) for key in CAMCC_LISTS + tuple(CAMCC_PLLS)}},
     'lpass': {'tx_macro': (int, True), 'va_macro': (int, True), 'tx_swr': (int, True), 'tx_swr_hctl': (int, True),
-              'lpi': (int, True), 'lpi_slew': (int, True), 'swr_tx_pins': ([int], True), 'swr_tx_slew': ([int], True)},
+              'lpi': (int, True), 'lpi_slew': (int, True), 'swr_tx_pins': ([int], True), 'swr_tx_slew': ([int], True),
+              'afe_vote_macro': (int, False), 'afe_vote_dcodec': (int, False),
+              'afe_clk_tx_core': (int, False), 'afe_clk_tx_npl': (int, False), 'afe_clk_hz': (int, False),
+              'rx_macro': (int, False), 'wsa_macro': (int, False), 'wsa_swr': (int, False), 'wsa_swr_hctl': (int, False),
+              'swr_wsa_pins': ([int], False), 'swr_wsa_function': ([int], False)},
     'ipc': {'aoss': (int, True), 'ipcc': (int, True), 'smem': (int, True), 'smem_size': (int, True),
             'smem_lock': (int, True)},
     'rpmh': {'cmd_db': (int, True), 'cmd_db_size': (int, True), 'rsc': (int, True), 'tcs_offset': (int, True),
@@ -155,6 +159,7 @@ BOARD_SCHEMA = {
     'bt_wcn6750': {'serial_engine': (int, True), 'wrapper': (int, True)},
     'speaker': {'sda': (int, True), 'scl': (int, True), 'addresses': ([int], True), 'interrupts': ([int], True),
                 'sound_pins': ([int], True), 'sound_function': (int, True), 'tdm': (int, False)},
+    'speaker_wsa': {'shutdown': ([int], True)},
     'buttons': {'pon': (int, True), 'volume_up': (int, True), 'pon_name': (str, False), 'volume_up_name': (str, False)},
     'rtc': {'peripheral': (int, True), 'name': (str, False)},
     'adsp': {'firmware': (str, True), 'memory': (int, True), 'memory_size': (int, True),
@@ -167,7 +172,8 @@ BOARD_SCHEMA = {
             'gmu_name': (str, False), 'sqe_name': (str, False), 'gmu_legacy': (bool, False),
             'speeds_khz': ([int], True), 'speed_levels': ([int], True), 'default_speed': (int, True),
             'alt_model': (str, False), 'alt_bins': ([int], False)},
-    'mic': {'codec_reset': (int, True)},
+    'mic': {'codec_reset': (int, True), 'tx_slave_id': (int, False), 'tx_cdc_dma_port': (int, False),
+            'swr_codec_interval': (int, False), 'swr_master_interval': (int, False), 'micbias_mv': (int, False)},
     'camera': {'pmic_pins': ([int], True), 'pmic_reset': (int, True), 'sensors': ([CAMERA_SENSOR], True), 'test_sensor': (str, False),
                'darwin_sensor': (str, False), 'darwin_front': (str, False)},
     'screen': {'statusbar_leading_shift': (int, True), 'flip_region': (int, False)},
@@ -197,7 +203,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'touch-goodix': ('pins', 'clocks', 'rpmh'), 'touch-ft3658u': ('pins', 'clocks', 'rpmh'),
                  'touch-ft5x06': ('pins',),      # (and rpmh, if its touch_i2c names a supply: feature_needs())
                  'touch-sec-ts': ('pins', 'spmi'),
-                 'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
+                 'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'speaker-wsa88xx': ('pins', 'lpass'), 'haptic-aw86927': ('pins',),
                  'imu-lsm6dso': ('pins',), 'imu-bmi160': ('pins',),
                  'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass'),
                  'wifi-wcn3990': ('rpmh',),   # its wifi { } supplies are RPMh names (board.dts); no driver needs ipc/smmu for a SNOC radio
@@ -1140,7 +1146,10 @@ def table_text(socs, boards):
                     f'\t\t\t.lpi = {lpass["lpi"]:#010x}, .lpi_slew = {lpass["lpi_slew"]:#010x},',
                     f'\t\t\t.swr_tx_pin_count = {len(lpass["swr_tx_pins"])}, '
                     f'.swr_tx_pins = {{ {", ".join(str(v) for v in lpass["swr_tx_pins"])} }}, '
-                    f'.swr_tx_slew = {{ {", ".join(str(v) for v in lpass["swr_tx_slew"])} }},',
+                    f'.swr_tx_slew = {{ {", ".join(str(v) for v in lpass["swr_tx_slew"])} }}'
+                    + ''.join(f', .{key} = {lpass[key]:#x}' for key in ('afe_vote_macro', 'afe_vote_dcodec',
+                                'afe_clk_tx_core', 'afe_clk_tx_npl', 'afe_clk_hz') if key in lpass)
+                    + ',',
                     '\t\t},']
         if 'smmu' in soc:
             streams = ''.join(f', .{key} = {{ {soc["smmu"][key][0]:#x}, {soc["smmu"][key][1]:#x} }}'
@@ -1177,7 +1186,10 @@ def table_text(socs, boards):
                        f'.address = {imu["address"]:#04x}, .full_scale = {imu["full_scale"]}, '
                        f'.axis = {{ {", ".join(map(str, axis))} }}, .sign = {{ {", ".join(map(str, sign))} }} }},')
         if board.get('mic'):
-            out.append(f'\t\t.mic = {{ .wired = 1, .codec_reset = {board["mic"]["codec_reset"]} }},')
+            mic = board['mic']
+            extra = ''.join(f', .{key} = {mic[key]:#x}' for key in ('tx_slave_id', 'tx_cdc_dma_port', 'swr_codec_interval',
+                                  'swr_master_interval', 'micbias_mv') if key in mic)
+            out.append(f'\t\t.mic = {{ .wired = 1, .codec_reset = {mic["codec_reset"]}{extra} }},')
         own = board.get('storage')
         if own:
             out.append(f'\t\t.storage = {{ .first_lba = {own["first_lba"]}ULL, .blocks = {own["last_lba"] - own["first_lba"] + 1}ULL, '
