@@ -197,4 +197,54 @@
 		rf-clock = "rfclka1";           // same write-1 @ addr+4 as the wifi XO
 	};
 
+
+	// The cameras (DTBO fragment@124, tmp/camsensorid/dtbo_e0.dts; base DTB CCI pins
+	// tmp/work/stock-dtb.dts cam_cci0 gpios + cci0/cci1_active pinctrl). The sensors'
+	// PMIC is the S2MPB03 on a bit-banged bus (tlmm 46/47): no reset pin, hence
+	// pmic-reset = 0 ("s2mN MVmV" is kind 3, board/s2mpb03.c). Feature "camera-sm7325"
+	// is still NOT listed: smmu camera-stream is unsourced (soc.dtsi), so the camera
+	// gate stays closed until it is; these sections validate and generate meanwhile.
+	camera {
+		pmic-pins = <46 47>;
+		pmic-reset = <0>;
+		darwin-sensor = "front";
+
+		// Rear main (cam-sensor@0): dual-sourced per unit, S5KGW1 here (an IMX682 unit
+		// is told apart by the probe's two ID reads once a slave address is sourced;
+		// the DTBO node carries none, so the probe refuses for now). CCI 0 master 0
+		// (DATA0/CLK0 = gpio17/18), csiphy 0, reset gpio33, MCLK0 on gpio13. vana is
+		// s2mpb03_l5 2800mV; vio (pm6150_l13 1800mV) and vdig (pm6150_l6 1050mV) are
+		// PM6150 RPMh rails: no sensor-supply kind encodes them, so they are absent
+		// here (explicitly, not zero-volt). vaf (s2mpb03_l7, actuator) and custom1
+		// (s2mpb03_l3) have no framework fields yet.
+		sensor@0 {
+			name = "rear";
+			chip = "S5KGW1";
+			cci = <0 0>;
+			pins = <17 18>;
+			reset = <33>;
+			mclk = <0>;
+			mclk-pin = <13>;
+			csiphy = <0>;
+			vana = "s2m5 2800mV";
+		};
+
+		// Front (cam-sensor@1, slave 0x34 in the DTBO; @8 twin identical): CCI 0
+		// master 1 (DATA1/CLK1 = gpio19/20), csiphy 1, reset gpio23, MCLK1 on
+		// gpio14. vio/vana/vdig are the S2MPB03's L3/L6/L1; custom1 (pm6150_l13
+		// 1800mV) is token-skipped by the probe (no RPMh kind), as in the driver.
+		sensor@1 {
+			name = "front";
+			chip = "IMX616";
+			cci = <0 1>;
+			pins = <19 20>;
+			reset = <23>;
+			mclk = <1>;
+			mclk-pin = <14>;
+			csiphy = <1>;
+			vio = "s2m3 1800mV";
+			vana = "s2m6 2900mV";
+			vdig = "s2m1 1050mV";
+		};
+	};
 };

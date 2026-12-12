@@ -115,13 +115,14 @@ SOC_SCHEMA = {
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
                 'domains': ([int], False), 'domain_cores': ([int], True)},
 }
-# a camera sensor's supply: a regulator of the sensors' PMIC at a set point (a PM8008's LDO1 to LDO7: it has no more), or one
-# that a pin of the SoC switches
-SUPPLY = re.compile(r'ldo([1-7]) (\d{3,4})mV|gpio(\d{1,3}) (\d{3,4})mV (\d{1,4})us')
+# a camera sensor's supply: a regulator of the sensors' PMIC at a set point (a PM8008's LDO1 to LDO7: it has no more;
+# an S2MPB03's LDO1 to LDO7, kind 3: board/s2mpb03.c), or one that a pin of the SoC switches
+SUPPLY = re.compile(r's2m([1-7]) (\d{3,4})mV|ldo([1-7]) (\d{3,4})mV|gpio(\d{1,3}) (\d{3,4})mV (\d{1,4})us')
 # the supply a lens motor may need switched on: an RPMh regulator by its name in the command database, at a voltage
 FOCUS_SUPPLY = re.compile(r'([a-z]{3,4}[a-z]?[0-9]{1,2}) (\d{3,4})mV')
 # the sensor chips the camera driver knows (board/camera.c, chips[]: their registers, colour order and gains)
-CAMERA_CHIPS = ('OV02B10', 'S5KHM2SD', 'OV16A1Q', 'S5K4H7')
+CAMERA_CHIPS = ('OV02B10', 'S5KHM2SD', 'OV16A1Q', 'S5K4H7', 'IMX616', 'S5KGW1', 'IMX682')
+# (IMX616/S5KGW1/IMX682: the A71's sensors, probe-only in board/camera.c -- no module files yet; S5KGW1 or IMX682 per unit, dual-source)
 CAMERA_SENSOR = {'name': (str, True), 'chip': (CAMERA_CHIPS, True), 'cci': ([int], True), 'pins': ([int], True),
                  'reset': (int, True), 'mclk': (int, True), 'mclk_pin': (int, True), 'csiphy': (int, True),
                  'vana': (SUPPLY, False), 'vdig': (SUPPLY, False), 'vio': (SUPPLY, False),
@@ -532,13 +533,16 @@ def check_file(path, data, schema, problems):
 
 
 def supply_of(text):
-    """A sensor's supply as the board says it: (kind, ldo, mV, gpio, ramp in us); kind 0 none, 1 an LDO, 2 a pin."""
+    """A sensor's supply as the board says it: (kind, ldo, mV, gpio, ramp in us); kind 0 none, 1 an LDO, 2 a pin,
+    3 an S2MPB03 LDO (the ldo field is its number, as kind 1's)."""
     if text is None:
         return (0, 0, 0, 0, 0)
     found = SUPPLY.fullmatch(text)
     if found[1]:
-        return (1, int(found[1]), int(found[2]), 0, 0)
-    return (2, 0, int(found[4]), int(found[3]), int(found[5]))
+        return (3, int(found[1]), int(found[2]), 0, 0)
+    if found[3]:
+        return (1, int(found[3]), int(found[4]), 0, 0)
+    return (2, 0, int(found[6]), int(found[5]), int(found[7]))
 
 
 def camera_problems(where, cameras, problems):
@@ -547,8 +551,8 @@ def camera_problems(where, cameras, problems):
     pmic = cameras['pmic_pins']
     if len(pmic) != 2 or pmic[0] == pmic[1] or any(not 0 <= pin <= 255 for pin in pmic):
         problems.add(where, 'pmic_pins are the PMIC\'s bus: SDA then SCL, two different pins of the SoC, 0 to 255')
-    if not 0x100 <= cameras['pmic_reset'] <= 0xfff or (cameras['pmic_reset'] & 0xff) < 0x88:
-        problems.add(where, 'pmic_reset is a PMIC\'s GPIO as SPMI slave << 8 | its peripheral\'s high byte: GPIO n is 0x88 + n - 1')
+    if cameras['pmic_reset'] != 0 and not (0x100 <= cameras['pmic_reset'] <= 0xfff and (cameras['pmic_reset'] & 0xff) >= 0x88):
+        problems.add(where, 'pmic_reset is a PMIC\'s GPIO as SPMI slave << 8 | its peripheral\'s high byte: GPIO n is 0x88 + n - 1; 0 = the sensors\' PMIC has no reset pin (an S2MPB03, board/s2mpb03.c)')
     if len(sensors) > CAMERA_SENSORS_MOST:
         problems.add(where, f'{len(sensors)} sensors: the driver has room for {CAMERA_SENSORS_MOST}')
     names = [sensor['name'] for sensor in sensors]
