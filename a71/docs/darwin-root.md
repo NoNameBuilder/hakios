@@ -432,17 +432,27 @@ stall behaviour is unchanged.
   polling-only (`ce_irqs = {0,0}`); until the sync lands, expect polling -- working,
   just no wake-on-CE-interrupt.
 - **MSC backing pick:** USB MSC today is backed by the microSD card only
-  (`hakios_sdhci_read_sectors`, `dwc3.c` seam). eMMC-as-MSC remains a design, not
-  landed: no persistent eMMC read API exists (probe-local reader only; card left
-  powered only at `emmc=6`), and `dwc3.c` was foreign-dirty at audit time. If wanted:
-  gate with a new boot arg beside `usb=` (nearest idiom `PE_parse_boot_argn("usb",…)`,
-  `dwc3.c`), read-only first (WRITE(10) refused with sense), capacity from
+  (`hakios_sdhci_read_sectors`, `dwc3.c` seam). A persistent eMMC read API now
+  exists (`hakios_emmc_read_sectors`, armed at `emmc>=6`) and has its first
+  consumer: at `emmc>=6` the GPT parse reads through it -- expect
+  `emmc: gpt via api entries <n>` (n = present entries printed; 0 when the parse
+  stops before the scan). `emmc=3` is unchanged on the probe reader. That first
+  `emmc>=6` boot is also the API's first on-device test; a GPT read failure there
+  halts exactly as a probe-reader failure did. The MSC selector itself is still
+  not landed (`dwc3.c` foreign at design time). If wanted: gate with a new boot
+  arg beside `usb=` (nearest idiom `PE_parse_boot_argn("usb",…)`, `dwc3.c`),
+  read-only first (WRITE(10) refused with sense), capacity from
   `hakios_emmc_sector_count()`. Decide on the visit; default stays microSD.
 - **cmd-db harvest (still owed):** read the 8-byte locator at `0x0c3f000c` (le32 base,
   le32 size; accept only if bytes `db 30 03 0c` verify at base+4) and dump the blob --
   `soc.dtsi` still carries `cmd-db = <0>` with the TODO, and the fallback table has no
   pm6150l LDO6 entry, which is what still blocks SD CMD11 voltage switching
-  (`sdmmc=7` stays a said refusal until the L6 slot address is sourced).
+  (`sdmmc=7` stays a said refusal until the L6 slot address is sourced). The
+  matching schema design is ready (optional `io_supply` string in soc `sdhci {}`,
+  mirroring the touch/grip precedent; exact sites in `tmp/emmcgpt/report.md`) --
+  landing waits for the foreign `board.h`/`boards.py` in both trees to clear and
+  for the harvested LDO6 name. Absent field = current behavior; the sdvolt CMD11
+  code stays in scratch until both land.
 
 ## Why not the microSD slot
 
