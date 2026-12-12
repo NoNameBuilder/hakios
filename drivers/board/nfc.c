@@ -13,7 +13,9 @@
  * smallest NCI conversation, CORE_RESET then CORE_INIT or its reset notification, framed and
  * parsed exactly as Android's in-kernel nq-nci check does (drivers/nfc/nq-nci.c nfcc_hw_check and
  * get_nfcc_hw_info). No register map is taken from pn544, a different chip, and no NCI session is
- * opened: identification only.
+ * opened: identification only. nfc=2 continues past it: RF_DISCOVER_MAP, one RF_DISCOVER
+ * polling round read down to its LAST notification (or the sourced 5 s bound), RF_DEACTIVATE,
+ * and /dev/hakios-nfc made over whatever answered (read the queued frames, write raw ones).
  *
  * Power, from Android's pn547.c power-on (its ioctl case 1: firm low, ven high, 5 ms). esepwr,
  * pvdd and clkreq are not asserted: their roles in the pn547 sequence are not in that driver
@@ -27,8 +29,8 @@
  *   nfc=2   ven pulse, CORE_RESET to the answering address, irq37 polled (90 ms, Android's
  *           MAX_IRQ_WAIT_TIME), response read in two transactions, then CORE_INIT when the
  *           reset response carries the 3-byte NCI 1.0 payload, else the reset notification,
- *           and the chip/ROM/firmware tail printed (`nfc: NCI <ver> mfr <x> chip <x> ...').
- *           Any surprise: a token, the raw bytes, ven low.
+ *           and the chip/ROM/firmware tail printed (`nfc: NCI <ver> mfr <x> chip <x> ...'),
+ *           then the discovery round above and the node. Any surprise: a token, the raw bytes.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -38,6 +40,10 @@
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
 #include <sys/board/input.h>
+#include <miscfs/devfs/devfs.h>	/* devfs_make_node (board/torch.c) */
+#include <sys/conf.h>			/* struct cdevsw, eno_* */
+#include <sys/errno.h>
+#include <sys/uio.h>			/* uiomove, uio_resid, uio_offset */
 
 #include "kernel.h"
 #include "board.h"
@@ -127,9 +133,9 @@ read_exact(unsigned address, uint8_t *bytes, unsigned count)
 /* The chip raises irq when a frame waits (Android nq-nci.c's nfc_read waits for the gpio high,
  * :195-220); its kernel check bounds that wait at MAX_IRQ_WAIT_TIME, 90 ms (nq-nci.h:62) */
 static bool
-irq_ready(void)
+irq_ready_ms(unsigned ms)
 {
-	uint64_t deadline = now_us() + 90000;
+	uint64_t deadline = now_us() + (uint64_t)ms * 1000;
 
 	while (!gpio_get(W->irq)) {
 		if (now_us() >= deadline) {
@@ -138,6 +144,12 @@ irq_ready(void)
 		sleep_ms(1);
 	}
 	return true;
+}
+
+static bool
+irq_ready(void)
+{
+	return irq_ready_ms(90);
 }
 
 /* One NCI frame in, in two transactions as both Android's check and mainline's nxp-nci read do
@@ -174,15 +186,163 @@ say_hex(const uint8_t *frame, int length)
 	say("\n");
 }
 
+/* ---- /dev/hakios-nfc: frames in, raw frames out ----------------------------------------------
+ * read() is board/torch.c's state word in front of board/dwc3.c's ACM ring drain: at offset 0 a
+ * 24-byte counter header, then queued frames as a byte stream, 0 (EOF) when nothing is queued --
+ * never a wait: the parked =2 thread is the poller, a reader to the end ends. write() is one raw
+ * NCI frame through write_frame() above, validated the way mainline's send path frames it
+ * (nci_send_cmd packs MT itself, net/nfc/nci/core.c:1390; a host sends CMD or DATA, never RSP/NTF):
+ * plen must match the byte count, CMD only to GID 0x0..0x2 (CORE/RF_MGMT/NFCEE_MGMT). Whatever
+ * answers joins the ring. Producers (the discovery thread, then a write caller) never run at
+ * once -- the thread parks when the node is made -- so head/tail need no lock. */
+#define NFC_RING_FRAMES                 8
+#define NFC_FRAME_MAX                   64          /* every frame this conversation reads fits (largest: an F-tech discover ntf, 28 B) */
+static uint8_t ring[NFC_RING_FRAMES][NFC_FRAME_MAX], ring_len[NFC_RING_FRAMES];
+static volatile unsigned ring_head, ring_tail;      /* frames in [tail, head) */
+static unsigned ring_off, live_slave;               /* the reader's byte in the oldest frame; the answering address */
+static uint32_t cnt_rx, cnt_dropped, cnt_writes, cnt_rejected, cnt_targets, cnt_status;
+
+static void
+ring_put(const uint8_t *frame, unsigned length)
+{
+	if (length > NFC_FRAME_MAX || ring_head - ring_tail >= NFC_RING_FRAMES) {
+		cnt_dropped++;
+		say("nfc: frame dropped (len %u, ring full or over %u bytes)\n", length, NFC_FRAME_MAX);
+		return;
+	}
+	memcpy(ring[ring_head % NFC_RING_FRAMES], frame, length);
+	ring_len[ring_head % NFC_RING_FRAMES] = (uint8_t)length;
+	ring_head++;
+	cnt_rx++;
+}
+
+struct nfc_counters {
+	uint32_t rx, dropped, writes, rejected, targets, last_status;
+};
+
+static int
+nfc_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	struct nfc_counters counters = { cnt_rx, cnt_dropped, cnt_writes, cnt_rejected, cnt_targets, cnt_status };
+	int error = 0, moved = 0;
+
+	if (uio_offset(uio) == 0) {
+		long resid = (long)uio_resid(uio);
+		int seg = resid < (long)sizeof(counters) ? (int)resid : (int)sizeof(counters);
+
+		if (seg > 0) {
+			error = uiomove((caddr_t)&counters, seg, uio);
+			if (error) {
+				return error;
+			}
+			moved = seg;
+		}
+	}
+	while ((long)uio_resid(uio) > 0 && ring_tail != ring_head) {
+		unsigned index = ring_tail % NFC_RING_FRAMES;
+		long left = (long)uio_resid(uio);
+		unsigned seg = ring_len[index] - ring_off;
+
+		if ((long)seg > left) {
+			seg = (unsigned)left;
+		}
+		error = uiomove((caddr_t)&ring[index][ring_off], (int)seg, uio);
+		if (error) {
+			break;
+		}
+		ring_off += seg;
+		moved += (int)seg;
+		if (ring_off == ring_len[index]) {
+			ring_tail++;
+			ring_off = 0;
+		}
+	}
+	return moved ? 0 : error;
+}
+
+static uint8_t inject[258];         /* one frame: the 3-byte header and a full plen byte of payload */
+
+static int
+nfc_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	static uint8_t frame[NFC_FRAME_MAX];
+	unsigned length = (unsigned)(long)uio_resid(uio), mt, gid;
+	int error, reads;
+
+	if (length < 3 || length > sizeof(inject)) {
+		cnt_rejected++;
+		say("nfc: write refused: %u bytes is not one frame (%u..%u)\n", length, 3, (unsigned)sizeof(inject));
+		return EINVAL;
+	}
+	if ((error = uiomove((caddr_t)inject, (int)length, uio)) != 0) {
+		return error;
+	}
+	mt = inject[0] >> 5;
+	gid = inject[0] & 0x0f;
+	if (inject[2] != length - 3 || (mt != 0 && mt != 1) || (mt == 1 && gid > 2)) {
+		cnt_rejected++;
+		say("nfc: write refused: mt %u gid %u plen %u for %u bytes (a host sends CMD to CORE/RF/NFCEE, or DATA)\n",
+			mt, gid, inject[2], length);
+		return EINVAL;
+	}
+	if (live_slave == 0 || !write_frame(live_slave, inject, length)) {
+		cnt_rejected++;
+		say("nfc: write not acknowledged at %#x: %02x %02x %02x ...\n", live_slave, inject[0], inject[1], inject[2]);
+		return EIO;
+	}
+	cnt_writes++;
+	if (irq_ready_ms(mt == 1 ? 5000 : 90)) {        /* NCI_RF_DISC_TIMEOUT bounds a command's response (nci_core.h:51) */
+		for (reads = 0; reads < 4; reads++) {
+			int got = read_frame(live_slave, frame, sizeof(frame));
+
+			if (got <= 0) {
+				break;
+			}
+			ring_put(frame, (unsigned)got);
+			if (!irq_ready_ms(90)) {
+				break;
+			}
+		}
+	}
+	return 0;
+}
+
+static int
+nfc_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+{
+	return 0;
+}
+
+static const struct cdevsw nfc_cdevsw = {
+	.d_open = nfc_open, .d_close = nfc_open, .d_read = nfc_read, .d_write = nfc_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+/* Made only once a =2 run got through discovery; fail-soft: no node ends the run as the plain
+ * look always did (nothing else depends on it) */
+static bool
+nfc_node(void)
+{
+	int major = cdevsw_add(-1, &nfc_cdevsw);
+
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-nfc") == NULL) {
+		say("nfc: /dev/hakios-nfc cannot be made\n");
+		return false;
+	}
+	say("nfc: /dev/hakios-nfc: read = counter header, then queued frames (0 at the end); write = one raw NCI CMD/DATA frame\n");
+	return true;
+}
+
 /* nfc=2: CORE_RESET, then CORE_INIT or the reset notification, as Android's in-kernel check does
  * (nq-nci.c nfcc_hw_check :927-1060, get_nfcc_hw_info :816-925): ven 10 ms three ways round,
  * reset command 20 00 01 00 (keep-config), the irq-polled response, and the hw tail that check
  * reads back -- chip, ROM, firmware major/minor are the frame's last four bytes (nq-nci.h:63-66),
  * manufact_id the byte before them in an init response, payload offset 3 in a reset notification
- * (mainline nci.h nci_core_reset_ntf). No session, no discovery.
- * ponytail: identification only; an NCI session waits for a consumer to exist. */
-static void
-nci_look(void)
+ * (mainline nci.h nci_core_reset_ntf). No discovery of its own: nfc_discover() below runs
+ * the one polling round on the address this answers at. */
+static bool
+nci_look(unsigned *slave_out)
 {
 	static const uint8_t reset_cmd[] = { 0x20, 0x00, 0x01, 0x00 };
 	static const uint8_t init_cmd[] = { 0x20, 0x01, 0x00 };
@@ -205,18 +365,18 @@ nci_look(void)
 	if (!answers(slave, &taken)) {
 		if (!answers(other, &taken)) {
 			say("nfc: NCI look: no chip answers at %#x or %#x, nothing sent\n", slave, other);
-			return;
+			return false;
 		}
 		say("nfc: NCI look: profile address %#x silent; %#x answers (the other stock node)\n", slave, other);
 		slave = other;
 	}
 	if (!write_frame(slave, reset_cmd, sizeof(reset_cmd))) {
 		say("nfc: NCI look: CORE_RESET not acknowledged at %#x\n", slave);
-		return;
+		return false;
 	}
 	if (!irq_ready()) {
 		say("nfc: NCI look: no irq within 90 ms of CORE_RESET\n");
-		return;
+		return false;
 	}
 	length = read_frame(slave, frame, sizeof(frame));
 	if (length < 6 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x00) {
@@ -224,7 +384,7 @@ nci_look(void)
 		if (length > 0) {
 			say_hex(frame, length);
 		}
-		return;
+		return false;
 	}
 	plen = frame[2];
 	if (plen >= 2) {
@@ -232,12 +392,12 @@ nci_look(void)
 	}
 	say("nfc: CORE_RESET rsp status %02x nci_ver %02x plen %u\n", frame[3], nci_ver, plen);
 	if (frame[3] != 0) {
-		return;
+		return false;
 	}
 	if (plen == 3) {	/* the NCI 1.0 payload: CORE_INIT next (nq-nci.h:61) */
 		if (!write_frame(slave, init_cmd, sizeof(init_cmd)) || !irq_ready()) {
 			say("nfc: NCI look: CORE_INIT not answered\n");
-			return;
+			return false;
 		}
 		length = read_frame(slave, frame, sizeof(frame));
 		if (length < 6 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x01 || frame[3] != 0) {
@@ -245,14 +405,14 @@ nci_look(void)
 			if (length > 0) {
 				say_hex(frame, length);
 			}
-			return;
+			return false;
 		}
 		total = 3 + frame[2];
 		manufact = total >= 5 ? frame[total - 5] : 0;
 	} else {	/* NCI 2.x parts answer the reset with a notification instead */
 		if (!irq_ready()) {
 			say("nfc: NCI look: no reset notification within 90 ms\n");
-			return;
+			return false;
 		}
 		length = read_frame(slave, frame, sizeof(frame));
 		if (length < 6 || (frame[0] & 0xe0) != 0x60 || frame[1] != 0x00) {
@@ -260,7 +420,7 @@ nci_look(void)
 			if (length > 0) {
 				say_hex(frame, length);
 			}
-			return;
+			return false;
 		}
 		total = 3 + frame[2];
 		manufact = length >= 7 ? frame[6] : 0;
@@ -268,12 +428,142 @@ nci_look(void)
 	if (total < 7 || total > (unsigned)length) {
 		say("nfc: NCI look: hw info tail missing (len %d)\n", length);
 		say_hex(frame, length);
-		return;
+		return false;
 	}
+	*slave_out = slave;
 	say("nfc: NCI %02x mfr %02x chip %02x rom %02x fw %02x.%02x at %#x\n",
 	    nci_ver, manufact, frame[total - 4], frame[total - 3],
 	    frame[total - 2], frame[total - 1], slave);
 	say_hex(frame, length);
+	return true;
+}
+
+/* One RF discovery round, on the address CORE_RESET/INIT answered at: RF_DISCOVER_MAP with
+ * mainline's default table (net/nfc/nci/core.c nci_init_complete_req: ISO_DEP and NFC_DEP, each
+ * poll|listen, to their interfaces), then RF_DISCOVER with A/B/F passive poll at frequency 1
+ * (nci_rf_discover_req there), the notifications collected until LAST or the sourced 5 s bound
+ * (NCI_RF_DISC_TIMEOUT, nci_core.h:51), and RF_DEACTIVATE to end it -- sleep mode when a target
+ * was reported, discovery mode when the loop was still running empty (nci.h's deactivation
+ * types; mainline's stop_poll uses idle mode for the same ending). Frame bytes are wire literals
+ * of the packed structs (opcode_pack(1, oid) + MT<<5): 21 00 map, 21 03 discover, 21 06 deactivate. */
+static bool
+nfc_discover(unsigned slave)
+{
+	static const uint8_t map_cmd[] = { 0x21, 0x00, 0x07, 0x02, 0x04, 0x03, 0x02, 0x05, 0x03, 0x03 };
+	static const uint8_t disc_cmd[] = { 0x21, 0x03, 0x07, 0x03, 0x00, 0x01, 0x01, 0x01, 0x02, 0x01 };
+	static uint8_t frame[NFC_FRAME_MAX];
+	uint64_t deadline;
+	unsigned targets = 0;
+	bool complete = false;
+	int length;
+
+	live_slave = slave;
+	say("nfc: RF_DISCOVER_MAP: ISO-DEP/NFC-DEP poll|listen (mainline's default map)\n");
+	if (!write_frame(slave, map_cmd, sizeof(map_cmd)) || !irq_ready()) {
+		say("nfc: RF_DISCOVER_MAP not answered at %#x\n", slave);
+		return false;
+	}
+	length = read_frame(slave, frame, sizeof(frame));
+	if (length < 4 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x00) {
+		say("nfc: RF_DISCOVER_MAP response not understood (len %d)\n", length);
+		if (length > 0) {
+			say_hex(frame, length);
+		}
+		return false;
+	}
+	cnt_status = frame[3];
+	say("nfc: RF_DISCOVER_MAP rsp status %02x\n", frame[3]);
+	if (frame[3] != 0) {
+		return false;
+	}
+	ring_put(frame, (unsigned)length);
+	say("nfc: RF_DISCOVER: A/B/F passive poll, frequency 1 each\n");
+	if (!write_frame(slave, disc_cmd, sizeof(disc_cmd)) || !irq_ready_ms(5000)) {
+		say("nfc: RF_DISCOVER not answered within 5000 ms (NCI_RF_DISC_TIMEOUT)\n");
+		return false;
+	}
+	length = read_frame(slave, frame, sizeof(frame));
+	if (length < 4 || (frame[0] & 0xe0) != 0x40 || frame[1] != 0x03) {
+		say("nfc: RF_DISCOVER response not understood (len %d)\n", length);
+		if (length > 0) {
+			say_hex(frame, length);
+		}
+		return false;
+	}
+	cnt_status = frame[3];
+	say("nfc: RF_DISCOVER rsp status %02x\n", frame[3]);
+	if (frame[3] != 0) {
+		return false;
+	}
+	ring_put(frame, (unsigned)length);
+	deadline = now_us() + 5000000;
+	for (;;) {
+		uint64_t now = now_us();
+		unsigned remain;
+
+		if (now >= deadline) {
+			break;
+		}
+		remain = (unsigned)((deadline - now) / 1000);
+		if (!irq_ready_ms(remain ? remain : 1)) {
+			break;
+		}
+		length = read_frame(slave, frame, sizeof(frame));
+		/* payload: id, protocol, tech-and-mode, params len, params, ntf-type LAST at the end
+		 * (nci.h nci_rf_discover_ntf; net/nfc/nci/ntf.c nci_rf_discover_ntf_packet) */
+		if (length < 8 || (frame[0] & 0xe0) != 0x60 || frame[1] != 0x03 ||
+			length != 3 + 4 + (int)frame[6] + 1) {
+			say("nfc: RF_DISCOVER notification not understood (len %d)\n", length);
+			if (length > 0) {
+				say_hex(frame, length);
+			}
+			break;
+		}
+		targets++;
+		cnt_targets = targets;
+		say("nfc: target %u: id %u protocol %02x tech/mode %02x params %u bytes ntf-type %u\n",
+			targets, frame[3], frame[4], frame[5], frame[6], frame[7 + frame[6]]);
+		if (frame[6] > 0) {
+			say("nfc: params:");
+			for (unsigned i = 0; i < frame[6]; i++) {
+				say(" %02x", frame[7 + i]);
+			}
+			say("\n");
+		}
+		ring_put(frame, (unsigned)length);
+		if (frame[7 + frame[6]] != 2) {    /* MORE (2) owes another target; LAST/LAST_NFCC end it */
+			complete = true;
+			break;
+		}
+	}
+	if (targets == 0) {
+		say("nfc: RF_DISCOVER: no target within 5000 ms (rsp status %02x): nothing in range\n", cnt_status);
+	} else if (!complete) {
+		say("nfc: RF_DISCOVER: %u target(s), more owed when the 5000 ms bound ran out\n", targets);
+	} else {
+		say("nfc: RF_DISCOVER: %u target(s)\n", targets);
+	}
+	{
+		uint8_t deactivate_cmd[] = { 0x21, 0x06, 0x01, (uint8_t)(targets ? 1 : 3) };
+
+		say("nfc: RF_DEACTIVATE: %s\n", targets ? "sleep mode" : "discovery mode");
+		if (!write_frame(slave, deactivate_cmd, sizeof(deactivate_cmd)) || !irq_ready()) {
+			say("nfc: RF_DEACTIVATE not answered (90 ms bound)\n");
+		} else {
+			length = read_frame(slave, frame, sizeof(frame));
+			if (length >= 4 && (frame[0] & 0xe0) == 0x40 && frame[1] == 0x06) {
+				cnt_status = frame[3];
+				say("nfc: RF_DEACTIVATE rsp status %02x\n", frame[3]);
+				ring_put(frame, (unsigned)length);
+			} else {
+				say("nfc: RF_DEACTIVATE response not understood (len %d)\n", length);
+				if (length > 0) {
+					say_hex(frame, length);
+				}
+			}
+		}
+	}
+	return true;
 }
 
 static void
@@ -284,7 +574,20 @@ nfc_thread(__unused void *parameter, __unused wait_result_t result)
 
 	tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
 	if (level >= 2) {
-		nci_look();
+		unsigned slave = 0;
+		bool up = nci_look(&slave);
+
+		if (up && nfc_discover(slave) && nfc_node()) {
+			/* Parked with ven high: the node is the consumer now (write injects a frame, read
+			 * drains what answered), so the thread stays to keep the chip powered and say()
+			 * live. ponytail: no off path while parked; leaving is never set in this file --
+			 * add one when a level above 2 exists to ask for it. */
+			say("nfc: done looking, discovery done: %u target(s), %u frame(s) queued, ven held high for /dev/hakios-nfc\n",
+				cnt_targets, cnt_rx);
+			while (!leaving) {
+				sleep_ms(100);
+			}
+		}
 		gpio_set(W->ven, false);
 		gpio_set(W->firm, false);
 		sleep_ms(5);
