@@ -1077,6 +1077,9 @@ hk_crash_report(const char *name, int pid, int sig)
 	struct arm_saved_state *ss = find_user_regs(thread);
 	char line[200];
 	uint64_t fp, frame[2];
+	uint64_t deadline;
+	bool overdue = false;
+	clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
 
 	if (ss == NULL || !is_saved_state64(ss)) {
 		return;
@@ -1092,6 +1095,10 @@ hk_crash_report(const char *name, int pid, int sig)
 	loader_log_line(line);
 	fp = get_saved_state_fp(ss);
 	for (int i = 0; i < 24 && fp != 0 && (fp & 7) == 0; i++) {
+		if (mach_absolute_time() >= deadline) {
+			overdue = true;
+			break;
+		}
 		if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
 			break;
 		}
@@ -1115,6 +1122,10 @@ hk_crash_report(const char *name, int pid, int sig)
 				uint64_t info[3];
 				char path[96] = "";
 
+				if (mach_absolute_time() >= deadline) {
+					overdue = true;
+					break;
+				}
 				if (copyin((user_addr_t)(array + 24 * i), info, sizeof(info)) != 0) {
 					break;
 				}
@@ -1132,6 +1143,9 @@ hk_crash_report(const char *name, int pid, int sig)
 				loader_log_line(line);
 			}
 		}
+	}
+	if (overdue) {
+		loader_log_line("hakios: crash report stopped at its deadline\n");
 	}
 }
 
