@@ -54,7 +54,7 @@ root_has_nxsb(const efi_partition_info *info, const efi_block_io *bio, const str
 	 * the whole unit, so block 0 is at the entry's start LBA there. Only
 	 * called once the 4096-byte block sanity has passed. */
 	uint64_t lba = (bp->flags & BLOCK_PART_RAW_GPT) != 0 ? info->start_lba : 0;
-	efi_status st = bio->read_blocks(bio, bio->media->media_id, lba, 1, cand_probe);
+	efi_status st = bio->read_blocks(bio, bio->media->media_id, lba, bp->block_size, cand_probe);
 
 	if (EFI_ERROR(st)) {
 		if (cand != NULL) {
@@ -66,7 +66,7 @@ root_has_nxsb(const efi_partition_info *info, const efi_block_io *bio, const str
 		 * retry the same block through the unit bio at the entry's live
 		 * first LBA, the read the GPT fallback path has always made. */
 		if (cand != NULL && cand[0] == 'h' && unit_bio != NULL && unit_bio != bio) {
-			st = unit_bio->read_blocks(unit_bio, unit_bio->media->media_id, info->start_lba, 1, cand_probe);
+			st = unit_bio->read_blocks(unit_bio, unit_bio->media->media_id, info->start_lba, bp->block_size, cand_probe);
 			if (EFI_ERROR(st)) {
 				print("ufs: partition named %s (entry %d): raw retry read status %x\n", cand, entry,
 				    (unsigned long long)st);
