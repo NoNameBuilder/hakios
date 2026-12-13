@@ -22,7 +22,8 @@ data iOS keeps between runs. This tool never writes there.
 What it takes to write:
   - darwin is what darwin.json says, read at the time of the write: the GPT of its logical unit (header and
     table CRCs right; its entry -- partition 32, named darwin or keeping the stock userdata (the GPT name
-    is never changed on the phone) -- with those GUIDs and LBAs; no other entry over any of it),
+    is never changed on the phone) -- with those GUIDs and LBAs, or the one entry named hakios (its live
+    GPT number/LBAs/GUIDs, NXSB at block 0, at least SYSTEM_END blocks); no other entry over any of it),
     /dev/block/by-name/darwin or /dev/block/by-name/userdata, whichever the phone has, being that
     partition, whose number, name, start and size in sysfs and whose size by blockdev say the same.
     Anything else: no write.
@@ -50,11 +51,12 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import boards  # noqa: E402
 
 NAME = 'darwin'
-GPT_NAMES = ('darwin', 'userdata')   # the GPT entry keeps its stock name; identity is GUIDs + LBAs at PARTN
+GPT_NAMES = ('hakios', 'darwin', 'userdata')   # hakios: by name + NXSB (below); darwin/userdata: GUIDs + LBAs at PARTN
 BS = 4096
 SYSTEM_END = 2042368            # where the kernel's part begins: UFS_WRITE_FIRST of bsd/dev/board/ufs.c
 DEV = '/dev/block/by-name/darwin'   # identity() repoints this at by-name/userdata on a phone that was never renamed
 DEV_USERDATA = '/dev/block/by-name/userdata'
+DEV_HAKIOS = '/dev/block/by-name/hakios'   # authoritative when present: identity() probes it first
 TMP = '/data/local/tmp/darwin-write.img'
 LOG = os.path.join(ROOT, 'logs', 'darwin-write.log')
 
@@ -97,6 +99,7 @@ LUN, PARTN, FIRST, LAST, TYPE, UNIQUE, NODE = load_identity()
 BLOCKS = LAST - FIRST + 1
 UNIT = NODE.rstrip('0123456789')                        # /dev/block/sda34 -> /dev/block/sda
 UNIT_NAME = os.path.basename(UNIT)
+GPT_FOUND = None   # (name, number, type, unique, first, last) of the one GPT_NAMES entry, set by check_gpt
 
 
 class Refused(Exception):
@@ -127,6 +130,8 @@ def phone_bytes(command):
 
 def check_gpt(raw):
     """raw: LUN 0's blocks 1.. (header, then the table). Returns the problems found."""
+    global GPT_FOUND
+    GPT_FOUND = None
     bad = []
     hdr = raw[:BS]
     if hdr[:8] != b'EFI PART':
@@ -148,59 +153,48 @@ def check_gpt(raw):
     table = raw[BS:BS + n * esize]
     if binascii.crc32(table) & 0xffffffff != tcrc:
         bad.append('GPT table CRC wrong')
-    if last_usable < LAST:
-        bad.append('last usable LBA %d is before darwin\'s end' % last_usable)
     found = []
+    entries = []
     for i in range(n):
         e = table[i * esize:(i + 1) * esize]
         if e[:16] == b'\0' * 16:
             continue
         name = e[56:128].decode('utf-16le', errors='replace').rstrip('\0')
         first, last = struct.unpack_from('<QQ', e, 32)
+        entries.append((i + 1, name, first, last))
         if name in GPT_NAMES:
-            found.append((i + 1, str(uuid.UUID(bytes_le=e[:16])).upper(), str(uuid.UUID(bytes_le=e[16:32])).upper(),
+            found.append((name, i + 1, str(uuid.UUID(bytes_le=e[:16])).upper(), str(uuid.UUID(bytes_le=e[16:32])).upper(),
                           first, last))
-        elif first <= LAST and last >= FIRST:
-            bad.append('entry %d (%s, LBA %d..%d) overlaps darwin' % (i + 1, name, first, last))
     if len(found) != 1:
-        return bad + ['%d entries named darwin/userdata' % len(found)]
-    num, typ, uniq, first, last = found[0]
-    for what, got, want in (('number', num, PARTN), ('type', typ, TYPE), ('unique GUID', uniq, UNIQUE),
-                            ('first LBA', first, FIRST), ('last LBA', last, LAST)):
-        if got != want:
-            bad.append('darwin\'s %s is %s, not %s' % (what, got, want))
+        return bad + ['%d entries named hakios/darwin/userdata' % len(found)]
+    GPT_FOUND = found[0]
+    name, num, typ, uniq, first, last = found[0]
+    if last_usable < last:
+        bad.append('last usable LBA %d is before the selected entry\'s end (%s, entry %d)' % (last_usable, name, num))
+    for (n2, name2, f2, l2) in entries:
+        if n2 != num and f2 <= last and l2 >= first:
+            bad.append('entry %d (%s, LBA %d..%d) overlaps %s entry %d' % (n2, name2, f2, l2, name, num))
+    if name == 'hakios':
+        # by name + live GPT facts: no darwin.json number/span/GUID equality;
+        # NXSB and the sysfs cross-check are identity()'s, below.
+        if last - first + 1 < SYSTEM_END:
+            bad.append('hakios blocks %d below SYSTEM_END %d' % (last - first + 1, SYSTEM_END))
+    else:
+        for what, got, want in (('number', num, PARTN), ('type', typ, TYPE), ('unique GUID', uniq, UNIQUE),
+                                ('first LBA', first, FIRST), ('last LBA', last, LAST)):
+            if got != want:
+                bad.append('darwin\'s %s is %s, not %s' % (what, got, want))
     return bad
 
 
 def identity():
     """darwin's identity, read now. Raises Refused on anything that is not as it was."""
-    global DEV
-    linked = phone('for d in %s %s; do if [ -e $d ]; then echo $d; exit 0; fi; done; echo none\n' % (DEV, DEV_USERDATA)).strip()
-    if linked in (DEV, DEV_USERDATA):
+    global DEV, PARTN, FIRST, LAST, BLOCKS, NODE, TYPE, UNIQUE
+    linked = phone('for d in %s %s %s; do if [ -e $d ]; then echo $d; exit 0; fi; done; echo none\n' % (DEV_HAKIOS, DEV, DEV_USERDATA)).strip()
+    if linked in (DEV_HAKIOS, DEV, DEV_USERDATA):
         DEV = linked
-    out = phone('''
-echo "node=$(readlink -f %(dev)s)"
-echo "lun=$(readlink -f /sys/class/block/%(unit)s/device)"
-echo "partition=$(cat /sys/class/block/%(unit)s%(n)d/partition)"
-echo "start=$(cat /sys/class/block/%(unit)s%(n)d/start)"
-echo "size=$(cat /sys/class/block/%(unit)s%(n)d/size)"
-echo "name=$(grep ^PARTNAME= /sys/class/block/%(unit)s%(n)d/uevent | cut -d= -f2)"
-echo "bytes=$(blockdev --getsize64 %(dev)s)"
-echo "ss=$(blockdev --getss %(unitdev)s)"
-''' % {'dev': DEV, 'n': PARTN, 'unit': UNIT_NAME, 'unitdev': UNIT})
-    facts = dict(line.split('=', 1) for line in out.split('\n') if '=' in line)
     bad = []
-    want = {'node': NODE, 'partition': str(PARTN), 'start': str(FIRST * BS // 512), 'size': str(BLOCKS * BS // 512),
-            'bytes': str(BLOCKS * BS), 'ss': str(BS)}
-    for k, v in want.items():
-        if facts.get(k) != v:
-            bad.append('%s is %r, not %r' % (k, facts.get(k), v))
-    if facts.get('name') not in GPT_NAMES:
-        bad.append('name is %r, not darwin or userdata' % (facts.get('name'),))
-    lun = facts.get('lun', '')
-    if 'ufshc' not in lun or not lun.endswith(':%d' % LUN):
-        bad.append('%s is %r, not logical unit %d of the UFS controller' % (UNIT_NAME, lun, LUN))
-    # the GPT: the header at LBA 1 says where its table is and how big it is, and the table is
+    # the GPT first: the header at LBA 1 says where its table is and how big it is, and the table is
     # read to that size (128 entries of 128 bytes is 4 blocks, not the 2 a fixed 3-block read
     # holds -- check_gpt then re-checks every field and both CRCs before anything is trusted)
     hdr = phone_bytes('dd if=%s bs=%d skip=1 count=1 2>/dev/null' % (UNIT, BS))
@@ -217,11 +211,40 @@ echo "ss=$(blockdev --getss %(unitdev)s)"
                 bad.append('read %d bytes of the GPT table, not %d' % (len(table), need * BS))
             else:
                 bad += check_gpt(hdr + table)
+    if GPT_FOUND is not None and GPT_FOUND[0] == 'hakios':
+        # authoritative by-name node: identity facts are the live GPT entry's,
+        # not darwin.json's PARTN32 constants (which stay the legacy check)
+        _name, PARTN, TYPE, UNIQUE, FIRST, LAST = GPT_FOUND
+        BLOCKS = LAST - FIRST + 1
+        NODE = '%s%d' % (UNIT, PARTN)
+        blk0 = phone_bytes('dd if=%s bs=%d count=1 2>/dev/null' % (DEV, BS))
+        if len(blk0) != BS or blk0[32:36] != b'NXSB':
+            bad.append('hakios has no NXSB magic at block 0: not a valid root')
+    out = phone('''
+echo "node=$(readlink -f %(dev)s)"
+echo "lun=$(readlink -f /sys/class/block/%(unit)s/device)"
+echo "partition=$(cat /sys/class/block/%(unit)s%(n)d/partition)"
+echo "start=$(cat /sys/class/block/%(unit)s%(n)d/start)"
+echo "size=$(cat /sys/class/block/%(unit)s%(n)d/size)"
+echo "name=$(grep ^PARTNAME= /sys/class/block/%(unit)s%(n)d/uevent | cut -d= -f2)"
+echo "bytes=$(blockdev --getsize64 %(dev)s)"
+echo "ss=$(blockdev --getss %(unitdev)s)"
+''' % {'dev': DEV, 'n': PARTN, 'unit': UNIT_NAME, 'unitdev': UNIT})
+    facts = dict(line.split('=', 1) for line in out.split('\n') if '=' in line)
+    want = {'node': NODE, 'partition': str(PARTN), 'start': str(FIRST * BS // 512), 'size': str(BLOCKS * BS // 512),
+            'bytes': str(BLOCKS * BS), 'ss': str(BS)}
+    for k, v in want.items():
+        if facts.get(k) != v:
+            bad.append('%s is %r, not %r' % (k, facts.get(k), v))
+    if facts.get('name') not in GPT_NAMES:
+        bad.append('name is %r, not hakios, darwin or userdata' % (facts.get('name'),))
+    lun = facts.get('lun', '')
+    if 'ufshc' not in lun or not lun.endswith(':%d' % LUN):
+        bad.append('%s is %r, not logical unit %d of the UFS controller' % (UNIT_NAME, lun, LUN))
     if bad:
         raise Refused('darwin is not what it was: ' + '; '.join(bad))
     return 'darwin is %s, entry %d of logical unit %d, LBA %d..%d (%d blocks of %d), %s, %s, GPT name %s via %s' % (
         NODE, PARTN, LUN, FIRST, LAST, BLOCKS, BS, TYPE, UNIQUE, facts.get('name'), DEV)
-
 
 def blocks_ok(block, count):
     """The range rule; raises Refused."""
