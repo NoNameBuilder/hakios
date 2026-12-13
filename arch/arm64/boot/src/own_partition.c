@@ -58,7 +58,7 @@ root_has_nxsb(const efi_partition_info *info, const efi_block_io *bio, const str
 
 	if (EFI_ERROR(st)) {
 		if (cand != NULL) {
-			print("ufs: partition named %s (entry %d): block 0 read status %llx\n", cand, entry,
+			print("ufs: partition named %s (entry %d): block 0 read status %x\n", cand, entry,
 			    (unsigned long long)st);
 		}
 		/* hakios only: the firmware partition bio can refuse a partition
@@ -68,7 +68,7 @@ root_has_nxsb(const efi_partition_info *info, const efi_block_io *bio, const str
 		if (cand != NULL && cand[0] == 'h' && unit_bio != NULL && unit_bio != bio) {
 			st = unit_bio->read_blocks(unit_bio, unit_bio->media->media_id, info->start_lba, 1, cand_probe);
 			if (EFI_ERROR(st)) {
-				print("ufs: partition named %s (entry %d): raw retry read status %llx\n", cand, entry,
+				print("ufs: partition named %s (entry %d): raw retry read status %x\n", cand, entry,
 				    (unsigned long long)st);
 			} else if (memcmp(cand_probe + 32, "NXSB", 4) == 0) {
 				return 2;
