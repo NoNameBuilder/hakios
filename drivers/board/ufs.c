@@ -2027,7 +2027,9 @@ hakios_ufs_init(void)
 			continue;
 		}
 		snprintf(name, sizeof(name), "rufs_%s", ufs_at_own_place(i) ? "darwin" : (const char *)ufs_page->part[i].name);
-		(void)devfs_make_node(makedev(ufs_cmajor, i), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "%s", name);
+		if (devfs_make_node(makedev(ufs_cmajor, i), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "%s", name) == NULL) {
+			printf("ufs: no node for %s\n", name);
+		}
 		made++;
 	}
 	ufs_ready = true;
@@ -2047,8 +2049,10 @@ hakios_ufs_init(void)
 	/* darwin, iOS's whole storage, as IOKit's disk0 (iokit/Kernel/BoardMedia.cpp: MobileGestalt's disk capacity) */
 	for (uint32_t i = 0; i < ufs_parts; i++) {
 		if (!(ufs_page->part[i].flags & BLOCK_PART_UNIT) && ufs_at_own_place(i)) {
-			(void)hakios_media_publish("disk0", ufs_page->part[i].blocks * ufs_page->part[i].block_size,
-			    ufs_page->part[i].block_size, ufs_bmajor, (int)i);
+			if (hakios_media_publish("disk0", ufs_page->part[i].blocks * ufs_page->part[i].block_size,
+			    ufs_page->part[i].block_size, ufs_bmajor, (int)i) != 0) {
+				printf("ufs: no disk0 for %s\n", (const char *)ufs_page->part[i].name);
+			}
 			break;
 		}
 	}
@@ -2175,11 +2179,21 @@ hakios_ufs_init(void)
 		printf("ufs: darwin has no room past block %llu for a data volume: /dev/ufs_darwin_var not published\n",
 		    UFS_VAR_FIRST);
 	}
+	if (ufs_write_part < 0 && PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
+		printf("ufs: /dev/ufs_darwin_var not published: no partition takes writes (see the ufs_write=1 lines above)\n");
+	}
 	if (ufs_write_part >= 0 && UFS_DARWIN_BLOCKS > UFS_VAR_FIRST) {
 		uint32_t native = 1;
 
-		(void)devfs_make_node(makedev(ufs_bmajor, UFS_VAR_MINOR), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "ufs_darwin_var");
-		(void)devfs_make_node(makedev(ufs_cmajor, UFS_VAR_MINOR), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "rufs_darwin_var");
+		bool var_made = devfs_make_node(makedev(ufs_bmajor, UFS_VAR_MINOR), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "ufs_darwin_var") != NULL;
+
+		if (!var_made) {
+			printf("ufs: no node for %s\n", "ufs_darwin_var");
+		}
+		if (devfs_make_node(makedev(ufs_cmajor, UFS_VAR_MINOR), DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0640, "rufs_darwin_var") == NULL) {
+			printf("ufs: no node for %s\n", "rufs_darwin_var");
+			var_made = false;
+		}
 		PE_parse_boot_argn("ufs_var_native", &native, sizeof(native));
 		if (native != 0 && ufs_native_on && ufs_lun[ufs_write_part] != 0xff && ufs_lun_offset[ufs_write_part] % 4096 == 0) {
 			uint64_t first = ufs_lun_offset[ufs_write_part] / 4096;
@@ -2189,9 +2203,11 @@ hakios_ufs_init(void)
 			ufs_var_native = ufshc_set_write_window(ufs_var_lun, ufs_var_lba,
 			    first + ufs_page->part[ufs_write_part].blocks) == 0;
 		}
-		printf("ufs: /dev/ufs_darwin_var: the data volume, darwin's blocks %llu..%llu (%llu MB), written %s\n",
-		    UFS_VAR_FIRST, (uint64_t)ufs_page->part[ufs_write_part].blocks - 1, ufs_var_bytes() >> 20,
-		    ufs_var_native ? "by this kernel's own driver, into that window only" : "through the loader");
+		if (var_made) {
+			printf("ufs: /dev/ufs_darwin_var: the data volume, darwin's blocks %llu..%llu (%llu MB), written %s\n",
+			    UFS_VAR_FIRST, (uint64_t)ufs_page->part[ufs_write_part].blocks - 1, ufs_var_bytes() >> 20,
+			    ufs_var_native ? "by this kernel's own driver, into that window only" : "through the loader");
+		}
 	}
 
 	if (PE_parse_boot_argn("ufs_bench", &check, sizeof(check)) && check != 0) {
