@@ -43,16 +43,40 @@ cand_name(const char *n)
 	return NULL;
 }
 
+/* 1: NXSB at the partition's block 0; 2: same, via the raw unit read at
+ * the entry's first LBA (hakios retry below); 0: not a valid root. */
 static int
-root_has_nxsb(const efi_partition_info *info, const efi_block_io *bio, const struct loader_block_part *bp, const char **why)
+root_has_nxsb(const efi_partition_info *info, const efi_block_io *bio, const struct loader_block_part *bp,
+    const efi_block_io *unit_bio, const char *cand, int entry, const char **why)
 {
 	/* a valid root is an APFS container: NXSB magic at block 0 offset 32
 	 * (fs/apfs/apfs_format.h APFS_NX_MAGIC). On the raw-GPT path the bio is
 	 * the whole unit, so block 0 is at the entry's start LBA there. Only
 	 * called once the 4096-byte block sanity has passed. */
 	uint64_t lba = (bp->flags & BLOCK_PART_RAW_GPT) != 0 ? info->start_lba : 0;
+	efi_status st = bio->read_blocks(bio, bio->media->media_id, lba, 1, cand_probe);
 
-	if (EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, lba, 1, cand_probe))) {
+	if (EFI_ERROR(st)) {
+		if (cand != NULL) {
+			print("ufs: partition named %s (entry %d): block 0 read status %llx\n", cand, entry,
+			    (unsigned long long)st);
+		}
+		/* hakios only: the firmware partition bio can refuse a partition
+		 * the GPT scan itself describes fine (slot evidence, Round 304);
+		 * retry the same block through the unit bio at the entry's live
+		 * first LBA, the read the GPT fallback path has always made. */
+		if (cand != NULL && cand[0] == 'h' && unit_bio != NULL && unit_bio != bio) {
+			st = unit_bio->read_blocks(unit_bio, unit_bio->media->media_id, info->start_lba, 1, cand_probe);
+			if (EFI_ERROR(st)) {
+				print("ufs: partition named %s (entry %d): raw retry read status %llx\n", cand, entry,
+				    (unsigned long long)st);
+			} else if (memcmp(cand_probe + 32, "NXSB", 4) == 0) {
+				return 2;
+			} else {
+				*why = "no NXSB magic at block 0: not a valid root";
+				return 0;
+			}
+		}
 		*why = "block 0 cannot be read";
 		return 0;
 	}
@@ -64,10 +88,12 @@ root_has_nxsb(const efi_partition_info *info, const efi_block_io *bio, const str
 }
 
 static int
-block_is_candidate(const char *cand, const efi_partition_info *info, const efi_block_io *bio, const struct loader_block_part *bp)
+block_is_candidate(const char *cand, const efi_partition_info *info, const efi_block_io *bio, const struct loader_block_part *bp,
+    const efi_block_io *unit_bio)
 {
 	const char *why = NULL;
 	int entry = (int)(bp - block_shared.part);
+	int probe = 0;
 
 	cand_name_seen = 1;
 	if (BLOCK_DARWIN_LAST == 0 || BLOCK_DARWIN_LAST < BLOCK_DARWIN_FIRST) {
@@ -84,7 +110,7 @@ block_is_candidate(const char *cand, const efi_partition_info *info, const efi_b
 			why = "its blocks are not what they were";
 		} else if (bio->media->read_only) {
 			why = "UEFI gives it out read only";
-		} else if (!root_has_nxsb(info, bio, bp, &why)) {
+		} else if ((probe = root_has_nxsb(info, bio, bp, unit_bio, NULL, entry, &why)) == 0) {
 			/* why set by the probe */
 		}
 	} else {
@@ -98,7 +124,7 @@ block_is_candidate(const char *cand, const efi_partition_info *info, const efi_b
 			why = "its blocks are not the system part and past it";
 		} else if (bio->media->read_only) {
 			why = "UEFI gives it out read only";
-		} else if (!root_has_nxsb(info, bio, bp, &why)) {
+		} else if ((probe = root_has_nxsb(info, bio, bp, unit_bio, cand, entry, &why)) == 0) {
 			/* why set by the probe */
 		}
 	}
@@ -116,13 +142,19 @@ block_is_candidate(const char *cand, const efi_partition_info *info, const efi_b
 		cand_place_accepted = 0;
 		return 0;
 	}
-	print("ufs: partition named %s (entry %d): valid root (NXSB at block 0): its blocks from %d on may be written this run\n",
-	    cand, entry, BLOCK_WRITE_FIRST);
+	if (probe == 2) {
+		print("ufs: partition named %s (entry %d): valid root via raw GPT retry (NXSB at block 0): its blocks from %d on may be written this run\n",
+			cand, entry, BLOCK_WRITE_FIRST);
+	} else {
+		print("ufs: partition named %s (entry %d): valid root (NXSB at block 0): its blocks from %d on may be written this run\n",
+			cand, entry, BLOCK_WRITE_FIRST);
+	}
 	return 1;
 }
 
 static int
-block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const struct loader_block_part *bp)
+block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const struct loader_block_part *bp,
+    const efi_block_io *unit_bio)
 {
 	static const char name[] = "darwin";
 	const char *why = NULL;
@@ -131,7 +163,7 @@ block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const s
 		const char *cand = cand_name(bp->name);
 
 		if (cand != NULL) {
-			return block_is_candidate(cand, info, bio, bp);
+			return block_is_candidate(cand, info, bio, bp, unit_bio);
 		}
 	}
 	if (cand_valid_count > 0) {
@@ -172,7 +204,7 @@ block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const s
 			print("ufs: darwin partition named %s accepted\n", bp->name);
 		}
 	}
-	if (!root_has_nxsb(info, bio, bp, &why)) {
+	if (!root_has_nxsb(info, bio, bp, unit_bio, NULL, 0, &why)) {
 		print("ufs: darwin: fixed slot32 place: invalid root: %s\n", why);
 		return 0;		/* never blind-trust the slot: no root, no writes */
 	}

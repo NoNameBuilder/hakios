@@ -84,7 +84,7 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 		bp->unit = (uint16_t)unit;
 		bp->lun = lun;
 		bp->flags = BLOCK_PART_RAW_GPT;
-		if (block_write_requested && block_is_darwin(p, bio, bp)) {
+		if (block_write_requested && block_is_darwin(p, bio, bp, bio)) {
 			block_write_part = (int)block_shared.parts;
 		}
 		block_bios[block_shared.parts++] = bio;
@@ -179,7 +179,8 @@ block_start(void)
 				}
 			}
 		}
-		if (block_write_requested && block_is_darwin(info, bio, bp)) {
+		if (block_write_requested && block_is_darwin(info, bio, bp,
+		    bp->unit < nunits ? units[bp->unit].bio : NULL)) {
 			block_write_part = (int)block_shared.parts;
 		}
 		block_bios[block_shared.parts++] = bio;
