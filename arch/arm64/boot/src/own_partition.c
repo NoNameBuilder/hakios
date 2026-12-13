@@ -22,7 +22,7 @@
 static int cand_name_seen;		/* a hakios/userdata/darwin entry was listed: no fixed-place fallback */
 static int cand_valid_count;		/* candidates that passed every check this listing */
 static int cand_place_accepted;	/* the fixed place was accepted before any candidate appeared */
-static uint8_t cand_probe[4096];	/* candidate block 0, for the NXSB check */
+static uint8_t cand_probe[4096] __attribute__((aligned(0x2000)));	/* candidate block 0, for the NXSB check (BlockIo DMA: aligned like every other loader read buffer) */
 
 static const char *
 cand_name(const char *n)
