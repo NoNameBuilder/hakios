@@ -322,6 +322,10 @@ ustacks_task(task_t task, struct proc *proc, uint64_t deadline)
 		    snap[i].name[0] ? " \"" : "", snap[i].name, snap[i].name[0] ? "\"" : "",
 		    (snap[i].state & TH_RUN) ? " (running)" : "", (unsigned long long)snap[i].pc, (unsigned long long)snap[i].lr);
 		for (int depth = 0; depth < USTACKS_MAX_FRAMES && plausible_user_address(fp) && (fp & 7) == 0; depth++) {
+			if (mach_absolute_time() >= deadline) {
+				ustacks_say("ustacks: stopped at deadline\n");
+				break;
+			}
 			if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
 				break;
 			}
