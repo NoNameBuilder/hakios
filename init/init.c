@@ -280,6 +280,12 @@ flash_root(const char *dev)
 	check(bind_file(in_image("/sbin/init"), "/flash/sbin/mount") &&
 	    bind_file(in_image("/sbin/init"), "/flash/System/Library/Filesystems/apfs.fs/mount_apfs"),
 	    "init: mount_apfs masked");
+	check(bind_file(in_image("/sbin/init"), "/flash/sbin/fsck"),
+	    "init: fsck masked");
+	check(bind_file(in_image("/sbin/init"), "/flash/usr/libexec/seputil"),
+	    "init: seputil masked");
+	check(bind_file(in_image("/sbin/init"), "/flash/usr/sbin/nvram"),
+	    "init: nvram masked");
 	if (stat("/fw", &fw_st) == 0) {
 		/* the audio DSP's firmware and the speakers' configuration, from the RAM image as in a RAM boot */
 		check(synthetic_dir("/flash/fw") && bind_dir("/fw", "/flash/fw"), "the firmware on /fw (adsp=1, sound=N)");
@@ -353,9 +359,14 @@ flash_root(const char *dev)
 	 * and that directory is not on this volume -- it is in the OS cryptex. A synthetic directory
 	 * (the volume is read only) with the cryptex's cache directory bound on it.
 	 */
-	check(synthetic_dir("/System/Library/Caches/com.apple.dyld") &&
-	    bind_dir("/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
-	        "/System/Library/Caches/com.apple.dyld"), "the dyld shared cache at its default path");
+	const char *cache_dst = "/System/Library/Caches/com.apple.dyld";
+	const char *cache_src = "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld";
+	int cache_bound = synthetic_dir(cache_dst) && bind_dir(cache_src, cache_dst);
+
+	check(cache_bound, "the dyld shared cache at its default path");
+	if (!cache_bound) {
+		printf("init: cache bind failed %s -> %s\n", cache_src, cache_dst);
+	}
 	check(bind_dir("/private/preboot/hakios", "/hakios"), "this image back on /hakios");
 	flash_root_mode = 1;
 }
@@ -2546,6 +2557,36 @@ main(int argc, char **argv, char **envp)
 
 		base = base != NULL ? base + 1 : (argc > 0 ? argv[0] : "");
 		if (strcmp(base, "mount") == 0 || strcmp(base, "mount_apfs") == 0) {
+			return 0;
+		}
+		/*
+		 * Bound over /sbin/fsck in flash_root: as fsck, succeed without
+		 * checking only for launchd's boot invocations (-qL/-qy, the
+		 * RequireSuccess fsck/fsck-safe jobs); any other arguments
+		 * fall through untouched below.
+		 */
+		if (strcmp(base, "fsck") == 0 && argc > 1 &&
+		    (strcmp(argv[1], "-qL") == 0 || strcmp(argv[1], "-qy") == 0)) {
+			return 0;
+		}
+		/*
+		 * Bound over the real seputil file in flash_root: reached as
+		 * init_data_protection (its symlink name, argv0 from launchd's
+		 * data-protection job, which passes no arguments) it would
+		 * open the SEP service, which this kernel does not have.
+		 * Succeed instead; any other name falls through untouched.
+		 */
+		if (strcmp(base, "init_data_protection") == 0) {
+			return 0;
+		}
+		/*
+		 * Bound over /usr/sbin/nvram in flash_root: as nvram, succeed
+		 * only for launchd's recovery-mode invocation (auto-boot=false);
+		 * this kernel has no IONVRAM service behind the real tool.
+		 * Any other arguments fall through untouched below.
+		 */
+		if (strcmp(base, "nvram") == 0 && argc > 1 &&
+		    strcmp(argv[1], "auto-boot=false") == 0) {
 			return 0;
 		}
 		if (argc > 1) {
