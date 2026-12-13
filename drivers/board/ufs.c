@@ -1425,27 +1425,109 @@ ufs_check(void *arg, __unused wait_result_t wr)
 static bool
 ufs_is_own_name(const char *name)
 {
-	return strcmp(name, "darwin") == 0 || strcmp(name, "userdata") == 0;
+	return strcmp(name, "darwin") == 0 || strcmp(name, "userdata") == 0 || strcmp(name, "hakios") == 0;
+}
+
+/* The port's own partition, mirrored from the loader
+ * (arch/arm64/boot/src/own_partition.c): candidates are entries named
+ * exactly "hakios", "userdata" or "darwin". "userdata"/"darwin" keep the
+ * legacy span (UFS_DARWIN_FIRST/UFS_DARWIN_BLOCKS; their GUID pair is
+ * checked loader-side -- the page carries no GUIDs); "hakios" needs only
+ * unit 0-or-unknown, 4096 blocks and at least UFS_WRITE_FIRST of them
+ * (SYSTEM_END). Every candidate must carry an APFS container (NXSB at
+ * block 0, offset 32) to be a valid root. Selection is computed once
+ * and cached: more than one valid root refuses every canonical use;
+ * with no valid candidate the fixed place may still select, but only
+ * with the same span and NXSB checks -- never blind. */
+static int ufs_own_mirror_done;
+static uint32_t ufs_own_mirror_entry;
+
+static bool
+ufs_root_has_nxsb(uint32_t i)
+{
+	uint8_t *buf = kalloc_data(4096, Z_WAITOK);
+	bool ok = buf != NULL && ufs_read_mailbox(i, 0, buf, 4096) == 0 && memcmp(buf + 32, "NXSB", 4) == 0;
+
+	if (buf != NULL) {
+		kfree_data(buf, 4096);
+	}
+	return ok;
 }
 
 static bool
-ufs_at_own_place(uint32_t i)
+ufs_own_candidate(uint32_t i, bool by_name)
 {
 	volatile struct loader_block_part *e = &ufs_page->part[i];
+	const char *why = NULL;
+	bool hakios = strcmp((const char *)e->name, "hakios") == 0;
 
-	return UFS_OWN && (e->flags & BLOCK_PART_UNIT) == 0 && (e->unit == 0 || e->unit == 0xffff) &&
-		e->start_lba == UFS_DARWIN_FIRST && e->blocks == UFS_DARWIN_BLOCKS && e->block_size == 4096;
+	if (by_name && !hakios && strcmp((const char *)e->name, "userdata") != 0 &&
+	    strcmp((const char *)e->name, "darwin") != 0) {
+		return false;
+	}
+	if (!UFS_OWN || (e->flags & BLOCK_PART_UNIT) != 0 || (e->unit != 0 && e->unit != 0xffff) ||
+	    e->block_size != 4096) {
+		why = "unit, flags or block size is not the known form";
+	} else if (hakios) {
+		if (e->blocks < UFS_WRITE_FIRST) {
+			why = "its blocks are not the system part and past it";
+		}
+	} else if (e->start_lba != UFS_DARWIN_FIRST || e->blocks != UFS_DARWIN_BLOCKS) {
+		why = "it is not at the place or size storage { } gives";
+	}
+	if (why == NULL && !ufs_root_has_nxsb(i)) {
+		why = "no NXSB magic at block 0: not a valid root";
+	}
+	if (by_name) {
+		printf("ufs: partition named %s (entry %u): %s\n", (const char *)e->name, i,
+		    why != NULL ? why : "valid root");
+	} else if (why == NULL) {
+		printf("ufs: partition named %s (entry %u): valid root at the fixed place\n", (const char *)e->name, i);
+	}
+	return why == NULL;
 }
 
 static uint32_t
 ufs_own_entry(void)
 {
-	for (uint32_t i = 0; i < ufs_parts; i++) {
-		if (ufs_at_own_place(i)) {
-			return i;
+	uint32_t i, found = BLOCK_MAX_PARTS, valid = 0;
+
+	if (ufs_own_mirror_done) {
+		return ufs_own_mirror_entry;
+	}
+	ufs_own_mirror_done = 1;
+	ufs_own_mirror_entry = BLOCK_MAX_PARTS;
+	if (ufs_page == NULL || !UFS_OWN) {
+		return BLOCK_MAX_PARTS;
+	}
+	for (i = 0; i < ufs_parts; i++) {
+		if (ufs_own_candidate(i, true)) {
+			valid++;
+			found = i;
 		}
 	}
-	return BLOCK_MAX_PARTS;
+	if (valid == 0) {
+		/* no valid named root: fixed place, legacy span + NXSB only */
+		for (i = 0; i < ufs_parts; i++) {
+			if (ufs_page->part[i].start_lba == UFS_DARWIN_FIRST &&
+			    ufs_own_candidate(i, false)) {
+				valid++;
+				found = i;
+			}
+		}
+	}
+	if (valid > 1) {
+		printf("ufs: multiple valid roots: no partition is published as darwin\n");
+		return BLOCK_MAX_PARTS;
+	}
+	ufs_own_mirror_entry = found;
+	return found;
+}
+
+static bool
+ufs_at_own_place(uint32_t i)
+{
+	return ufs_own_entry() == i;
 }
 
 /*
@@ -2038,7 +2120,7 @@ hakios_ufs_init(void)
 			volatile struct loader_block_part *e = &ufs_page->part[i];
 
 			if (e->start_lba == UFS_DARWIN_FIRST || strcmp((const char *)e->name, "darwin") == 0 ||
-			    strcmp((const char *)e->name, "userdata") == 0) {
+			    strcmp((const char *)e->name, "userdata") == 0 || strcmp((const char *)e->name, "hakios") == 0) {
 				printf("ufs: darwin not published: %s unit %u flags %u start %llu blocks %llu block_size %u (want unit 0 or 0xffff, flags&1=0, start %llu, blocks %llu, block_size 4096)\n",
 				    (const char *)e->name, e->unit, e->flags,
 				    (unsigned long long)e->start_lba, (unsigned long long)e->blocks, e->block_size,
@@ -2092,10 +2174,14 @@ hakios_ufs_init(void)
 				 * has compared with the loader's reads; the device path this firmware gives
 				 * says no logical unit number at all, so part[].lun is 0xff for every unit */
 				why = "it is not on the first logical unit";
-			} else if (ufs_page->part[i].start_lba != UFS_DARWIN_FIRST) {
+			} else if (strcmp((const char *)ufs_page->part[i].name, "hakios") != 0 &&
+			    ufs_page->part[i].start_lba != UFS_DARWIN_FIRST) {
 				why = "it does not begin where it did";
-			} else if (ufs_page->part[i].blocks != UFS_DARWIN_BLOCKS) {
+			} else if (strcmp((const char *)ufs_page->part[i].name, "hakios") != 0 &&
+			    ufs_page->part[i].blocks != UFS_DARWIN_BLOCKS) {
 				why = "it is not the size it was";
+			} else if (ufs_page->part[i].blocks < UFS_WRITE_FIRST) {
+				why = "its blocks are not the system part and past it";
 			} else if (ufs_page->part[i].block_size != 4096) {
 				why = "its blocks are not 4096 bytes";
 			}
@@ -2175,14 +2261,14 @@ hakios_ufs_init(void)
 	 * on. Its writes through this kernel's own driver into that window alone (ufs_var_native=0: through the
 	 * loader), when the driver is in and knows darwin's unit.
 	 */
-	if (ufs_write_part >= 0 && UFS_DARWIN_BLOCKS <= UFS_VAR_FIRST) {
+	if (ufs_write_part >= 0 && ufs_page->part[ufs_write_part].blocks <= UFS_VAR_FIRST) {
 		printf("ufs: darwin has no room past block %llu for a data volume: /dev/ufs_darwin_var not published\n",
 		    UFS_VAR_FIRST);
 	}
 	if (ufs_write_part < 0 && PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
 		printf("ufs: /dev/ufs_darwin_var not published: no partition takes writes (see the ufs_write=1 lines above)\n");
 	}
-	if (ufs_write_part >= 0 && UFS_DARWIN_BLOCKS > UFS_VAR_FIRST) {
+	if (ufs_write_part >= 0 && ufs_page->part[ufs_write_part].blocks > UFS_VAR_FIRST) {
 		uint32_t native = 1;
 
 		bool var_made = devfs_make_node(makedev(ufs_bmajor, UFS_VAR_MINOR), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "ufs_darwin_var") != NULL;
