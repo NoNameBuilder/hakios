@@ -239,7 +239,7 @@ enum { MSC_OFF, MSC_IDLE, MSC_DATA_IN, MSC_DATA_OUT, MSC_CSW, MSC_IGNORE, MSC_WR
 /* gadget mode: 2 = MSC, 3 = CDC-ACM, 4 = HID, 5 = composite, 6 = UAC1 OUT, 7 = composite+audio, 8 = UAC1 duplex, 9 = CDC-ECM; bit set at init */
 static int g_usb_mode = 2;
 static bool g_ep_halted[16];            /* per-dep ENDPOINT_HALT flags; GET_STATUS bit 0 reads these */
-static bool g_remote_wakeup;            /* DEVICE_REMOTE_WAKEUP stored; the signaling is deferred */
+static bool g_remote_wakeup;            /* DEVICE_REMOTE_WAKEUP feature flag (dwc3_remote_wakeup) */
 static bool g_suspended;                /* link suspended (U1/U2/U3): endpoint events not decoded */
 static bool g_wakeup_pending;           /* remote-wakeup RECOV requested, resume not yet seen */
 static int32_t g_acm_console;           /* acm_console=1: mirror the kernel log to the TX ring */
@@ -2999,6 +2999,15 @@ ep0_handle_setup(void)
 				say("usb: gadget: the status stage did not start\n");
 			}
 			return;
+		case 0x23:                          /* SEND_BREAK: duration ms in wValue; no UART line to hold break on: accept + token */
+			if (in) {
+				goto stall;
+			}
+			say("usb: acm: break %u ms requested\n", wvalue);
+			if (!queue_status_in()) {
+				say("usb: gadget: the status stage did not start\n");
+			}
+			return;
 		case 0x21:                          /* GET_LINE_CODING */
 			if (!in) {
 				goto stall;
@@ -3282,12 +3291,11 @@ ep0_handle_setup(void)
 			say("usb: gadget: %s ENDPOINT_HALT on ep %#x (dep %d)\n",
 			    req == 3 ? "SET" : "CLEAR", windex & 0xff, dep);
 		} else if ((req_type & 0x1f) == 0 && wvalue == 1) {
-			/* DEVICE_REMOTE_WAKEUP: accept + store (ep0.c accepts when
-			 * wakeup is configured; nothing here is -- ponytail: the flag
-			 * is stored and GET_STATUS device bit 1 reports it, but no
-			 * wakeup is ever signaled: no U1/U2/low-power path exists) */
+			/* DEVICE_REMOTE_WAKEUP: accept + store; dwc3_remote_wakeup
+			 * signals RECOVERY when suspended with pending ACM/HID TX
+			 * (GET_STATUS device bit 1 reports the flag) */
 			g_remote_wakeup = (req == 3);
-			say("usb: gadget: remote wakeup %s (stored, signaling deferred)\n",
+			say("usb: gadget: remote wakeup %s (stored)\n",
 			    req == 3 ? "set" : "cleared");
 		} else {
 			/* TEST_MODE stalls: mainline accepts the SS test selectors and
