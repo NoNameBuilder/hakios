@@ -103,6 +103,9 @@ def pack(shim, image, dtb, payload, uefi):
     if len(payload) > PAYLOAD_MAX - 0x1000:
         raise SystemExit(f'mkboot.py: the payload is {len(payload)} bytes; the UEFI reserves {PAYLOAD_MAX:#x} for '
                          f'it. Send big images over USB instead (bench ramdisk)')
+    if len(dtb) < 8 or struct.unpack_from('>I', dtb, 0)[0] != 0xD00DFEED \
+            or not (0 < struct.unpack_from('>I', dtb, 4)[0] <= len(dtb)):
+        raise SystemExit('mkboot.py: the device tree is not a flattened device tree (bad magic or totalsize)')
     blob = shim + image + payload
     blob += b'\0' * (-len(blob) % 16)
     if not payload:
