@@ -133,6 +133,11 @@ def boot_image_payload(data):
     stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
     blob = stream.decompress(kernel)
     dtb = stream.unused_data
+    if dtb:
+        magic, totalsize = struct.unpack_from('>II', dtb, 0) if len(dtb) >= 8 else (0, 0)
+        if magic != 0xD00DFEED or not (0 < totalsize <= len(dtb)):
+            die(f'the device tree at the end of the kernel is not a flattened device tree '
+                f'(magic {magic:#x}, totalsize {totalsize}, {len(dtb)} bytes)')
     # (the shim is of any length: the payload starts where it and the UEFI image end, at no particular alignment; the
     # stream is padded to 16 after it)
     at = len(blob)
@@ -281,6 +286,9 @@ def build(options):
         die(f'{kernel_path} is not a 64-bit Mach-O kernel')
     if loader[:2] != b'MZ':
         die(f'{loader_path} is not a UEFI application')
+    e_lfanew, = struct.unpack_from('<i', loader, 60) if len(loader) >= 64 else (-1,)
+    if e_lfanew < 0 or e_lfanew + 4 > len(loader) or loader[e_lfanew:e_lfanew + 4] != b'PE\0\0':
+        die(f'{loader_path} is not a UEFI application (no PE signature)')
     # (the kernel, too, knows the boards it was built with -- build/boards' table, each by its name -- and one that does
     # not know the phone finds no board on it: every driver of it off)
     if b'\0' + name.encode() + b'\0' not in kernel:
