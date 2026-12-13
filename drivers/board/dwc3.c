@@ -4238,7 +4238,7 @@ hakios_dwc3_init(void)
 	vm_offset_t gcc, dwc3;
 	uint32_t gctl;
 
-	if (!PE_parse_boot_argn("usb", &asked, sizeof(asked)) || asked == 0) {
+	if (!PE_parse_boot_argn("usb", &asked, sizeof(asked)) || asked <= 0) {	/* off: absent, 0, or negative typo */
 		return;
 	}
 	g_usb_mode = asked >= 9 ? 9 : asked >= 8 ? 8 : asked >= 7 ? 7 : asked == 6 ? 6 : asked == 5 ? 5 : asked == 4 ? 4 : asked == 3 ? 3 : 2;
