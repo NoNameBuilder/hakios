@@ -1235,7 +1235,10 @@ hk_stack_snapshot(void)
 			uint32_t head[2];
 			uint64_t array = 0;
 
-			if (vm_map_read_user(task->map, task->all_image_info_addr, head, sizeof(head)) == KERN_SUCCESS &&
+			if (mach_absolute_time() >= deadline) {
+				overdue = true;
+			}
+			if (!overdue && vm_map_read_user(task->map, task->all_image_info_addr, head, sizeof(head)) == KERN_SUCCESS &&
 			    vm_map_read_user(task->map, task->all_image_info_addr + 8, &array, sizeof(array)) == KERN_SUCCESS) {
 				for (uint32_t i = 0; i < head[1] && i < 1024; i++) {
 					if (mach_absolute_time() >= deadline) {
@@ -1269,6 +1272,10 @@ hk_stack_snapshot(void)
 
 			chain[0] = '\0';
 			for (int i = 0; i < 10 && fp != 0 && (fp & 7) == 0 && used < sizeof(chain) - 12; i++) {
+				if (mach_absolute_time() >= deadline) {
+					overdue = true;
+					break;
+				}
 				if (vm_map_read_user(task->map, (vm_map_address_t)fp, frame, sizeof(frame)) != KERN_SUCCESS) {
 					break;
 				}
