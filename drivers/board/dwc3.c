@@ -3461,6 +3461,10 @@ gadget_ep_event(uint32_t ev)
 	}
 	if (ep == 7) {                        /* EP3IN: ACM SerialState notification sent */
 		g_acm_notify_busy = false;
+		if (g_acm_notify_pending) {
+			g_acm_notify_pending = false;
+			acm_send_notify();
+		}
 		return;
 	}
 	if (ep == 0) {
