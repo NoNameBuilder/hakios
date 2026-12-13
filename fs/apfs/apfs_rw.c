@@ -2587,6 +2587,11 @@ apfs_rw_sync_all(void)
 		if (!any) {
 			return;
 		}
+		absolutetime_to_nanoseconds(mach_absolute_time() - start, &elapsed_ns);
+		if (elapsed_ns >= 10ull * NSEC_PER_SEC) {
+			printf("apfs-rw: sync_all stopped at its deadline (10 s): what is still dirty stays as the last commit left it\n");
+			return;
+		}
 		if (rw_commit(rm, true) != 0) {
 			return;
 		}
