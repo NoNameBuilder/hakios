@@ -250,7 +250,7 @@ static uint32_t g_acm_console_dropped;
 
 static uint8_t *g_acm_rx;
 static uint64_t g_acm_rx_phys;
-static bool g_acm_on, g_acm_tx_busy, g_acm_notify_busy;
+static bool g_acm_on, g_acm_tx_busy, g_acm_notify_busy, g_acm_notify_pending;
 static uint16_t g_acm_line_state;
 static uint8_t g_acm_coding[7] = { 0x80, 0x25, 0x00, 0x00, 0, 0, 8 };  /* 9600 8N1 (f_acm default) */
 static uint8_t g_acm_tx_ring[ACM_RING], g_acm_rx_ring[ACM_RING];
@@ -1760,6 +1760,7 @@ acm_send_notify(void)
 	uint16_t bitmap = (g_acm_line_state & 1) ? 0x03 : 0x00;
 
 	if (g_acm_notify_busy) {
+		g_acm_notify_pending = true;   /* re-sent on completion (latest state wins) */
 		return;
 	}
 	g_acm_notify_buf[0] = 0xa1;
@@ -1907,6 +1908,7 @@ dwc3_acm_enable(void)
 	g_acm_on = true;
 	g_acm_tx_busy = false;
 	g_acm_notify_busy = false;
+	g_acm_notify_pending = false;
 	if (g_usb_mode == 5 || g_usb_mode == 7) {
 		say("usb: acm: bulk dep %u/%u + notify dep %u enabled (MPS %u, %s); writes via /dev/dwc3-acm\n",
 			g_dep_acm_in, g_dep_acm_out, g_dep_acm_notify, mps, dwc3_speed() >= 4 ? "super-speed" : "high/full-speed");
@@ -1927,6 +1929,7 @@ dwc3_bulk_disable(void)
 	wakeup(&g_acm_rx_chan);   /* blocked acm_read re-checks and exits ENXIO */
 	g_acm_tx_busy = false;
 	g_acm_notify_busy = false;
+	g_acm_notify_pending = false;
 	g_hid_on = false;
 	g_hid_tx_busy = false;
 	g_hid_pending = false;
@@ -3415,6 +3418,10 @@ gadget_ep_event(uint32_t ev)
 			acm_ep_out_event();
 		} else if (ep == g_dep_acm_notify) {
 			g_acm_notify_busy = false;
+			if (g_acm_notify_pending) {
+				g_acm_notify_pending = false;
+				acm_send_notify();
+			}
 		} else if (ep == g_dep_hid_in) {
 			hid_ep_in_event();
 		}
