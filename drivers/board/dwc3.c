@@ -2173,8 +2173,8 @@ dwc3_hid_enable(void)
 	    HID_REPORT_LEN);
 }
 
-/* composite (usb=5): all three enables; each ORs its own DALEPENA bits
- * and arms its own first TRB (MSC CBW, ACM RX; HID arms on first report) */
+/* composite (usb=5): all three enables; each ORs its own DALEPENA bits;
+ * MSC/ACM arm their first TRB (CBW listen, RX), HID arms on first report */
 static void
 dwc3_comp_enable(void)
 {
@@ -2562,12 +2562,12 @@ dwc3_uac_in_enable(void)
 }
 
 /*
- * CDC-ECM data plane (usb=8): data alt1 arms one 1514B bulk-OUT TRB
+ * CDC-ECM data plane (usb=9): data alt1 arms one 1514B bulk-OUT TRB
  * (ecm_set_alt activates the link, f_ecm.c); each completion queues the
  * frame (actual from remaining size, the ACM RX idiom), wakes a reader
  * and re-arms. TX: write() stages one frame in the tx bounce (busy =
  * drop counted, the HID deviation -- never blocks the writer); the poll
- * thread pumps it (gadget_poll tail, the ACM/HID pump shape) and the
+ * thread pumps it (gadget_poll head, the ACM/HID pump shape) and the
  * dep3 completion frees the slot. Packets pass through unfiltered:
  * SET_ETHERNET_PACKET_FILTER is stored + tokened only (f_ecm stores
  * cdc_filter and u_ether filters; no filter engine here -- honest gap).
@@ -2729,7 +2729,7 @@ static void
 ecm_net_attach(void)
 {
 	if (!hakios_net_attach(&ecm_link)) {
-		say("usb: ecm: en%u attach refused (HAKIOS_NET_UNITS 2: en2 needs 3)\n", ECM_NET_UNIT);
+		say("usb: ecm: en%u attach refused (HAKIOS_NET_UNITS<3: en2 needs 3)\n", ECM_NET_UNIT);
 	}
 }
 
