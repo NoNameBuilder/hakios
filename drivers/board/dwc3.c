@@ -3603,6 +3603,20 @@ gadget_dev_event(uint32_t ev)
 static void
 gadget_poll(void)
 {
+	/* TX pumps first (D6): staged frames must not wait for an event
+	 * batch to move -- a reply staged while the link is idle (ECM ARP
+	 * answer, ACM device push) has no completion coming. Every pump
+	 * self-guards on mode/busy/suspended, so this runs each tick. */
+	if (g_usb_mode == 3 || g_usb_mode == 5 || g_usb_mode == 7) {
+		acm_console_drain();
+		acm_tx_pump();
+	}
+	if (g_usb_mode == 4 || g_usb_mode == 5 || g_usb_mode == 7) {
+		hid_tx_pump();
+	}
+	if (g_mode_ecm) {
+		ecm_tx_pump();
+	}
 	uint32_t count = rd(g_dwc3 + DWC3_GEVNTCOUNT) & 0xfffc, n, i;
 
 	if (count == 0) {
@@ -3629,16 +3643,6 @@ gadget_poll(void)
 		}
 	}
 	wr(g_dwc3 + DWC3_GEVNTCOUNT, count);
-	if (g_usb_mode == 3 || g_usb_mode == 5 || g_usb_mode == 7) {
-		acm_console_drain();
-		acm_tx_pump();
-	}
-	if (g_usb_mode == 4 || g_usb_mode == 5 || g_usb_mode == 7) {
-		hid_tx_pump();
-	}
-	if (g_mode_ecm) {
-		ecm_tx_pump();
-	}
 }
 
 /* the events are looked for, not delivered: no interrupt reaches this kernel yet */
