@@ -742,7 +742,14 @@ void
 loader_checkpoint(uint64_t n)
 {
 	loader_live.crumb = n;
+	loader_live.heartbeat++;	/* the silence detector watches this, not the pet thread below */
 	__asm__ volatile ("dsb sy" ::: "memory");
+#if HAS_STD_PAC
+	if (loader_live.heartbeat == 1) {
+		extern void hk_ib_report(const char *where);
+		hk_ib_report("first heartbeat");
+	}
+#endif
 	if (loader_stub_slot[2] == n) {
 		loader_jump(2, n);
 	}
@@ -1019,6 +1026,7 @@ static void
 hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	uint64_t deadline;
+	static uint64_t pet_beats;
 
 	if (hv_wdt_enabled) {
 		register uint64_t x0 __asm__("x0") = VIRT_WDT_PET;
@@ -1029,18 +1037,11 @@ hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 		__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : :
 		    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
 	}
-	if (++loader_live.heartbeat % MEMORY_REPORT_BEATS == 0) {
+	if (++pet_beats % MEMORY_REPORT_BEATS == 0) {
 		memory_report();
 	} else {
 		memory_short();
 	}
-#if HAS_STD_PAC
-	if (loader_live.heartbeat == 1) {
-		extern void hk_ib_report(const char *where);
-		hk_ib_report("first heartbeat");
-	}
-#endif
-
 	clock_interval_to_deadline(HV_WDT_PET_SECONDS, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(hv_wdt_call, deadline);
 }

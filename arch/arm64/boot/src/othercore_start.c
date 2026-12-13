@@ -177,7 +177,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			if (live->heartbeat != last_beat) {
 				last_beat = live->heartbeat;
 				last_beat_at = READ_SYSREG(CNTVCT_EL0);
-			} else if (seconds_since(last_beat_at) >= SILENCE_SECONDS) {
+			} else if (budget != 0 && seconds_since(last_beat_at) >= SILENCE_SECONDS) {	/* budget=0: no return deadline, so no checkpoint heartbeat either -- never false-silence */
 				log_of_hung_kernel(live, slide);
 				status = OTHER_CPU_HUNG;
 			}
