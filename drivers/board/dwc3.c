@@ -483,22 +483,22 @@ static const uint8_t dwc3_device_desc[] = {
 static const uint8_t dwc3_config_desc[] = {
 	9, 2, 46, 0, 2, 1, 0, 0x80, 50,   /* wTotalLength 46, one interface, 50 x 8 mA (SS units) */
 	9, 4, 0, 0, 2, 0, 0, 0, 0,        /* interface 0, alternate 0, bulk in + out below */
-	7, 2, 0x81, 2, 0x00, 0x04, 0,     /* EP1IN bulk, wMaxPacketSize 1024 (SS) */
+	7, 5, 0x81, 2, 0x00, 0x04, 0,     /* EP1IN bulk, wMaxPacketSize 1024 (SS) */
 	7, 48, 0, 0, 0, 0, 0,             /* SS companion: bMaxBurst 0 (burst 1) */
-	7, 2, 0x02, 2, 0x00, 0x04, 0,     /* EP2OUT bulk, wMaxPacketSize 1024 (SS) */
+	7, 5, 0x02, 2, 0x00, 0x04, 0,     /* EP2OUT bulk, wMaxPacketSize 1024 (SS) */
 	7, 48, 0, 0, 0, 0, 0,
 };
 static const uint8_t dwc3_config_hs_desc[] = {
 	9, 2, 32, 0, 2, 1, 0, 0x80, 50,   /* wTotalLength 32; HS units: 50 x 2 mA */
 	9, 4, 0, 0, 2, 0, 0, 0, 0,
-	7, 2, 0x81, 2, 0x00, 0x02, 0,     /* EP1IN bulk, wMaxPacketSize 512 (HS) */
-	7, 2, 0x02, 2, 0x00, 0x02, 0,     /* EP2OUT bulk, wMaxPacketSize 512 (HS) */
+	7, 5, 0x81, 2, 0x00, 0x02, 0,     /* EP1IN bulk, wMaxPacketSize 512 (HS) */
+	7, 5, 0x02, 2, 0x00, 0x02, 0,     /* EP2OUT bulk, wMaxPacketSize 512 (HS) */
 };
 static const uint8_t dwc3_other_desc[] = {
 	9, 7, 32, 0, 2, 1, 0, 0x80, 50,   /* OTHER_SPEED_CONFIG: the HS bytes, type 7 */
 	9, 4, 0, 0, 2, 0, 0, 0, 0,
-	7, 2, 0x81, 2, 0x00, 0x02, 0,
-	7, 2, 0x02, 2, 0x00, 0x02, 0,
+	7, 5, 0x81, 2, 0x00, 0x02, 0,
+	7, 5, 0x02, 2, 0x00, 0x02, 0,
 };
 static const uint8_t dwc3_qualifier_desc[] = {
 	10, 6, 0x00, 0x03, 0, 0, 0, 64, 1, 0,   /* bMaxPacketSize0 64: the HS EP0 size */
@@ -770,9 +770,9 @@ static const uint8_t dwc3_uacdup_other_desc[] = {
 static const uint8_t dwc3_comp_config_desc[] = {
 	9, 2, 149, 0, 4, 1, 0, 128, 50,
 	9, 4, 0, 0, 2, 0, 0, 0, 0,
-	7, 2, 129, 2, 0, 4, 0,
+	7, 5, 129, 2, 0, 4, 0,
 	7, 48, 0, 0, 0, 0, 0,
-	7, 2, 2, 2, 0, 4, 0,
+	7, 5, 2, 2, 0, 4, 0,
 	7, 48, 0, 0, 0, 0, 0,
 	9, 4, 1, 0, 1, 2, 2, 1, 4,
 	5, 36, 0, 16, 1,
@@ -793,8 +793,8 @@ static const uint8_t dwc3_comp_config_desc[] = {
 static const uint8_t dwc3_comp_config_hs_desc[] = {
 	9, 2, 115, 0, 4, 1, 0, 128, 50,
 	9, 4, 0, 0, 2, 0, 0, 0, 0,
-	7, 2, 129, 2, 0, 2, 0,
-	7, 2, 2, 2, 0, 2, 0,
+	7, 5, 129, 2, 0, 2, 0,
+	7, 5, 2, 2, 0, 2, 0,
 	9, 4, 1, 0, 1, 2, 2, 1, 4,
 	5, 36, 0, 16, 1,
 	5, 36, 1, 0, 1,
@@ -811,8 +811,8 @@ static const uint8_t dwc3_comp_config_hs_desc[] = {
 static const uint8_t dwc3_comp_other_desc[] = {
 	9, 7, 115, 0, 4, 1, 0, 128, 50,
 	9, 4, 0, 0, 2, 0, 0, 0, 0,
-	7, 2, 129, 2, 0, 2, 0,
-	7, 2, 2, 2, 0, 2, 0,
+	7, 5, 129, 2, 0, 2, 0,
+	7, 5, 2, 2, 0, 2, 0,
 	9, 4, 1, 0, 1, 2, 2, 1, 4,
 	5, 36, 0, 16, 1,
 	5, 36, 1, 0, 1,
@@ -836,9 +836,9 @@ static const uint8_t dwc3_comp_other_desc[] = {
 static const uint8_t dwc3_compau_config_desc[] = {
 	9, 2, 260, 0, 6, 1, 0, 128, 50,
 	9, 4, 0, 0, 2, 0, 0, 0, 0,
-	7, 2, 129, 2, 0, 4, 0,
+	7, 5, 129, 2, 0, 4, 0,
 	7, 48, 0, 0, 0, 0, 0,
-	7, 2, 2, 2, 0, 4, 0,
+	7, 5, 2, 2, 0, 4, 0,
 	7, 48, 0, 0, 0, 0, 0,
 	9, 4, 1, 0, 1, 2, 2, 1, 4,
 	5, 36, 0, 16, 1,
@@ -871,8 +871,8 @@ static const uint8_t dwc3_compau_config_desc[] = {
 static const uint8_t dwc3_compau_config_hs_desc[] = {
 	9, 2, 219, 0, 6, 1, 0, 128, 50,
 	9, 4, 0, 0, 2, 0, 0, 0, 0,
-	7, 2, 129, 2, 0, 2, 0,
-	7, 2, 2, 2, 0, 2, 0,
+	7, 5, 129, 2, 0, 2, 0,
+	7, 5, 2, 2, 0, 2, 0,
 	9, 4, 1, 0, 1, 2, 2, 1, 4,
 	5, 36, 0, 16, 1,
 	5, 36, 1, 0, 1,
@@ -900,8 +900,8 @@ static const uint8_t dwc3_compau_config_hs_desc[] = {
 static const uint8_t dwc3_compau_other_desc[] = {
 	9, 7, 219, 0, 6, 1, 0, 128, 50,
 	9, 4, 0, 0, 2, 0, 0, 0, 0,
-	7, 2, 129, 2, 0, 2, 0,
-	7, 2, 2, 2, 0, 2, 0,
+	7, 5, 129, 2, 0, 2, 0,
+	7, 5, 2, 2, 0, 2, 0,
 	9, 4, 1, 0, 1, 2, 2, 1, 4,
 	5, 36, 0, 16, 1,
 	5, 36, 1, 0, 1,
@@ -1671,6 +1671,9 @@ acm_tx_pump(void)
 static void
 acm_ep_in_event(void)
 {
+	if (!g_acm_on) {
+		return;          /* stale completion after unconfigure: drop (D4) */
+	}
 	say("usb: acm: tx complete\n");
 	g_acm_tx_busy = false;
 	acm_tx_pump();
@@ -2212,6 +2215,10 @@ uac_ep_event(void)
 {
 	uint32_t moved = 0;
 
+	if (!g_uac_on || g_uac_alt != 1) {
+		return;          /* stale completion after alt0/disconnect: no ring write (D4) */
+	}
+
 	for (uint32_t i = 0; i < UAC_ISO_TRBS; i++) {
 		struct dwc3_trb *trb = &g_trbs[g_uac_slot_base + i];
 		uint32_t sts = (trb->size >> 28) & 0xf;
@@ -2461,6 +2468,9 @@ uac_in_stop_chain(void)
 static void
 uac_in_ep_event(void)
 {
+	if (!g_uac_in_on || g_uac_in_alt != 1) {
+		return;          /* stale completion after alt0/disconnect: drop (D4) */
+	}
 	for (uint32_t i = 0; i < UAC_ISO_TRBS; i++) {
 		if (((g_uac_in_trbs[i].size >> 28) & 0xf) == DWC3_TRBSTS_MISSED_ISOC) {
 			g_uac_in_missed++;
@@ -2553,6 +2563,9 @@ ecm_tx_pump(void)
 static void
 ecm_ep_in_event(void)                     /* dep3: TX frame sent */
 {
+	if (!g_ecm_on || g_ecm_alt != 1) {
+		return;          /* stale completion after alt0/disconnect: drop (D4) */
+	}
 	g_ecm_tx_busy = false;
 	say("usb: ecm: tx frame %u bytes sent\n", g_ecm_tx_len);
 }
