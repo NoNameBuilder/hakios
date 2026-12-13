@@ -1218,12 +1218,10 @@ msc_discard_next(void)
 static void
 msc_discard_out(void)
 {
-	g_msc_chunk = g_msc_xfer;
-	g_msc_state = MSC_DATA_OUT;
-	if (!msc_start(4, MSC_TRB_OUT, g_msc_data_phys, g_msc_xfer)) {
-		say("usb: msc: the discard TRB did not start\n");
-		msc_send_csw();
-	}
+	/* chunked swallow: xfer is a raw host-declared length and the
+	 * bounce holds one 512B block -- a single full-length TRB would
+	 * DMA past the page. DATA_OUT completion re-arms to the CSW. */
+	msc_discard_next();
 }
 
 /* a CBW has landed on EP2OUT: validate, dispatch, start its data phase */
@@ -1655,7 +1653,16 @@ acm_tx_pump(void)
 		return;
 	}
 	lck_mtx_lock(&acm_lock);
-	n = acm_ring_get(g_acm_tx_ring, &g_acm_tx_head, &g_acm_tx_tail, g_acm_tx_buf, 512);
+	/* peek without advancing tail: acm_ring_get advances at copy
+	 * time, so a failed start below would lose the chunk. Advance
+	 * only once the TRB is in (TX tail moves nowhere else). */
+	n = g_acm_tx_head - g_acm_tx_tail;
+	if (n > 512) {
+		n = 512;
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		g_acm_tx_buf[i] = g_acm_tx_ring[(g_acm_tx_tail + i) % ACM_RING];
+	}
 	lck_mtx_unlock(&acm_lock);
 	if (n == 0) {
 		return;
@@ -1664,7 +1671,11 @@ acm_tx_pump(void)
 	if (!msc_start(g_dep_acm_in, g_slot_acm_tx, g_acm_tx_phys, n)) {
 		say("usb: acm: the TX TRB did not start\n");
 		g_acm_tx_busy = false;
+		return;
 	}
+	lck_mtx_lock(&acm_lock);
+	g_acm_tx_tail += n;
+	lck_mtx_unlock(&acm_lock);
 }
 
 /* EP1IN complete: token, then pump any queued remainder */
@@ -1752,6 +1763,10 @@ acm_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 
 	lck_mtx_lock(&acm_lock);
 	while (g_acm_rx_head == g_acm_rx_tail) {
+		if (!g_acm_on) {
+			lck_mtx_unlock(&acm_lock);
+			return ENXIO;   /* unconfigured under us: bulk_disable woke us */
+		}
 		error = msleep(&g_acm_rx_chan, &acm_lock, PZERO | PCATCH, "dwc3-acm", NULL);
 		if (error) {
 			lck_mtx_unlock(&acm_lock);
@@ -1873,6 +1888,7 @@ dwc3_bulk_disable(void)
 	wr(g_dwc3 + DWC3_DALEPENA, rd(g_dwc3 + DWC3_DALEPENA) & ~(g_usb_mode == 7 ? 0x269cu : g_usb_mode == 5 ? 0x2698u : (g_usb_mode == 6 || g_usb_mode == 8) ? 0x9cu : 0x98u));
 	g_msc_state = MSC_OFF;
 	g_acm_on = false;
+	wakeup(&g_acm_rx_chan);   /* blocked acm_read re-checks and exits ENXIO */
 	g_acm_tx_busy = false;
 	g_acm_notify_busy = false;
 	g_hid_on = false;
