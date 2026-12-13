@@ -1126,7 +1126,11 @@ msc_queue_resp(uint32_t len)
 {
 	uint32_t n = len;
 
-	if (g_msc_xfer != 0 && g_msc_xfer < n) {
+	if (g_msc_xfer == 0) {	/* host asked for no data: CSW only */
+		msc_send_csw();
+		return;
+	}
+	if (g_msc_xfer < n) {
 		n = g_msc_xfer;
 	}
 	g_msc_chunk = n;
@@ -1274,6 +1278,14 @@ msc_handle_cbw(void)
 		msc_send_csw();
 		break;
 	case 0x12:                            /* INQUIRY (do_inquiry's field layout) */
+		if ((g_msc_cbw[12] & 0x80) == 0) {	/* INQUIRY/SENSE/CAPACITY are IN-only */
+			g_msc_status = 1;
+			g_sense_key = 0x05;
+			g_sense_asc = 0x24;
+			g_sense_ascq = 0x00;
+			msc_send_csw();
+			break;
+		}
 		memset(g_msc_data, 0, 36);
 		g_msc_data[0] = 0x00;             /* TYPE_DISK: direct-access */
 		g_msc_data[1] = 0x80;             /* removable */
@@ -1286,6 +1298,14 @@ msc_handle_cbw(void)
 		msc_queue_resp(36);
 		break;
 	case 0x03:                            /* REQUEST SENSE (do_request_sense's shape) */
+		if ((g_msc_cbw[12] & 0x80) == 0) {	/* INQUIRY/SENSE/CAPACITY are IN-only */
+			g_msc_status = 1;
+			g_sense_key = 0x05;
+			g_sense_asc = 0x24;
+			g_sense_ascq = 0x00;
+			msc_send_csw();
+			break;
+		}
 		memset(g_msc_data, 0, 18);
 		g_msc_data[0] = 0x70;             /* valid, current error */
 		g_msc_data[2] = g_sense_key;
@@ -1298,6 +1318,14 @@ msc_handle_cbw(void)
 		msc_queue_resp(18);
 		break;
 	case 0x25:                            /* READ CAPACITY(10) (do_read_capacity) */
+		if ((g_msc_cbw[12] & 0x80) == 0) {	/* INQUIRY/SENSE/CAPACITY are IN-only */
+			g_msc_status = 1;
+			g_sense_key = 0x05;
+			g_sense_asc = 0x24;
+			g_sense_ascq = 0x00;
+			msc_send_csw();
+			break;
+		}
 		if (dwc3_msc_capacity(&blocks, &bsize) != 0) {
 			g_msc_status = 1;             /* never fake a capacity */
 			g_sense_key = 0x02;
@@ -1314,6 +1342,14 @@ msc_handle_cbw(void)
 		msc_queue_resp(8);
 		break;
 	case 0x9e:                            /* READ CAPACITY(16) (do_read_capacity_16 :1165) */
+		if ((g_msc_cbw[12] & 0x80) == 0) {	/* INQUIRY/SENSE/CAPACITY are IN-only */
+			g_msc_status = 1;
+			g_sense_key = 0x05;
+			g_sense_asc = 0x24;
+			g_sense_ascq = 0x00;
+			msc_send_csw();
+			break;
+		}
 		if (g_msc_cbw[14] < 16 || (cdb[1] & 0x1f) != 0x10 || cdb[14] > 1 ||
 			(cdb[14] == 0 && (cdb[2] | cdb[3] | cdb[4] | cdb[5] |
 				cdb[6] | cdb[7] | cdb[8] | cdb[9]) != 0)) {
